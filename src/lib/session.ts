@@ -1,0 +1,129 @@
+import { ApiError, jsonBody, request, roomEndpoint } from './api';
+import type { Bootstrap, RoomSession, Session } from './contracts';
+import { parseRoute } from './route';
+
+interface FragmentPage {
+  location: Pick<Location, 'pathname' | 'search' | 'hash'>;
+  history: Pick<History, 'state' | 'replaceState'>;
+}
+
+export function takeReviewerFragment(
+  alias: string,
+  page: FragmentPage = window,
+): string | undefined {
+  const { location, history } = page;
+  const route = parseRoute(location.pathname);
+  if (route.kind !== 'room' || route.alias !== alias) return;
+
+  const params = new URLSearchParams(location.hash.slice(1));
+  const secrets = params.getAll('reviewer');
+  if (!secrets.length) return;
+
+  history.replaceState(history.state, '', location.pathname + location.search);
+  return secrets.length === 1 ? secrets[0] : '';
+}
+
+export async function enterRoom(
+  alias: string,
+  secret?: string,
+  signal?: AbortSignal,
+): Promise<Session> {
+  const endpoint = roomEndpoint(alias);
+  const fragment = takeReviewerFragment(alias);
+  const reviewer = secret ?? fragment;
+  if (reviewer !== undefined) {
+    const result = await request<RoomSession>(`${endpoint}/reviewer`, {
+      method: 'POST',
+      signal,
+      ...jsonBody({ secret: reviewer }),
+    });
+    return result.session;
+  }
+  try {
+    const session = await request<Session | { status: 'closed' }>(
+      `${endpoint}/session`,
+      { signal },
+    );
+    if ('status' in session)
+      throw new ApiError(410, 'room_closed', 'This room has ended.');
+    return session;
+  } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      error.status !== 401 ||
+      error.code !== 'session_required'
+    )
+      throw error;
+  }
+  const result = await request<RoomSession>(`${endpoint}/join`, {
+    method: 'POST',
+    signal,
+  });
+  return result.session;
+}
+
+const positive = (value: number | undefined) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
+function usablePolicy(
+  value: Bootstrap['settings'] | undefined,
+  language: string,
+): boolean {
+  if (
+    !value ||
+    value.settings_schema_version !== 1 ||
+    value.protocol_version !== 1 ||
+    value.changes_format !== 'codemirror.changeset.v1' ||
+    !Array.isArray(value.allowed_languages) ||
+    !value.allowed_languages.includes(language)
+  )
+    return false;
+
+  const { sync, limits, presence } = value;
+  return [
+    sync?.batch_interval_ms,
+    sync?.max_batch_updates,
+    sync?.max_batch_bytes,
+    sync?.pending_warning_ms,
+    limits?.max_document_bytes,
+    limits?.max_participants,
+    limits?.max_selections_per_client,
+    presence?.update_interval_ms,
+    presence?.heartbeat_interval_ms,
+    presence?.ttl_ms,
+  ].every(positive);
+}
+
+export async function bootstrap(
+  alias: string,
+  signal?: AbortSignal,
+): Promise<Bootstrap> {
+  const result = await request<Bootstrap>(`${roomEndpoint(alias)}/clients`, {
+    method: 'POST',
+    signal,
+  });
+  const { document, room, rights, settings } = result ?? {};
+  if (
+    typeof result?.client_id !== 'string' ||
+    !result.client_id ||
+    room?.alias !== alias ||
+    (room.status !== 'open' && room.status !== 'closed') ||
+    !document ||
+    !Number.isSafeInteger(result.initial_revision) ||
+    result.initial_revision < 0 ||
+    !Number.isSafeInteger(result.initial_event_seq) ||
+    result.initial_event_seq < 0 ||
+    document.revision !== result.initial_revision ||
+    document.event_seq !== result.initial_event_seq ||
+    typeof document.text !== 'string' ||
+    typeof document.language !== 'string' ||
+    typeof rights?.can_edit !== 'boolean' ||
+    typeof rights.can_review !== 'boolean' ||
+    typeof rights.can_close !== 'boolean' ||
+    typeof rights.can_issue_reviewer_link !== 'boolean' ||
+    !usablePolicy(settings, document.language)
+  ) {
+    throw new ApiError(0, 'invalid_bootstrap', 'Room policy is unavailable.');
+  }
+  return result;
+}

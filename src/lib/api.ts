@@ -1,24 +1,88 @@
-// Only capabilities is implemented. Do not invent a local fallback room policy.
-export type Capabilities = {
-  stage: 'scaffold';
-  protocol_version: number;
-  room_operations_available: boolean;
-  alias: { allow_custom: boolean; wordlist_id: string; word_count: number; min_length: number; max_length: number };
-  languages: string[];
-};
+import type { Capabilities, CreatedRoom } from './contracts';
+import { roomPath } from './route';
 
-export async function getCapabilities(): Promise<Capabilities> {
-  const response = await fetch('/api/v1/capabilities', { credentials: 'same-origin', cache: 'no-store' });
-  if (!response.ok) throw new Error(`Capabilities unavailable (${response.status})`);
-  return response.json() as Promise<Capabilities>;
+export type { Capabilities } from './contracts';
+
+const apiRoot = '/api/v1';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
 }
 
-export async function createRoom(alias: string): Promise<void> {
-  const response = await fetch('/api/v1/rooms', {
-    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(alias ? { alias } : {}),
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (
+    !path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('\\') ||
+    path.includes('#')
+  ) {
+    throw new TypeError('Expected a relative API path');
+  }
+  const url = new URL(`${apiRoot}${path}`, location.origin);
+  if (!url.pathname.startsWith(`${apiRoot}/`))
+    throw new TypeError('API path escapes its base');
+
+  const headers = new Headers(init?.headers);
+  const method = init?.method?.toUpperCase() ?? 'GET';
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method))
+    headers.set('X-PotamPad-CSRF', '1');
+
+  const response = await fetch(url.pathname + url.search, {
+    ...init,
+    headers,
+    credentials: 'same-origin',
+    mode: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error(`Room creation unavailable (${response.status})`);
-  // The actual create/join response contract and session handling are M1 work.
-  throw new Error('Room creation is not wired in this scaffold');
+  if (!response.ok) {
+    const body = await response.json().catch(() => undefined);
+    const code =
+      typeof body?.error?.code === 'string'
+        ? body.error.code
+        : 'request_failed';
+    const message =
+      typeof body?.error?.message === 'string'
+        ? body.error.message
+        : `Request failed (${response.status})`;
+    throw new ApiError(response.status, code, message);
+  }
+  return response.status === 204
+    ? (undefined as T)
+    : (response.json() as Promise<T>);
+}
+
+export function getCapabilities(): Promise<Capabilities> {
+  return request('/capabilities');
+}
+
+export function roomEndpoint(alias: string): string {
+  const path = roomPath(alias);
+  if (!path) throw new TypeError('Invalid room alias');
+  return `/rooms/${path.slice(3)}`;
+}
+
+export function jsonBody(body: unknown): Pick<RequestInit, 'headers' | 'body'> {
+  return {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
+export function createRoom(
+  alias: string,
+  signal?: AbortSignal,
+): Promise<CreatedRoom> {
+  return request('/rooms', {
+    method: 'POST',
+    signal,
+    ...jsonBody(alias ? { alias } : {}),
+  });
 }

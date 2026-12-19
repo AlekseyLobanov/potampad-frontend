@@ -1,0 +1,106 @@
+export interface AliasRules {
+  allow_custom: boolean;
+  wordlist_id: string;
+  word_count: number;
+  min_length: number;
+  max_length: number;
+}
+
+export interface RoomPolicy {
+  settings_schema_version: number;
+  settings_revision: number;
+  policy_id: string;
+  protocol_version: number;
+  changes_format: string;
+  default_language: string;
+  allowed_languages: string[];
+  sync: {
+    batch_interval_ms: number;
+    max_batch_updates: number;
+    max_batch_bytes: number;
+    pending_warning_ms: number;
+  };
+  limits: {
+    max_document_bytes: number;
+    max_participants: number;
+    max_selections_per_client: number;
+  };
+  presence: {
+    update_interval_ms: number;
+    heartbeat_interval_ms: number;
+    ttl_ms: number;
+  };
+  history?: {
+    snapshot_every_revisions: number;
+    group_pause_ms: number;
+    group_max_age_ms: number;
+  };
+  analytics?: {
+    version: string;
+    large_addition_chars: number;
+    large_paste_chars: number;
+    rapid_input_chars: number;
+    rapid_input_window_ms: number;
+    large_deletion_ratio: number;
+    inactivity_ms: number;
+  };
+}
+
+export interface Capabilities {
+  stage: string;
+  protocol_version: number;
+  room_operations_available: boolean;
+  public_creation_enabled: boolean;
+  alias: AliasRules;
+  languages: string[];
+}
+
+export interface Rights {
+  can_edit: boolean;
+  can_review: boolean;
+  can_close: boolean;
+  can_issue_reviewer_link: boolean;
+}
+
+export interface Session {
+  participant_id: string;
+  role: 'participant' | 'reviewer' | 'delegated_reviewer';
+  display_name: string;
+  expires_at: string;
+  rights: Rights;
+}
+
+export interface RoomInfo {
+  id: string;
+  alias: string;
+  status: 'open' | 'closed';
+  created_at: string;
+}
+
+export interface RoomSession {
+  room: RoomInfo;
+  session: Session;
+}
+
+export interface CreatedRoom extends RoomSession {
+  room_url: string;
+  reviewer_url: string;
+  reviewer_secret: string;
+}
+
+export interface RoomDocument {
+  text: string;
+  language: string;
+  revision: number;
+  event_seq: number;
+}
+
+export interface Bootstrap {
+  client_id: string;
+  initial_revision: number;
+  initial_event_seq: number;
+  room: RoomInfo;
+  document: RoomDocument;
+  settings: RoomPolicy;
+  rights: Rights;
+}
