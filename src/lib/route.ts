@@ -1,10 +1,23 @@
+export type Route =
+  | {kind: 'home'}
+  | {kind: 'room'; alias: string}
+  | {kind: 'admin'}
+  | {kind: 'notFound'};
+
+export function parseRoute(pathname: string): Route {
+  if (pathname === '/') return {kind: 'home'};
+  if (pathname === '/admin') return {kind: 'admin'};
+  const match = /^\/(?:r|room)\/([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\/?$/.exec(pathname);
+  return match ? {kind: 'room', alias: normalizeAlias(match[1])} : {kind: 'notFound'};
+}
+
 export function readRoom(pathname: string): string | null {
-  const match = /^\/r\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(pathname);
-  return match?.[1] ?? null;
+  const route = parseRoute(pathname);
+  return route.kind === 'room' ? route.alias : null;
 }
 
 export function normalizeAlias(value: string): string {
-  return value.trim().toLowerCase();
+  return value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 export function roomPath(value: string): string | null {
