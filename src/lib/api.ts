@@ -59,8 +59,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     : (response.json() as Promise<T>);
 }
 
-export function getCapabilities(): Promise<Capabilities> {
-  return request('/capabilities');
+export function getCapabilities(signal?: AbortSignal): Promise<Capabilities> {
+  return request('/capabilities', { signal });
 }
 
 export function roomEndpoint(alias: string): string {
