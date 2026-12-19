@@ -1,0 +1,132 @@
+{
+  "profile": {
+    "seed": 3,
+    "durationMs": 1000,
+    "drainMs": 15000,
+    "jitter": 0.2,
+    "sharedPosition": true,
+    "clients": [
+      {
+        "rttMs": 50,
+        "phaseMs": 0
+      },
+      {
+        "rttMs": 500,
+        "phaseMs": 100
+      },
+      {
+        "rttMs": 1500,
+        "phaseMs": 225
+      }
+    ]
+  },
+  "stock": {
+    "seed": 3,
+    "converged": false,
+    "duplicates": 0,
+    "revision": 13,
+    "eventSeq": 9,
+    "firstDivergence": {
+      "revision": 10,
+      "client": 1,
+      "atMs": 1392,
+      "expected": "😀\ń\n😀éяé",
+      "actual": "\n😀́\n😀éяé"
+    },
+    "clients": [
+      {
+        "rttMs": 50,
+        "created": 5,
+        "acceptedDuringInput": 4,
+        "confirmed": 5,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 146,
+        "p95Ms": 252,
+        "p99Ms": 252,
+        "maxMs": 252,
+        "maxPendingAgeMs": 252
+      },
+      {
+        "rttMs": 500,
+        "created": 4,
+        "acceptedDuringInput": 1,
+        "confirmed": 4,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 660,
+        "p95Ms": 1192,
+        "p99Ms": 1192,
+        "maxMs": 1192,
+        "maxPendingAgeMs": 1192
+      },
+      {
+        "rttMs": 1500,
+        "created": 4,
+        "acceptedDuringInput": 0,
+        "confirmed": 4,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 2398,
+        "p95Ms": 2798,
+        "p99Ms": 2798,
+        "maxMs": 2798,
+        "maxPendingAgeMs": 2798
+      }
+    ]
+  },
+  "revisionWise": {
+    "seed": 3,
+    "converged": true,
+    "duplicates": 0,
+    "revision": 13,
+    "eventSeq": 9,
+    "clients": [
+      {
+        "rttMs": 50,
+        "created": 5,
+        "acceptedDuringInput": 4,
+        "confirmed": 5,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 146,
+        "p95Ms": 252,
+        "p99Ms": 252,
+        "maxMs": 252,
+        "maxPendingAgeMs": 252
+      },
+      {
+        "rttMs": 500,
+        "created": 4,
+        "acceptedDuringInput": 1,
+        "confirmed": 4,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 660,
+        "p95Ms": 1192,
+        "p99Ms": 1192,
+        "maxMs": 1192,
+        "maxPendingAgeMs": 1192
+      },
+      {
+        "rttMs": 1500,
+        "created": 4,
+        "acceptedDuringInput": 0,
+        "confirmed": 4,
+        "pending": 0,
+        "stale": 0,
+        "staleDuringInput": 0,
+        "p50Ms": 2398,
+        "p95Ms": 2798,
+        "p99Ms": 2798,
+        "maxMs": 2798,
+        "maxPendingAgeMs": 2798
+      }
+    ]
+  }
+}
