@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { EditorState, ChangeSet } from '@codemirror/state';
 import { collab, getSyncedVersion, sendableUpdates, receiveUpdates } from '@codemirror/collab';
+import { python } from '@codemirror/lang-python';
+import { EditorView } from '@codemirror/view';
+import { basicSetup } from 'codemirror';
 
 // A first client-side M0 check; not a Go compatibility or network test.
 describe('CodeMirror collab primitives', () => {
+  it('creates a collaborative Python editor with basic setup and line wrapping', () => {
+    const state = EditorState.create({
+      doc: 'x = 1\n',
+      extensions: [basicSetup, python(), collab({clientID: 'a'}), EditorView.lineWrapping],
+    });
+    const edited = state.update({changes: {from: 4, to: 5, insert: '2'}}).state;
+    expect(sendableUpdates(edited).map(({changes}) => changes.toJSON())).toEqual([
+      [4, [1, '2'], 1],
+    ]);
+  });
+
   it('confirms one canonical update on both clients', () => {
     let a = EditorState.create({doc: 'x = 1', extensions: [collab({clientID: 'a'})]});
     let b = EditorState.create({doc: 'x = 1', extensions: [collab({clientID: 'b'})]});
