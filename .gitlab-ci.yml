@@ -1,0 +1,14 @@
+image: node:22-bookworm
+stages: [check]
+check:
+  stage: check
+  cache:
+    key:
+      files: [package-lock.json]
+    paths: [.npm/]
+  script:
+    - npm ci --cache .npm --prefer-offline
+    - make check
+  artifacts:
+    paths: [dist/]
+    expire_in: 1 week
