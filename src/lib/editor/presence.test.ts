@@ -1,0 +1,108 @@
+import {
+  ChangeSet,
+  EditorSelection,
+  EditorState,
+  Transaction,
+} from '@codemirror/state';
+import { describe, expect, it } from 'vitest';
+import { classify } from './input';
+import { PresenceRoster, project } from './presence';
+
+const member = (
+  clientID: string,
+  revision: number,
+  anchor: number,
+  participant = 'one',
+  seq = 1,
+) => ({
+  participant_id: participant,
+  display_name: 'Alex',
+  client: {
+    client_id: clientID,
+    revision,
+    presence_seq: seq,
+    selections: [{ anchor, head: anchor }],
+    primary: 0,
+  },
+});
+
+describe('presence projection', () => {
+  it('projects a cursor in pending emoji input to the acknowledged UTF-16 document', () => {
+    const changes = ChangeSet.of({ from: 1, insert: '😀' }, 3);
+    expect(
+      project(EditorSelection.single(3), [{ clientID: 'local', changes }]),
+    ).toEqual({
+      primary: 0,
+      selections: [{ anchor: 1, head: 1 }],
+    });
+  });
+
+  it('projects through accepted deletion and persistent pending, but waits for a future revision', () => {
+    const roster = new PresenceRoster(4, 1000, 4);
+    roster.receive(member('a', 4, 3), 0);
+    roster.receive(member('b', 5, 1, 'two'), 0);
+    expect(
+      roster.visible([], 10).map(({ client }) => client.client_id),
+    ).toEqual(['a']);
+    roster.advance(5, ChangeSet.of({ from: 1, to: 4 }, 5));
+    const pending = [
+      {
+        clientID: 'local',
+        changes: ChangeSet.of({ from: 0, insert: '😀' }, 2),
+      },
+    ];
+    expect(
+      roster
+        .visible(pending, 20)
+        .map(({ client }) => client.selections[0].head),
+    ).toEqual([3, 3]);
+  });
+
+  it('counts two tabs separately for cursors and once for participants, rejects stale sequence and expires', () => {
+    const roster = new PresenceRoster(0, 100, 4);
+    roster.receive(member('a', 0, 1, 'same', 2), 0);
+    roster.receive(member('b', 0, 3, 'same'), 0);
+    roster.receive(member('a', 0, 2, 'same', 1), 50);
+    expect(
+      roster.visible([], 99).map(({ client }) => client.selections[0].head),
+    ).toEqual([1, 3]);
+    expect(roster.online(99)).toBe(1);
+    expect(roster.visible([], 100)).toEqual([]);
+    expect(roster.online(100)).toBe(0);
+  });
+});
+
+describe('input boundaries', () => {
+  const state = EditorState.create({ doc: 'ab' });
+  it.each([
+    ['input.type', 'typing'],
+    ['input.type.compose', 'ime'],
+    ['input.paste', 'paste'],
+    ['input.drop', 'drop'],
+    ['input.complete', 'completion'],
+    ['undo', 'undo'],
+    ['redo', 'redo'],
+  ])('classifies %s as %s', (event, expected) => {
+    const transaction = state.update({
+      changes: { from: 2, insert: 'x' },
+      annotations: Transaction.userEvent.of(event),
+    });
+    expect(classify(transaction)).toBe(expected);
+  });
+  it('distinguishes a cursor move, a backlog edit and a remote transaction', () => {
+    expect(classify(state.update({ selection: { anchor: 1 } }))).toBe(
+      'cursor_move',
+    );
+    expect(
+      classify(state.update({ changes: { from: 2, insert: 'x' } }), true),
+    ).toBe('backlog');
+    expect(
+      classify(
+        state.update({
+          changes: { from: 0, insert: 'x' },
+          annotations: Transaction.remote.of(true),
+        }),
+      ),
+    ).toBe('none');
+  });
+});
