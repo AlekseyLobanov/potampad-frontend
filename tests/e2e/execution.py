@@ -88,10 +88,13 @@ def test_river_execution(base, mode):
         configure(reviewer, mode, observed[0])
         configure(participant, mode, observed[1])
 
-        response = reviewer.request.post(f"{base}/api/v1/rooms", data={"alias": alias}, headers=headers)
+        response = reviewer.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "display_name": "Alex"}, headers=headers)
         assert response.status == 201, response.status
         for page in (reviewer, participant):
             page.goto(f"{base}/r/{alias}")
+            if page is participant:
+                page.get_by_label("Display name").fill("Sam")
+                page.get_by_role("button", name="Join room", exact=True).click()
             expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
             expect(page.get_by_role("button", name="Run", exact=True)).to_have_count(0)
         reviewer.get_by_role("button", name="Room actions").click()

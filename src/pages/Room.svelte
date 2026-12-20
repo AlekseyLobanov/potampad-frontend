@@ -39,7 +39,15 @@
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
 
-  let { alias, onHome }: { alias: string; onHome: () => void } = $props();
+  let {
+    alias,
+    initialReviewerSecret,
+    onHome,
+  }: {
+    alias: string;
+    initialReviewerSecret?: string;
+    onHome: () => void;
+  } = $props();
   let summary = $state({ lines: 1, line: 1, column: 1, chars: 0 });
   let editor = $state<ReturnType<typeof Editor>>();
   const initialPreferences = loadEditorSettings();
@@ -117,6 +125,10 @@
       finalRevision === undefined,
   );
   let error = $state('');
+  let entry = $state<{ secret?: string }>();
+  let entryName = $state('');
+  let entering = $state(false);
+  let pendingEntry = Promise.resolve();
   let canTryReviewer = $state(false);
   let roomFeedback = $state('');
   let copyStatus = $state('');
@@ -226,41 +238,81 @@
     }
   }
 
+  async function open(
+    secret: string | undefined,
+    name: string | undefined = undefined,
+  ) {
+    const { signal } = lifetime;
+    if (signal.aborted) return;
+    entering = true;
+    error = '';
+    try {
+      const session = await enterRoom(
+        alias,
+        { secret, displayName: name },
+        signal,
+      );
+      const result = await bootstrap(alias, signal);
+      if (signal.aborted) return;
+      role = session.role;
+      participantID = session.participant_id;
+      displayName = session.display_name;
+      entry = undefined;
+      canTryReviewer = false;
+      installSnapshot(result);
+    } catch (failure) {
+      if (signal.aborted) return;
+      if (
+        failure instanceof ApiError &&
+        failure.code === 'display_name_required'
+      ) {
+        entry = { secret };
+        return;
+      }
+      canTryReviewer =
+        failure instanceof ApiError &&
+        ['room_closed', 'invalid_reviewer_secret'].includes(failure.code);
+      if (
+        canTryReviewer ||
+        (failure instanceof ApiError && failure.code === 'room_not_found')
+      )
+        entry = undefined;
+      error =
+        entry &&
+        failure instanceof ApiError &&
+        failure.code === 'invalid_request'
+          ? failure.message
+          : roomError(failure);
+    } finally {
+      entering = false;
+    }
+  }
+
+  function submitEntry(event: SubmitEvent) {
+    event.preventDefault();
+    const name = entryName.trim();
+    if (entering || !entry || !name) return;
+    const attempt = entry;
+    pendingEntry = pendingEntry.then(() => {
+      if (entry === attempt) return open(attempt.secret, name);
+    });
+  }
+
   onMount(() => {
     const { signal } = lifetime;
-    async function open() {
-      try {
-        const session = await enterRoom(alias, undefined, signal);
-        const result = await bootstrap(alias, signal);
-        if (signal.aborted) return;
-        role = session.role;
-        participantID = session.participant_id;
-        displayName = session.display_name;
-        installSnapshot(result);
-      } catch (failure) {
-        if (!signal.aborted) {
-          error = roomError(failure);
-          canTryReviewer =
-            failure instanceof ApiError &&
-            ['room_closed', 'invalid_reviewer_secret'].includes(failure.code);
-        }
-      }
-    }
-    let pending = open();
+    const fragment = takeReviewerFragment(alias);
+    pendingEntry = open(initialReviewerSecret ?? fragment);
     function onHashChange() {
       const secret = takeReviewerFragment(alias);
       if (secret === undefined) return;
-      pending = pending
+      pendingEntry = pendingEntry
         .then(async () => {
-          if (!signal.aborted) await upgrade(secret, signal);
+          if (signal.aborted) return;
+          if (room) await upgrade(secret, signal);
+          else await open(secret);
         })
         .catch((failure) => {
-          if (signal.aborted) return;
-          if (room) roomFeedback = failure.message;
-          else {
-            error = failure.message;
-            canTryReviewer = true;
-          }
+          if (!signal.aborted) roomFeedback = failure.message;
         });
     }
     window.addEventListener('hashchange', onHashChange);
@@ -282,7 +334,7 @@
 
   async function upgrade(secret: string, signal: AbortSignal) {
     try {
-      const session = await enterRoom(alias, secret, signal);
+      const session = await enterRoom(alias, { secret }, signal);
       const endpoint = roomEndpoint(alias);
       const settings =
         room?.room.status === 'open' && session.rights.can_edit
@@ -315,6 +367,17 @@
       error = '';
       canTryReviewer = false;
     } catch (failure) {
+      if (
+        !room &&
+        !signal.aborted &&
+        failure instanceof ApiError &&
+        failure.code === 'display_name_required'
+      ) {
+        entry = { secret };
+        error = '';
+        canTryReviewer = false;
+        return;
+      }
       throw new Error(roomError(failure));
     }
   }
@@ -991,6 +1054,31 @@
         />
       {/if}
     </main>
+  {:else if entry}
+    <main class="route-message">
+      <section class="entry room-entry">
+        <h1>Join {alias}</h1>
+        <form onsubmit={submitEntry}>
+          <label for="entry-name">Display name</label>
+          <input
+            id="entry-name"
+            class="field"
+            bind:value={entryName}
+            autocomplete="nickname"
+            required
+            disabled={entering}
+          />
+          {#if error}<p class="error" role="alert">{error}</p>{/if}
+          <button
+            type="submit"
+            class="primary wide"
+            disabled={entering || !entryName.trim()}
+          >
+            {entering ? 'Joining…' : 'Join room'}
+          </button>
+        </form>
+      </section>
+    </main>
   {:else}
     <main class="route-message" aria-live="polite">
       <h1>{error || 'Loading room…'}</h1>
@@ -1095,6 +1183,11 @@
 </Shell>
 
 <style>
+  .room-entry {
+    width: min(390px, calc(100vw - 50px));
+    text-align: left;
+  }
+
   .review-role {
     background: var(--accent-soft);
     color: var(--accent);

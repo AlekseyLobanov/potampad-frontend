@@ -112,7 +112,7 @@ except (OSError, ImportError, NotImplementedError):
             page.on("request", lambda request: requests.append(request.url))
             alias = "sandbox-" + uuid4().hex[:15]
             endpoint = f"{base}/api/v1/rooms/{alias}"
-            created = page.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "language": language}, headers=headers)
+            created = page.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "language": language, "display_name": "Alex"}, headers=headers)
             assert created.status == 201, created.status
             page.goto(f"{base}/r/{alias}")
             expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)

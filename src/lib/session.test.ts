@@ -99,10 +99,10 @@ describe('versioned room session flow', () => {
       )
       .mockResolvedValueOnce(Response.json(examples.join_room.response));
     vi.stubGlobal('fetch', fetch);
-    await expect(createRoom(alias)).resolves.toEqual(
+    await expect(createRoom(alias, 'Alex')).resolves.toEqual(
       examples.create_room.response,
     );
-    await expect(enterRoom(alias)).resolves.toEqual(
+    await expect(enterRoom(alias, { displayName: 'Sam' })).resolves.toEqual(
       examples.join_room.response.session,
     );
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
@@ -110,6 +110,13 @@ describe('versioned room session flow', () => {
       `/api/v1/rooms/${alias}/session`,
       `/api/v1/rooms/${alias}/join`,
     ]);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      alias,
+      display_name: 'Alex',
+    });
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+      display_name: 'Sam',
+    });
   });
 
   it('removes the link secret before starting a rejected exchange', async () => {
@@ -144,7 +151,7 @@ describe('versioned room session flow', () => {
       .mockResolvedValue(Response.json(examples.reviewer_exchange.response));
     vi.stubGlobal('fetch', fetch);
     await expect(
-      enterRoom(alias, examples.reviewer_exchange.request.secret),
+      enterRoom(alias, { secret: examples.reviewer_exchange.request.secret }),
     ).resolves.toEqual(examples.reviewer_exchange.response.session);
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       `/api/v1/rooms/${alias}/reviewer`,

@@ -35,6 +35,7 @@
   let create = $state(false);
   let creating = $state(false);
   let newAlias = $state('');
+  let displayName = $state('');
   let createError = $state('');
   let selected = $state.raw<RoomSummary>();
   let confirmation = $state('');
@@ -94,12 +95,14 @@
 
   async function submitCreate(event: SubmitEvent) {
     event.preventDefault();
-    if (creating) return;
+    const name = displayName.trim();
+    if (creating || !name) return;
     creating = true;
     createError = '';
     try {
       const room = await createAdminRoom(
         normalizeAlias(newAlias),
+        name,
         lifetime.signal,
       );
       if (!lifetime.signal.aborted) onCreated(room);
@@ -107,8 +110,8 @@
       if (!lifetime.signal.aborted) {
         failed(failure);
         createError =
-          failure instanceof ApiError && failure.code === 'alias_taken'
-            ? 'This alias is already in use.'
+          failure instanceof ApiError && [400, 409].includes(failure.status)
+            ? failure.message
             : 'The room could not be created.';
       }
     } finally {
@@ -234,6 +237,14 @@
 {#if create}
   <Dialog title="Create room" onClose={() => (create = false)}>
     <form onsubmit={(event) => void submitCreate(event)}>
+      <label for="admin-create-name">Display name</label>
+      <input
+        id="admin-create-name"
+        class="field"
+        bind:value={displayName}
+        autocomplete="nickname"
+        required
+      />
       <label for="admin-create">New alias (optional)</label>
       <input
         id="admin-create"
@@ -244,8 +255,10 @@
       {#if createError}<p class="danger" role="alert">{createError}</p>{/if}
       <div class="dialog-actions">
         <button type="button" onclick={() => (create = false)}>Cancel</button
-        ><button type="submit" class="primary" disabled={creating}
-          >Create room</button
+        ><button
+          type="submit"
+          class="primary"
+          disabled={creating || !displayName.trim()}>Create room</button
         >
       </div>
     </form>

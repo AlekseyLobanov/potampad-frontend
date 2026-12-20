@@ -10,6 +10,7 @@
 
   let route = $state(parseRoute(location.pathname));
   let roomView = $state<ReturnType<typeof Room>>();
+  let reviewerSecret = $state<string>();
   let createdInvite = $state<{ alias: string; secret: string }>();
   const positionKey = 'potampadPosition';
   let position = history.state?.[positionKey] ?? 0;
@@ -53,18 +54,20 @@
           '',
         );
       createdInvite = undefined;
+      reviewerSecret = undefined;
       route = next;
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   });
 
-  function navigate(path: string) {
+  function navigate(path: string, secret: string | undefined = undefined) {
     if (location.pathname === path && !location.search && !location.hash)
       return;
     const next = parseRoute(path);
     if (!mayLeave(next)) return;
     createdInvite = undefined;
+    reviewerSecret = secret;
     history.pushState({ [positionKey]: ++position }, '', path);
     route = next;
   }
@@ -82,6 +85,7 @@
     <Room
       bind:this={roomView}
       alias={route.alias}
+      initialReviewerSecret={reviewerSecret}
       onHome={() => navigate('/')}
     />
   {/key}

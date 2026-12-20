@@ -49,6 +49,16 @@ def download_code(page, expected):
     return downloaded.value.suggested_filename
 
 
+def join_room(page):
+    name = page.get_by_label("Display name")
+    expect(name).to_have_value("")
+    join = page.get_by_role("button", name="Join room", exact=True)
+    name.fill("   ")
+    expect(join).to_be_disabled()
+    name.fill("Sam")
+    join.click()
+
+
 def run_review(browser, base, mode):
     reviewer = browser.new_context(viewport={"width": 1440, "height": 920}, accept_downloads=True)
     guest = browser.new_context(viewport={"width": 390, "height": 844})
@@ -75,6 +85,7 @@ def run_review(browser, base, mode):
     owner.get_by_role("button", name="Dark theme").click()
     owner.reload()
     expect(owner.get_by_role("button", name="Dark theme")).to_have_attribute("aria-pressed", "true")
+    owner.get_by_label("Display name").fill("Alex")
     owner.get_by_label("New alias (optional)").fill(alias)
     owner.get_by_role("button", name="Create room").click()
     invite = owner.get_by_role("dialog", name="Room created")
@@ -99,9 +110,11 @@ def run_review(browser, base, mode):
     if mode == "sse":
         with first.expect_response(lambda response: "/events?" in response.url and response.status == 200, timeout=15_000):
             first.goto(f"{base}/room/{alias}")
+            join_room(first)
     else:
         first.route_web_socket("**/api/v1/rooms/*/ws?*", open_ws)
         first.goto(f"{base}/room/{alias}")
+        join_room(first)
     wait_synced(first, "")
     assert first.evaluate("document.documentElement.scrollWidth") <= 390
     expect(first.get_by_text("Changes are recorded.", exact=False)).to_have_count(0)
@@ -193,12 +206,14 @@ def run_regressions(browser, base, mode):
     path = f"{base}/r/{alias}"
     endpoint = f"{base}/api/v1/rooms/{alias}"
     owner.goto(base)
+    owner.get_by_label("Display name").fill("Alex")
     owner.get_by_label("New alias (optional)").fill(alias)
     owner.get_by_role("button", name="Create room").click()
     invite = owner.get_by_role("dialog", name="Room created")
     fragment = urlsplit(invite.get_by_label("Reviewer link", exact=True).input_value()).fragment
     invite.get_by_role("button", name="Done").click()
     guest.goto(path)
+    join_room(guest)
     wait_synced(guest, "")
     wait_synced(owner, "")
     participant.set_offline(True)
@@ -327,7 +342,7 @@ def run_admin(browser, base, alias, history_policy, regression_alias, token):
         expect(visitor.get_by_role("button", name="Join room")).to_be_enabled()
         visitor.close()
         patch_settings(overrides)
-        created = admin.request.post(f"{root}/rooms", headers=headers, data={"alias": expiring_alias})
+        created = admin.request.post(f"{root}/rooms", headers=headers, data={"alias": expiring_alias, "display_name": "Alex"})
         assert created.status == 201
         expiring_endpoint = f"{base}/api/v1/rooms/{expiring_alias}"
         settings = admin.request.get(f"{expiring_endpoint}/settings")

@@ -91,7 +91,7 @@ def measure(browser, base, language, delay_ms):
     page.add_init_script(OBSERVER)
     alias = "performance-" + uuid4().hex[:15]
     headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
-    created = page.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "language": language}, headers=headers)
+    created = page.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "language": language, "display_name": "Alex"}, headers=headers)
     assert created.status == 201, created.status
     page.goto(f"{base}/r/{alias}")
     page.evaluate("ms => window.executionTestDelay = ms", delay_ms)

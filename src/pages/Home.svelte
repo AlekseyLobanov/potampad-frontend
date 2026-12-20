@@ -9,7 +9,6 @@
   import type { CreatedRoom } from '../lib/contracts';
   import { parseInvite } from '../lib/links';
   import { normalizeAlias, roomPath } from '../lib/route';
-  import { enterRoom } from '../lib/session';
 
   const frontendHash = import.meta.env.VITE_FRONTEND_BUILD_HASH || 'unknown';
   const backendHash = import.meta.env.VITE_BACKEND_BUILD_HASH || 'unknown';
@@ -18,16 +17,16 @@
     onNavigate,
     onCreated,
   }: {
-    onNavigate: (path: string) => void;
+    onNavigate: (path: string, secret?: string) => void;
     onCreated: (room: CreatedRoom) => void;
   } = $props();
   let caps = $state<Capabilities>();
   let inviteInput = $state('');
   let customAlias = $state('');
+  let displayName = $state('');
   let joinError = $state('');
   let createError = $state('');
   let loading = $state(true);
-  let joining = $state(false);
   let creating = $state(false);
   const lifetime = new AbortController();
   const canCreate = $derived(
@@ -50,39 +49,27 @@
     return () => lifetime.abort();
   });
 
-  async function join(event: SubmitEvent) {
+  function join(event: SubmitEvent) {
     event.preventDefault();
-    if (joining || creating) return;
-    joining = true;
+    if (creating) return;
     joinError = '';
     const entry = inviteInput;
     if (entry.includes('#')) inviteInput = '';
     try {
       const invite = parseInvite(entry, location.origin);
-      if (invite.secret !== undefined)
-        await enterRoom(invite.alias, invite.secret, lifetime.signal);
-      if (!lifetime.signal.aborted) onNavigate(`/r/${invite.alias}`);
+      onNavigate(`/r/${invite.alias}`, invite.secret);
     } catch (error) {
-      if (lifetime.signal.aborted) return;
-      if (error instanceof ApiError) {
-        joinError =
-          error.code === 'invalid_reviewer_secret'
-            ? 'The reviewer link is invalid.'
-            : 'The room could not be opened.';
-      } else {
-        joinError =
-          error instanceof Error
-            ? error.message
-            : 'The room could not be opened.';
-      }
-    } finally {
-      joining = false;
+      joinError =
+        error instanceof Error
+          ? error.message
+          : 'The room could not be opened.';
     }
   }
 
   async function create(event: SubmitEvent) {
     event.preventDefault();
-    if (!canCreate || !caps || joining || creating) return;
+    const name = displayName.trim();
+    if (!canCreate || !caps || creating || !name) return;
     const alias = caps.alias.allow_custom ? normalizeAlias(customAlias) : '';
     if (
       alias &&
@@ -96,7 +83,7 @@
     creating = true;
     createError = '';
     try {
-      const room = await createRoom(alias, lifetime.signal);
+      const room = await createRoom(alias, name, lifetime.signal);
       if (!lifetime.signal.aborted) onCreated(room);
     } catch (error) {
       if (lifetime.signal.aborted) return;
@@ -105,7 +92,9 @@
       else if (error instanceof ApiError && error.status === 403) {
         createError = 'Public room creation is disabled.';
         caps = { ...caps, public_creation_enabled: false };
-      } else createError = 'The room could not be created.';
+      } else if (error instanceof ApiError && error.status === 400)
+        createError = error.message;
+      else createError = 'The room could not be created.';
     } finally {
       creating = false;
     }
@@ -121,7 +110,7 @@
     <section class="entry">
       <h2>Join a room</h2>
       <p>Enter a room alias or a link to open the shared editor.</p>
-      <form onsubmit={(event) => void join(event)}>
+      <form onsubmit={join}>
         <label for="join">Room alias or link</label>
         <input
           id="join"
@@ -132,11 +121,8 @@
           required
         />
         {#if joinError}<p class="error" role="alert">{joinError}</p>{/if}
-        <button
-          class="primary wide"
-          type="submit"
-          disabled={joining || creating}
-          >{joining ? 'Joining…' : 'Join room'}
+        <button class="primary wide" type="submit" disabled={creating}
+          >Join room
           <span aria-hidden="true">→</span></button
         >
       </form>
@@ -144,6 +130,15 @@
       <h2>Create a room</h2>
       <p>Use a generated alias or choose your own.</p>
       <form onsubmit={(event) => void create(event)}>
+        <label for="creator-name">Display name</label>
+        <input
+          id="creator-name"
+          class="field"
+          bind:value={displayName}
+          disabled={!canCreate}
+          autocomplete="nickname"
+          required
+        />
         {#if caps?.alias.allow_custom}
           <label for="custom">New alias (optional)</label>
           <input
@@ -157,7 +152,7 @@
         <button
           class="wide"
           type="submit"
-          disabled={!canCreate || creating || joining}
+          disabled={!canCreate || creating || !displayName.trim()}
           >{creating ? 'Creating…' : 'Create room'}
           <span aria-hidden="true">→</span></button
         >

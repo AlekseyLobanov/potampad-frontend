@@ -79,12 +79,13 @@ export function listRooms(
 
 export function createAdminRoom(
   alias: string,
+  displayName: string,
   signal?: AbortSignal,
 ): Promise<CreatedRoom> {
   return request(`${admin}/rooms`, {
     method: 'POST',
     signal,
-    ...jsonBody(alias ? { alias } : {}),
+    ...jsonBody({ alias: alias || undefined, display_name: displayName }),
   });
 }
 

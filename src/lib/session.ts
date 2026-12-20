@@ -25,7 +25,7 @@ export function takeReviewerFragment(
 
 export async function enterRoom(
   alias: string,
-  secret?: string,
+  { secret, displayName }: { secret?: string; displayName?: string } = {},
   signal?: AbortSignal,
 ): Promise<Session> {
   const endpoint = roomEndpoint(alias);
@@ -35,7 +35,7 @@ export async function enterRoom(
     const result = await request<RoomSession>(`${endpoint}/reviewer`, {
       method: 'POST',
       signal,
-      ...jsonBody({ secret: reviewer }),
+      ...jsonBody({ secret: reviewer, display_name: displayName }),
     });
     return result.session;
   }
@@ -58,6 +58,7 @@ export async function enterRoom(
   const result = await request<RoomSession>(`${endpoint}/join`, {
     method: 'POST',
     signal,
+    ...jsonBody({ display_name: displayName }),
   });
   return result.session;
 }

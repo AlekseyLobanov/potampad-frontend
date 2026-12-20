@@ -80,11 +80,12 @@ export function jsonBody(body: unknown): Pick<RequestInit, 'headers' | 'body'> {
 
 export function createRoom(
   alias: string,
+  displayName: string,
   signal?: AbortSignal,
 ): Promise<CreatedRoom> {
   return request('/rooms', {
     method: 'POST',
     signal,
-    ...jsonBody(alias ? { alias } : {}),
+    ...jsonBody({ alias: alias || undefined, display_name: displayName }),
   });
 }
