@@ -1,0 +1,265 @@
+import { collab, sendableUpdates } from '@codemirror/collab';
+import { ChangeSet, EditorState } from '@codemirror/state';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../api';
+import { SyncController, type SyncStatus } from './controller';
+import type { Connection, SyncTransport } from './transport';
+import type { DurableEvent, Push, Receipt } from './consumer';
+
+const policy = {
+  batch_interval_ms: 10,
+  max_batch_updates: 8,
+  max_batch_bytes: 4096,
+  pending_warning_ms: 40,
+};
+
+function echo(
+  batch: Push,
+  eventSeq: number,
+  base = batch.base_revision,
+): DurableEvent {
+  return {
+    type: 'edit.accepted',
+    protocol_version: 1,
+    event_seq: eventSeq,
+    recorded_at: '2026-12-19T10:00:00Z',
+    payload: {
+      base_revision: base,
+      last_revision: base + batch.updates.length,
+      batch_id: batch.batch_id,
+      client_id: batch.client_id,
+      participant_id: 'p',
+      updates: batch.updates,
+    },
+  };
+}
+
+function rig(options: { maxBatchBytes?: number } = {}) {
+  let state = EditorState.create({
+    doc: 'x',
+    extensions: collab({ clientID: 'client' }),
+  });
+  const statuses: SyncStatus[] = [];
+  const receivers: Parameters<SyncTransport['connect']>[0][] = [];
+  const receipt = vi.fn<SyncTransport['receipt']>().mockResolvedValue(null);
+  const push = vi.fn<Connection['push']>();
+  const connect = vi
+    .fn<SyncTransport['connect']>()
+    .mockImplementation(async (options) => {
+      receivers.push(options);
+      return { push, close: vi.fn() };
+    });
+  const catchUp = vi
+    .fn<SyncTransport['catchUp']>()
+    .mockImplementation(async (cursor) => ({
+      events: [],
+      next_event_seq: cursor,
+      has_more: false,
+      head_event_seq: cursor,
+      head_revision: 0,
+    }));
+  let id = 0;
+  const controller = new SyncController({
+    clientID: 'client',
+    protocolVersion: 1,
+    initialCursor: 1,
+    policy: {
+      ...policy,
+      max_batch_bytes: options.maxBatchBytes ?? policy.max_batch_bytes,
+    },
+    transport: { connect, catchUp, receipt },
+    getState: () => state,
+    apply: (transactions) => {
+      state = transactions.at(-1)?.state ?? state;
+    },
+    onStatus: (status) => statuses.push(status),
+    batchID: () => `batch-${++id}`,
+  });
+  const edit = (insert: string) =>
+    controller.dispatch(
+      state.update({ changes: { from: state.doc.length, insert } }),
+    );
+  return {
+    controller,
+    edit,
+    state: () => state,
+    statuses,
+    push,
+    receipt,
+    catchUp,
+    receivers,
+  };
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+describe('ordered sync delivery', () => {
+  it('waits for the durable event on a new stream without resending an acknowledged batch', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    test.push.mockImplementation(async (batch) => ({
+      batch_id: batch.batch_id,
+      client_id: 'client',
+      original_base_revision: 0,
+      base_revision: 0,
+      last_revision: 1,
+      event_seq: 2,
+    }));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(80);
+    expect(test.receivers).toHaveLength(2);
+    expect(test.push).toHaveBeenCalledTimes(1);
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    test.receivers[1].onEvent(echo(test.push.mock.calls[0][0], 2));
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.controller.dispose();
+  });
+
+  it('retains the in-flight queue after ACK until its ordered echo', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    test.push.mockImplementation(async (batch) => ({
+      batch_id: batch.batch_id,
+      client_id: 'client',
+      original_base_revision: 0,
+      base_revision: 0,
+      last_revision: 1,
+      event_seq: 2,
+    }));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(10);
+    const [batch] = test.push.mock.calls[0];
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    expect(test.statuses.at(-1)).toBe('Saving');
+    test.controller.consume(echo(batch, 2));
+    test.controller.consume(echo(batch, 2));
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    expect(test.state().doc.toString()).toBe('x!');
+    expect(test.statuses.at(-1)).toBe('Synced');
+    test.controller.dispose();
+  });
+
+  it('retries the same immutable batch after an ambiguous push and ignores a retired stream', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    test.push.mockRejectedValueOnce(new Error('lost response'));
+    test.push.mockImplementation(async (batch) => ({
+      batch_id: batch.batch_id,
+      client_id: 'client',
+      original_base_revision: 0,
+      base_revision: 0,
+      last_revision: 1,
+      event_seq: 2,
+    }));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(test.receipt).toHaveBeenCalled();
+    expect(test.push).toHaveBeenCalledTimes(2);
+    const [first] = test.push.mock.calls[0];
+    expect(test.push.mock.calls[1][0]).toBe(first);
+    test.receivers[0].onEvent(echo(first, 2));
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    test.receivers[1].onEvent(echo(first, 2));
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.controller.dispose();
+  });
+
+  it('catches up from the applied cursor when an event arrives across a gap', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    const remote: Push = {
+      protocol_version: 1,
+      batch_id: 'remote-1',
+      client_id: 'remote',
+      base_revision: 0,
+      updates: [
+        { changes: ChangeSet.of({ from: 0, insert: 'r' }, 1).toJSON() },
+      ],
+    };
+    const first = echo(remote, 2);
+    const second = echo(
+      {
+        ...remote,
+        batch_id: 'remote-2',
+        base_revision: 1,
+        updates: [
+          { changes: ChangeSet.of({ from: 0, insert: 's' }, 2).toJSON() },
+        ],
+      },
+      3,
+    );
+    test.catchUp.mockResolvedValueOnce({
+      events: [first, second],
+      next_event_seq: 3,
+      has_more: false,
+      head_event_seq: 3,
+      head_revision: 2,
+    });
+    test.receivers[0].onEvent(second);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.catchUp.mock.calls[1][0]).toBe(1);
+    expect(test.state().doc.toString()).toBe('srx');
+    test.controller.dispose();
+  });
+
+  it('rebuilds a stale batch under a new ID at the caught-up revision', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    test.push.mockRejectedValueOnce(
+      new ApiError(409, 'stale_revision', 'Catch up'),
+    );
+    test.push.mockImplementation(async (batch) => ({
+      batch_id: batch.batch_id,
+      client_id: 'client',
+      original_base_revision: 1,
+      base_revision: 1,
+      last_revision: 2,
+      event_seq: 3,
+    }));
+    const remote: Push = {
+      protocol_version: 1,
+      batch_id: 'remote',
+      client_id: 'remote',
+      base_revision: 0,
+      updates: [
+        { changes: ChangeSet.of({ from: 0, insert: 'r' }, 1).toJSON() },
+      ],
+    };
+    test.catchUp.mockResolvedValueOnce({
+      events: [echo(remote, 2)],
+      next_event_seq: 2,
+      has_more: false,
+      head_event_seq: 2,
+      head_revision: 1,
+    });
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(20);
+    const [old, next] = test.push.mock.calls.map(([batch]) => batch);
+    expect(next.batch_id).not.toBe(old.batch_id);
+    expect(next.base_revision).toBe(1);
+    test.controller.consume(echo(next, 3));
+    expect(test.state().doc.toString()).toBe('rx!');
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.controller.dispose();
+  });
+
+  it('keeps offline edits and oversized updates in the local document', async () => {
+    const test = rig({ maxBatchBytes: 120 });
+    await test.controller.reconnect();
+    test.controller.setOnline(false);
+    const input = '!'.repeat(150);
+    test.edit(input);
+    expect(test.statuses.at(-1)).toBe('Offline · pending');
+    await vi.advanceTimersByTimeAsync(40);
+    expect(test.push).not.toHaveBeenCalled();
+    test.controller.setOnline(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(test.statuses.at(-1)).toBe('Sync error');
+    expect(test.state().doc.toString()).toBe(`x${input}`);
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    expect(test.push).not.toHaveBeenCalled();
+    test.controller.dispose();
+  });
+});
