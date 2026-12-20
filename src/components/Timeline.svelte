@@ -147,7 +147,7 @@
     </div>
     <div class="axis">
       <span>{time.format(bounds.first)}</span><span
-        >{time.format(series.at(-1)?.atMs)}</span
+        >{time.format(bounds.last)}</span
       >
     </div>
     {#if signals.length}

@@ -110,6 +110,8 @@ def test_river_execution(base, mode):
 
         sleep(1.05)
         editor.fill("while True: pass")
+        # Keep the last edit and the run on different displayed seconds.
+        sleep(1.1)
         run.click()
         expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=20000)
         late = participant_browser.new_page()
@@ -145,6 +147,13 @@ def test_river_execution(base, mode):
         reviewer.get_by_role("checkbox", name="Runs only").check()
         cards = reviewer.get_by_role("button", name="Run ·", exact=False)
         expect(cards).to_have_count(2, timeout=10000)
+        last_run_label = reviewer.evaluate(
+            """stamp => new Intl.DateTimeFormat('en', {
+              hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC'
+            }).format(new Date(stamp))""",
+            starts[-1]["recorded_at"],
+        )
+        expect(reviewer.get_by_label("History timeline").locator(".axis span").last).to_have_text(last_run_label)
         cards.first.click()
         expect(reviewer.get_by_label("Standard output")).to_have_text("collaborative hello")
         reviewer.get_by_role("button", name="Back to live", exact=True).first.click()
