@@ -3,11 +3,11 @@
 set -eu
 
 case "$(uname -m)" in
-    x86_64) arch=amd64; checksum=63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445 ;;
-    aarch64) arch=arm64; checksum=3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec ;;
+    x86_64) arch=amd64; checksum=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;;
+    aarch64) arch=arm64; checksum=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;;
     *) printf '%s\n' 'Unsupported CI architecture' >&2; exit 1 ;;
 esac
-archive="go1.27.1.linux-$arch.tar.gz"
+archive="go1.27.5.linux-$arch.tar.gz"
 destination="$1"
 mkdir -p "$destination"
 (

@@ -16,7 +16,7 @@ It builds one executable containing the server and this editor.
 
 ## Development
 
-Clone both repositories side by side. Install Go 1.27.1, GNU Make and
+Clone both repositories side by side. Install Go 1.27.5, GNU Make and
 Node.js 22.12+ with npm. Use two terminals.
 
 In a fresh [server checkout](https://github.com/AlekseyLobanov/potampad),
