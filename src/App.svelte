@@ -9,14 +9,53 @@
   import Room from './pages/Room.svelte';
 
   let route = $state(parseRoute(location.pathname));
+  let roomView = $state<ReturnType<typeof Room>>();
   let showRecordingNotice = $state(true);
   let createdInvite = $state<{ alias: string; secret: string }>();
+  const positionKey = 'potampadPosition';
+  let position = history.state?.[positionKey] ?? 0;
+  let restoring = false;
+
+  function mayLeave(next: ReturnType<typeof parseRoute>) {
+    return (
+      route.kind !== 'room' ||
+      (next.kind === 'room' && next.alias === route.alias) ||
+      !roomView?.hasUnconfirmedEdits() ||
+      window.confirm('Leave this room? Unconfirmed edits will be lost.')
+    );
+  }
 
   onMount(() => {
-    const onPop = () => {
+    history.replaceState({ ...history.state, [positionKey]: position }, '');
+    const onPop = (event: PopStateEvent) => {
+      if (restoring) {
+        restoring = false;
+        return;
+      }
+      const next = parseRoute(location.pathname);
+      const target = event.state?.[positionKey];
+      if (!mayLeave(next)) {
+        if (typeof target === 'number' && target !== position) {
+          restoring = true;
+          history.go(position - target);
+        } else if (route.kind === 'room') {
+          history.pushState(
+            { [positionKey]: position },
+            '',
+            roomPath(route.alias),
+          );
+        }
+        return;
+      }
+      if (typeof target === 'number') position = target;
+      else
+        history.replaceState(
+          { ...history.state, [positionKey]: ++position },
+          '',
+        );
       createdInvite = undefined;
       showRecordingNotice = true;
-      route = parseRoute(location.pathname);
+      route = next;
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -25,10 +64,12 @@
   function navigate(path: string) {
     if (location.pathname === path && !location.search && !location.hash)
       return;
+    const next = parseRoute(path);
+    if (!mayLeave(next)) return;
     createdInvite = undefined;
     showRecordingNotice = false;
-    history.pushState(null, '', path);
-    route = parseRoute(location.pathname);
+    history.pushState({ [positionKey]: ++position }, '', path);
+    route = next;
   }
 
   function showCreated(room: CreatedRoom) {
@@ -42,6 +83,7 @@
 {#if route.kind === 'room'}
   {#key route.alias}
     <Room
+      bind:this={roomView}
       alias={route.alias}
       {showRecordingNotice}
       onHome={() => navigate('/')}

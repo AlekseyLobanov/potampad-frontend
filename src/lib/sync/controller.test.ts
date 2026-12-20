@@ -34,7 +34,9 @@ function echo(
   };
 }
 
-function rig(options: { maxBatchBytes?: number } = {}) {
+function rig(
+  options: { maxBatchBytes?: number; maxDocumentBytes?: number } = {},
+) {
   let state = EditorState.create({
     doc: 'x',
     extensions: collab({ clientID: 'client' }),
@@ -43,6 +45,11 @@ function rig(options: { maxBatchBytes?: number } = {}) {
   const receivers: Parameters<SyncTransport['connect']>[0][] = [];
   const receipt = vi.fn<SyncTransport['receipt']>().mockResolvedValue(null);
   const push = vi.fn<Connection['push']>();
+  const reject = vi.fn();
+  const unavailable = vi.fn();
+  const boundary = vi
+    .fn<(revision: number, signal: AbortSignal) => Promise<void>>()
+    .mockResolvedValue(undefined);
   const connect = vi
     .fn<SyncTransport['connect']>()
     .mockImplementation(async (options) => {
@@ -63,6 +70,7 @@ function rig(options: { maxBatchBytes?: number } = {}) {
     clientID: 'client',
     protocolVersion: 1,
     initialCursor: 1,
+    maxDocumentBytes: options.maxDocumentBytes,
     policy: {
       ...policy,
       max_batch_bytes: options.maxBatchBytes ?? policy.max_batch_bytes,
@@ -73,12 +81,18 @@ function rig(options: { maxBatchBytes?: number } = {}) {
       state = transactions.at(-1)?.state ?? state;
     },
     onStatus: (status) => statuses.push(status),
+    onRejectedEdit: reject,
+    sendCursorBoundary: boundary,
+    onBoundaryUnavailable: unavailable,
     batchID: () => `batch-${++id}`,
   });
-  const edit = (insert: string) =>
-    controller.dispatch(
-      state.update({ changes: { from: state.doc.length, insert } }),
-    );
+  const edit = (insert: string) => {
+    const transaction = state.update({
+      changes: { from: state.doc.length, insert },
+    });
+    controller.dispatch(transaction);
+    return transaction;
+  };
   return {
     controller,
     edit,
@@ -88,6 +102,9 @@ function rig(options: { maxBatchBytes?: number } = {}) {
     receipt,
     catchUp,
     receivers,
+    reject,
+    boundary,
+    unavailable,
   };
 }
 
@@ -257,21 +274,89 @@ describe('ordered sync delivery', () => {
     test.controller.dispose();
   });
 
-  it('keeps offline edits and oversized updates in the local document', async () => {
-    const test = rig({ maxBatchBytes: 120 });
+  it('keeps sync usable after a rejected batch and preserves the attempted code separately', async () => {
+    const test = rig({ maxBatchBytes: 200 });
     await test.controller.reconnect();
     test.controller.setOnline(false);
     const input = '!'.repeat(150);
     test.edit(input);
+    expect(test.reject).toHaveBeenCalledWith('batch', `x${input}`);
+    expect(test.state().doc.toString()).toBe('x');
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.edit('!');
     expect(test.statuses.at(-1)).toBe('Offline · pending');
     await vi.advanceTimersByTimeAsync(40);
     expect(test.push).not.toHaveBeenCalled();
+    test.push.mockImplementation(() => new Promise(() => {}));
     test.controller.setOnline(true);
     await vi.advanceTimersByTimeAsync(20);
-    expect(test.statuses.at(-1)).toBe('Sync error');
-    expect(test.state().doc.toString()).toBe(`x${input}`);
+    const [batch] = test.push.mock.calls[0];
+    test.controller.consume(echo(batch, 2));
+    expect(test.statuses.at(-1)).toBe('Synced');
+    expect(test.state().doc.toString()).toBe('x!');
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.controller.dispose();
+  });
+
+  it('rejects UTF-8 bytes over the document limit before applying the edit', () => {
+    const test = rig({ maxDocumentBytes: 5 });
+    test.edit('😀');
+    test.edit('a');
+    expect(test.state().doc.toString()).toBe('x😀');
+    expect(test.reject).toHaveBeenCalledWith('document', 'x😀a');
     expect(sendableUpdates(test.state())).toHaveLength(1);
-    expect(test.push).not.toHaveBeenCalled();
+    test.controller.dispose();
+  });
+
+  it('splits a batch at the cursor boundary and waits for the server before pushing the next edit', async () => {
+    const test = rig();
+    let finishBoundary!: () => void;
+    test.boundary.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishBoundary = resolve;
+        }),
+    );
+    test.push.mockImplementation(() => new Promise(() => {}));
+    await test.controller.reconnect();
+    const first = test.edit('a');
+    test.controller.markCursorBoundary(first);
+    test.edit('b');
+    await vi.advanceTimersByTimeAsync(10);
+    const [firstBatch] = test.push.mock.calls[0];
+    expect(firstBatch.updates).toHaveLength(1);
+    test.controller.consume(echo(firstBatch, 2));
+    await vi.advanceTimersByTimeAsync(30);
+    expect(test.boundary).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+    expect(test.push).toHaveBeenCalledTimes(1);
+    finishBoundary();
+    await vi.advanceTimersByTimeAsync(1);
+    const [secondBatch] = test.push.mock.calls[1];
+    expect(secondBatch.updates).toHaveLength(1);
+    expect(secondBatch.base_revision).toBe(1);
+    test.controller.dispose();
+  });
+
+  it('resumes saving if both attempts to mark a cursor movement time out', async () => {
+    const test = rig();
+    test.boundary.mockImplementation(() => new Promise(() => {}));
+    test.push.mockImplementation(() => new Promise(() => {}));
+    await test.controller.reconnect();
+    test.controller.markCursorBoundary(test.edit('a'));
+    test.edit('b');
+    await vi.advanceTimersByTimeAsync(10);
+    test.controller.consume(echo(test.push.mock.calls[0][0], 2));
+    await vi.advanceTimersByTimeAsync(99);
+    expect(test.boundary).toHaveBeenCalledTimes(2);
+    expect(test.push).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.boundary.mock.calls.every(([, signal]) => signal.aborted)).toBe(
+      true,
+    );
+    expect(test.unavailable).toHaveBeenCalledTimes(1);
+    expect(test.push).toHaveBeenCalledTimes(2);
+    test.controller.consume(echo(test.push.mock.calls[1][0], 3));
+    expect(test.statuses.at(-1)).toBe('Synced');
     test.controller.dispose();
   });
 });

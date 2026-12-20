@@ -176,7 +176,105 @@ def run_review(browser, base, mode):
     return alias, history_policy
 
 
-def run_admin(browser, base, alias, history_policy, token):
+def run_regressions(browser, base, mode):
+    reviewer = browser.new_context(accept_downloads=True)
+    participant = browser.new_context(accept_downloads=True)
+    owner = reviewer.new_page()
+    guest = participant.new_page()
+    if mode == "sse":
+        for page in (owner, guest):
+            page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda route: route.close())
+    alias = "e2e-regression-" + uuid4().hex[:8]
+    path = f"{base}/r/{alias}"
+    endpoint = f"{base}/api/v1/rooms/{alias}"
+    owner.goto(base)
+    owner.get_by_label("New alias (optional)").fill(alias)
+    owner.get_by_role("button", name="Create room").click()
+    invite = owner.get_by_role("dialog", name="Room created")
+    fragment = urlsplit(invite.get_by_label("Reviewer link", exact=True).input_value()).fragment
+    invite.get_by_role("button", name="Done").click()
+    guest.goto(path)
+    wait_synced(guest, "")
+    wait_synced(owner, "")
+    participant.set_offline(True)
+    guest.get_by_label("Code editor").press_sequentially("local draft")
+    expect(guest.locator(".status [aria-live]")).to_contain_text("pending")
+
+    settings = reviewer.request.get(f"{endpoint}/settings")
+    assert settings.ok
+    limit = settings.json()["limits"]["max_document_bytes"]
+    reviewer.set_offline(True)
+    editor = owner.get_by_label("Code editor")
+    editor.press_sequentially("A")
+    expect(owner.locator(".status [aria-live]")).to_contain_text("pending")
+    owner.once("dialog", lambda dialog: dialog.dismiss())
+    owner.get_by_role("link", name="PotamPad home").click()
+    expect(owner).to_have_url(path)
+    owner.once("dialog", lambda dialog: dialog.dismiss())
+    with owner.expect_event("dialog"):
+        owner.evaluate("history.back()")
+    expect(owner).to_have_url(path)
+    expect(editor).to_have_text("A")
+    editor.focus()
+    owner.keyboard.insert_text("x" * (limit + 1))
+    expect(owner.get_by_text("This edit exceeds the room’s document size limit.")).to_be_visible()
+    owner.keyboard.insert_text("y" * (limit + 1))
+    expect(owner.get_by_role("button", name="Copy local draft")).to_have_count(2)
+    expect(editor).to_have_text("A")
+    expect(editor).to_have_attribute("contenteditable", "true")
+    drafts = owner.get_by_role("button", name="Dismiss draft")
+    drafts.first.click()
+    expect(drafts).to_have_count(1)
+    drafts.click()
+    editor.press("ArrowLeft")
+    editor.press("ArrowRight")
+    editor.press_sequentially("B")
+    editor.press("ArrowLeft")
+    editor.press("ArrowRight")
+    editor.press_sequentially("C")
+    reviewer.set_offline(False)
+    wait_synced(owner, "ABC")
+    groups = reviewer.request.get(f"{endpoint}/history/groups").json()["groups"]
+    assert [(group["last_revision"], group["end_reason"]) for group in groups[:2]] == [
+        (1, "cursor_move"), (2, "cursor_move")
+    ]
+
+    owner.get_by_role("button", name="Room actions").click()
+    owner.get_by_role("button", name="End room", exact=True).click()
+    owner.get_by_role("dialog", name="End room?").get_by_role("button", name="End room").click()
+    expect(owner.get_by_label("Historical code")).to_have_text("ABC")
+    participant.set_offline(False)
+    expect(guest.get_by_role("heading", name="This room has ended.")).to_be_visible(timeout=15_000)
+    guest.evaluate("(fragment) => { location.hash = fragment; }", fragment)
+    expect(guest.get_by_role("complementary", name="Room history")).to_be_visible()
+    expect(guest.get_by_text("A local draft still contains unconfirmed edits.")).to_be_visible()
+    assert download_code(guest, "ABC") == f"{alias}-r3.py"
+
+    owner.get_by_role("button", name="Refresh", exact=True).click()
+    owner.get_by_label("Playback speed").select_option("4")
+    owner.evaluate("""() => {
+        window.playbackFrames = [];
+        new MutationObserver(() => {
+            const text = document.querySelector('[aria-label="Historical code"]')?.textContent;
+            if (text && text !== window.playbackFrames.at(-1)) window.playbackFrames.push(text);
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    }""")
+
+    def delay_revision(route):
+        response = route.fetch()
+        sleep(0.5)
+        route.fulfill(response=response)
+
+    owner.route("**/history/revisions/*", delay_revision)
+    owner.get_by_role("button", name="Play", exact=True).click()
+    owner.wait_for_function("window.playbackFrames.slice(-3).join('|') === 'A|AB|ABC'")
+    expect(owner.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    reviewer.close()
+    participant.close()
+    return alias
+
+
+def run_admin(browser, base, alias, history_policy, regression_alias, token):
     admin = browser.new_context()
     page = admin.new_page()
     errors = []
@@ -270,6 +368,10 @@ def run_admin(browser, base, alias, history_policy, token):
     dialog.get_by_label(f"Type {alias} to confirm").fill(alias)
     dialog.get_by_role("button", name="Delete room").click()
     expect(row).not_to_be_visible()
+    regression_room = find_room(regression_alias)
+    assert regression_room is not None
+    deleted = admin.request.delete(f"{root}/rooms/{regression_room['id']}", headers=headers)
+    assert deleted.status == 204
     page.get_by_role("button", name="Sign out").click()
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
     assert not errors, errors
@@ -284,9 +386,10 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         alias, history_policy = run_review(browser, base, mode)
+        regression_alias = run_regressions(browser, base, mode)
         token = os.environ.get("POTAMPAD_E2E_ADMIN_TOKEN")
         if token:
-            run_admin(browser, base, alias, history_policy, token)
+            run_admin(browser, base, alias, history_policy, regression_alias, token)
         else:
             print("Administration and cleanup skipped. POTAMPAD_E2E_ADMIN_TOKEN was unset.")
         browser.close()

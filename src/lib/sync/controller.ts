@@ -1,5 +1,5 @@
 import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
-import type { EditorState, Transaction } from '@codemirror/state';
+import type { EditorState, Text, Transaction } from '@codemirror/state';
 import { ApiError } from '../api';
 import type { RoomPolicy } from '../contracts';
 import type { PresenceUpdate } from '../editor/presence';
@@ -34,6 +34,9 @@ interface ControllerOptions {
   onPresence?(notice: PresenceNotice): void;
   onOwnAccepted?(origin: Transaction, revision: number): void;
   describeUpdate?(origin: Transaction): Omit<WireEdit, 'changes'>;
+  onRejectedEdit?(reason: 'document' | 'batch', text: string): void;
+  sendCursorBoundary?(revision: number, signal: AbortSignal): Promise<void>;
+  onBoundaryUnavailable?(): void;
   batchID?(): string;
 }
 
@@ -52,16 +55,41 @@ export class SyncController {
   private useSSE = false;
   private staleBase?: number;
   private readonly encoder = new TextEncoder();
+  private readonly documentSizes = new WeakMap<Text, number>();
   private readonly backlog = new WeakSet<Transaction>();
+  private readonly cursorBoundaries = new WeakSet<Transaction>();
+  private boundaryRevision?: number;
+  private boundaryRequest?: AbortController;
+  private boundaryFailures = 0;
 
   constructor(private readonly options: ControllerOptions) {
     this.cursor = options.initialCursor;
   }
 
-  dispatch(transaction: Transaction): void {
-    if (this.stopped && transaction.docChanged) return;
+  dispatch(transaction: Transaction): boolean {
+    if (transaction.docChanged) {
+      if (this.stopped) return false;
+      const { maxDocumentBytes, policy } = this.options;
+      const oversized =
+        maxDocumentBytes !== undefined &&
+        this.documentBytes(transaction.newDoc) > maxDocumentBytes;
+      const { startState } = transaction;
+      const batch = this.batchEnvelope(
+        '00000000-0000-0000-0000-000000000000',
+        getSyncedVersion(startState) + sendableUpdates(startState).length,
+        [this.wireEdit(transaction.changes, transaction)],
+        'backlog',
+      );
+      if (oversized || this.jsonBytes(batch) > policy.max_batch_bytes) {
+        this.options.onRejectedEdit?.(
+          oversized ? 'document' : 'batch',
+          transaction.newDoc.toString(),
+        );
+        return false;
+      }
+    }
     this.options.apply([transaction]);
-    if (!transaction.docChanged) return;
+    if (!transaction.docChanged) return true;
     if (!this.connection) this.backlog.add(transaction);
     if (this.offline) {
       this.options.onStatus('Offline · pending');
@@ -70,6 +98,17 @@ export class SyncController {
       if (!this.timer)
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
     }
+    return true;
+  }
+
+  markCursorBoundary(origin: Transaction, revision?: number): void {
+    if (!this.options.sendCursorBoundary || this.stopped) return;
+    if (revision === undefined) {
+      this.cursorBoundaries.add(origin);
+      return;
+    }
+    this.boundaryRevision = revision;
+    if (!this.inFlight) this.pump();
   }
 
   consume(event: DurableEvent): void {
@@ -139,10 +178,10 @@ export class SyncController {
     this.cursor = event.event_seq;
     if (event.type === 'edit.accepted') {
       for (const [index, { origin }] of own.entries()) {
-        this.options.onOwnAccepted?.(
-          origin,
-          event.payload.base_revision + index + 1,
-        );
+        const revision = event.payload.base_revision + index + 1;
+        if (this.cursorBoundaries.delete(origin))
+          this.boundaryRevision = revision;
+        this.options.onOwnAccepted?.(origin, revision);
       }
     }
     if (
@@ -155,7 +194,7 @@ export class SyncController {
       this.acknowledged = undefined;
       if (this.connection) {
         this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
-        if (this.pending())
+        if (this.pending() || this.boundaryRevision !== undefined)
           this.schedule(this.options.policy.batch_interval_ms, () =>
             this.pump(),
           );
@@ -253,7 +292,7 @@ export class SyncController {
       }
       this.connection = connection;
       this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
-      if (this.pending())
+      if (this.pending() || this.boundaryRevision !== undefined)
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
     } catch (error) {
       if (signal.aborted) return;
@@ -268,45 +307,38 @@ export class SyncController {
   }
 
   private makeBatch(): Push | undefined {
-    const { policy, clientID, protocolVersion, batchID } = this.options;
+    const { policy, batchID } = this.options;
     const state = this.options.getState();
     const pending = sendableUpdates(state);
     if (!pending.length) return;
     if (
       this.options.maxDocumentBytes !== undefined &&
-      this.encoder.encode(state.doc.toString()).length >
-        this.options.maxDocumentBytes
+      this.documentBytes(state.doc) > this.options.maxDocumentBytes
     ) {
       this.options.onStatus('Sync error');
       return;
     }
     const updates: WireEdit[] = [];
-    const batch = {
-      protocol_version: protocolVersion,
-      batch_id: batchID?.() ?? crypto.randomUUID(),
-      base_revision: getSyncedVersion(state),
-      client_id: clientID,
+    const batch = this.batchEnvelope(
+      batchID?.() ?? crypto.randomUUID(),
+      getSyncedVersion(state),
       updates,
-      delivery_hint: pending
+      pending
         .slice(0, policy.max_batch_updates)
         .some(({ origin }) => this.backlog.has(origin))
-        ? ('backlog' as const)
-        : ('live' as const),
-    };
-    let bytes = this.encoder.encode(JSON.stringify(batch)).length;
+        ? 'backlog'
+        : 'live',
+    );
+    let bytes = this.jsonBytes(batch);
     for (const { changes, origin } of pending.slice(
       0,
       policy.max_batch_updates,
     )) {
-      const update = Object.freeze({
-        ...this.options.describeUpdate?.(origin),
-        changes: changes.toJSON(),
-      });
-      bytes +=
-        this.encoder.encode(JSON.stringify(update)).length +
-        (updates.length ? 1 : 0);
+      const update = this.wireEdit(changes, origin);
+      bytes += this.jsonBytes(update) + (updates.length ? 1 : 0);
       if (bytes > policy.max_batch_bytes) break;
       updates.push(update);
+      if (this.cursorBoundaries.has(origin)) break;
     }
     if (!updates.length) {
       this.options.onStatus('Sync error');
@@ -316,10 +348,94 @@ export class SyncController {
     return Object.freeze(batch);
   }
 
+  private wireEdit(
+    changes: Transaction['changes'],
+    origin: Transaction,
+  ): WireEdit {
+    return Object.freeze({
+      ...this.options.describeUpdate?.(origin),
+      changes: changes.toJSON(),
+    });
+  }
+
+  private batchEnvelope(
+    id: string,
+    base: number,
+    updates: WireEdit[],
+    delivery: Push['delivery_hint'],
+  ): Push {
+    return {
+      protocol_version: this.options.protocolVersion,
+      batch_id: id,
+      base_revision: base,
+      client_id: this.options.clientID,
+      updates,
+      delivery_hint: delivery,
+    };
+  }
+
+  private jsonBytes(value: unknown): number {
+    return this.encoder.encode(JSON.stringify(value)).length;
+  }
+
+  private documentBytes(doc: Text): number {
+    const cached = this.documentSizes.get(doc);
+    if (cached !== undefined) return cached;
+    const bytes = this.encoder.encode(doc.toString()).length;
+    this.documentSizes.set(doc, bytes);
+    return bytes;
+  }
+
+  private flushBoundary(revision: number, connectionSignal: AbortSignal) {
+    if (this.boundaryRequest || !this.options.sendCursorBoundary) return;
+    const request = new AbortController();
+    this.boundaryRequest = request;
+    const finish = (error?: unknown) => {
+      if (this.boundaryRequest !== request) return;
+      this.boundaryRequest = undefined;
+      clearTimeout(timeout);
+      connectionSignal.removeEventListener('abort', abort);
+      if (connectionSignal.aborted) return;
+      if (error instanceof ApiError && error.code === 'room_closed') {
+        this.stop('Closed');
+        return;
+      }
+      if (this.boundaryRevision === revision) {
+        if (error && ++this.boundaryFailures < 2) {
+          this.schedule(this.options.policy.batch_interval_ms, () =>
+            this.pump(),
+          );
+          return;
+        }
+        this.boundaryRevision = undefined;
+        this.boundaryFailures = 0;
+        if (error) this.options.onBoundaryUnavailable?.();
+      }
+      this.pump();
+    };
+    const abort = () => {
+      request.abort();
+      finish();
+    };
+    const timeout = setTimeout(() => {
+      request.abort();
+      finish(new Error('Cursor boundary timed out'));
+    }, this.options.policy.pending_warning_ms);
+    connectionSignal.addEventListener('abort', abort, { once: true });
+    void this.options.sendCursorBoundary(revision, request.signal).then(
+      () => finish(),
+      (error) => finish(error),
+    );
+  }
+
   private pump(): void {
     const connection = this.connection;
     const signal = this.lifetime?.signal;
     if (!connection || !signal || signal.aborted) return;
+    if (this.boundaryRevision !== undefined && !this.inFlight) {
+      this.flushBoundary(this.boundaryRevision, signal);
+      return;
+    }
     if (this.acknowledged) {
       this.schedule(this.options.policy.pending_warning_ms, () => this.retry());
       return;

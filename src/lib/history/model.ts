@@ -81,13 +81,13 @@ export class HistoryModel {
     private readonly show: (view: HistoryView) => void,
   ) {}
 
-  async selectRevision(revision: number): Promise<void> {
+  async selectRevision(revision: number): Promise<boolean> {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
       this.lifetime.signal.aborted
     )
-      return;
+      return false;
     this.selection?.abort();
     const selection = new AbortController();
     this.selection = selection;
@@ -95,15 +95,30 @@ export class HistoryModel {
     this.show({ kind: 'loading', revision, document: this.shown });
     try {
       const document = await this.services.read(revision, signal);
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (document.revision !== revision)
         throw new Error('Unexpected history revision');
       this.shown = document;
       this.show({ kind: 'revision', document });
+      return true;
     } catch {
       if (!signal.aborted)
         this.show({ kind: 'error', revision, document: this.shown });
+      return false;
+    } finally {
+      if (this.selection === selection) this.selection = undefined;
     }
+  }
+
+  cancelSelection(): void {
+    if (!this.selection || this.lifetime.signal.aborted) return;
+    this.selection.abort();
+    this.selection = undefined;
+    this.show(
+      this.shown
+        ? { kind: 'revision', document: this.shown }
+        : { kind: 'live' },
+    );
   }
 
   returnToLive(): void {

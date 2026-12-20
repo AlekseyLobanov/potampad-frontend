@@ -66,6 +66,28 @@ describe('history isolation', () => {
     });
   });
 
+  it('preserves the displayed frame when playback cancels a pending selection', async () => {
+    const loading = deferred<RoomDocument>();
+    const show = vi.fn();
+    const history = new HistoryModel(
+      {
+        read: (id) =>
+          id === 1 ? Promise.resolve(revision(1)) : loading.promise,
+        close: async () => closed,
+      },
+      show,
+    );
+    expect(await history.selectRevision(1)).toBe(true);
+    const selected = history.selectRevision(2);
+    history.cancelSelection();
+    loading.resolve(revision(2));
+    expect(await selected).toBe(false);
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: revision(1),
+    });
+  });
+
   it('coalesces repeated close and does not change the local draft', async () => {
     const liveDraft = { text: 'not yet acknowledged' };
     const close = vi.fn().mockResolvedValue(closed);

@@ -19,6 +19,7 @@
     reviewReset,
     authors,
     select,
+    cancelSelection,
     live,
     hide,
   }: {
@@ -27,7 +28,8 @@
     revision?: number;
     reviewReset: number;
     authors: ReadonlyMap<string, string>;
-    select: (revision: number) => void;
+    select: (revision: number) => Promise<boolean>;
+    cancelSelection: () => void;
     live: () => void;
     hide: () => void;
   } = $props();
@@ -103,7 +105,12 @@
 
   function choose(group: HistoryGroup | PendingGroup) {
     selected = group;
-    select(group.last_revision);
+    selectManually(group.last_revision);
+  }
+
+  function selectManually(revision: number) {
+    resetKey++;
+    void select(revision);
   }
 
   function viewLive() {
@@ -145,23 +152,24 @@
       <button
         type="button"
         disabled={revision <= selected.first_revision}
-        onclick={() => select(revision! - 1)}>Previous</button
+        onclick={() => selectManually(revision! - 1)}>Previous</button
       >
       <span>Revision {revision}</span>
       <button
         type="button"
         disabled={revision >= selected.last_revision}
-        onclick={() => select(revision! + 1)}>Next</button
+        onclick={() => selectManually(revision! + 1)}>Next</button
       >
     </div>
   {/if}
   <div class="review-content">
-    {#if chart}<Timeline data={chart} {groups} {select} />{/if}
+    {#if chart}<Timeline data={chart} {groups} select={selectManually} />{/if}
     <Playback
       {points}
       {revision}
       resetKey={resetKey + reviewReset}
       {select}
+      {cancelSelection}
       loadMore={page?.has_more ? () => load(true) : undefined}
     />
     {#if authorIDs.length > 1}

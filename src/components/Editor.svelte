@@ -37,6 +37,8 @@
     preferences,
     onSummary,
     onLanguageError,
+    onRejectedEdit,
+    onBoundaryUnavailable,
     onSyncStatus,
     onDurableEvent,
     onPeers,
@@ -48,6 +50,8 @@
     preferences: LocalEditorSettings;
     onSummary: (summary: ReturnType<typeof editorSummary>) => void;
     onLanguageError: () => void;
+    onRejectedEdit: (reason: 'document' | 'batch', text: string) => void;
+    onBoundaryUnavailable: () => void;
     onSyncStatus: (status: SyncStatus) => void;
     onDurableEvent: (event: DurableEvent) => void;
     onPeers: (entries: PresenceEntry[], online: number) => void;
@@ -78,14 +82,10 @@
       512,
     );
     const confirmed = new WeakMap<Transaction, number>();
-    const boundaryRequests = new WeakMap<
-      Transaction,
-      'cursor_move' | 'disconnect'
-    >();
     const inputTiming = new WeakMap<Transaction, number>();
     let previousTyping: number | undefined;
     let latestEdit: Transaction | undefined;
-    let lastBoundary = 0;
+    let lastCursorOrigin: Transaction | undefined;
     let seq = 0;
     let pendingPresence: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
@@ -160,29 +160,28 @@
       }
     }
 
-    function sendBoundary(
+    async function sendBoundary(
       revision: number,
       reason: 'cursor_move' | 'disconnect',
+      signal: AbortSignal | undefined,
     ) {
-      if (revision <= lastBoundary) return;
-      lastBoundary = revision;
-      void request(`${endpoint}/history-boundary`, {
+      await request(`${endpoint}/history-boundary`, {
         method: 'POST',
         keepalive: reason === 'disconnect',
+        signal,
         ...jsonBody({
           client_id: snapshot.client_id,
           through_revision: revision,
           reason,
         }),
-      }).catch(() => undefined);
+      });
     }
 
-    function boundary(reason: 'cursor_move' | 'disconnect') {
+    function cursorBoundary() {
       previousTyping = undefined;
-      if (!latestEdit) return;
-      const revision = confirmed.get(latestEdit);
-      if (revision !== undefined) sendBoundary(revision, reason);
-      else boundaryRequests.set(latestEdit, reason);
+      if (!latestEdit || lastCursorOrigin === latestEdit) return;
+      lastCursorOrigin = latestEdit;
+      controller?.markCursorBoundary(latestEdit, confirmed.get(latestEdit));
     }
 
     function describeUpdate(origin: Transaction): Omit<WireEdit, 'changes'> {
@@ -204,15 +203,19 @@
         }
         for (const transaction of transactions) {
           const kind = classify(transaction);
-          if (transaction.docChanged) latestEdit = transaction;
-          if (kind === 'cursor_move') boundary('cursor_move');
-          else if (kind === 'typing' && connected) {
-            const now = performance.now();
+          if (kind === 'cursor_move') cursorBoundary();
+          const typedAt =
+            kind === 'typing' && connected ? performance.now() : undefined;
+          if (typedAt !== undefined) {
             if (previousTyping !== undefined)
-              inputTiming.set(transaction, Math.round(now - previousTyping));
-            previousTyping = now;
-          } else if (kind !== 'none') previousTyping = undefined;
-          controller.dispatch(transaction);
+              inputTiming.set(
+                transaction,
+                Math.round(typedAt - previousTyping),
+              );
+          }
+          if (!controller.dispatch(transaction)) break;
+          if (transaction.docChanged) latestEdit = transaction;
+          if (kind !== 'none') previousTyping = typedAt;
         }
       },
       state: createLive(snapshot, preferences, [
@@ -242,6 +245,10 @@
         getState: () => editor.state,
         apply: (transactions) => editor.update(transactions),
         describeUpdate,
+        onRejectedEdit,
+        onBoundaryUnavailable,
+        sendCursorBoundary: (revision, signal) =>
+          sendBoundary(revision, 'cursor_move', signal),
         onStatus: (status) => {
           const wasConnected = connected;
           connected = status === 'Synced' || status === 'Saving';
@@ -272,14 +279,7 @@
             roster.receive(notice.payload, performance.now());
           renderPeers();
         },
-        onOwnAccepted: (origin, revision) => {
-          confirmed.set(origin, revision);
-          const reason = boundaryRequests.get(origin);
-          if (reason) {
-            boundaryRequests.delete(origin);
-            sendBoundary(revision, reason);
-          }
-        },
+        onOwnAccepted: (origin, revision) => confirmed.set(origin, revision),
       });
       if (navigator.onLine) void controller.reconnect();
       else controller.setOnline(false);
@@ -293,19 +293,16 @@
       : undefined;
     const online = () => controller?.setOnline(true);
     const offline = () => controller?.setOnline(false);
-    const guard = (event: BeforeUnloadEvent) => {
-      if (!sendableUpdates(editor.state).length) return;
-      event.preventDefault();
-      event.returnValue = true;
-    };
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
-    window.addEventListener('beforeunload', guard);
     return () => {
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
-      window.removeEventListener('beforeunload', guard);
-      boundary('disconnect');
+      const lastRevision = latestEdit && confirmed.get(latestEdit);
+      if (lastRevision !== undefined)
+        void sendBoundary(lastRevision, 'disconnect', undefined).catch(
+          () => undefined,
+        );
       lifetime.abort();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (heartbeat !== undefined) clearInterval(heartbeat);
@@ -338,9 +335,6 @@
   }
   export function hasPending() {
     return view ? sendableUpdates(view.state).length > 0 : false;
-  }
-  export function acceptedRevision() {
-    return view ? getSyncedVersion(view.state) : undefined;
   }
 </script>
 

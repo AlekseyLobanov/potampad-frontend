@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import {
     nextDelayMs,
     PlaybackSequence,
@@ -11,12 +11,14 @@
     revision,
     resetKey,
     select,
+    cancelSelection,
     loadMore,
   }: {
     points: readonly PlaybackPoint[];
     revision?: number;
     resetKey: number;
-    select: (revision: number) => void;
+    select: (revision: number) => Promise<boolean>;
+    cancelSelection: () => void;
     loadMore?: () => Promise<void>;
   } = $props();
   const sequence = $derived(new PlaybackSequence(points));
@@ -29,12 +31,19 @@
   let playing = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let run = 0;
+  let loading = false;
 
   function pause() {
     run++;
     playing = false;
+    loading = false;
     clearTimeout(timer);
     timer = undefined;
+  }
+
+  function pausePlayback() {
+    if (loading) cancelSelection();
+    pause();
   }
 
   $effect(() => {
@@ -66,9 +75,19 @@
       skipPauses ? 3000 : Infinity,
     );
     timer = setTimeout(() => {
-      select(targetRevision);
-      void next({ atMs, revision: targetRevision }, key);
+      timer = undefined;
+      void render({ atMs, revision: targetRevision }, key);
     }, gap);
+  }
+
+  async function render(point: PlaybackPoint, key: number) {
+    loading = true;
+    const shown = await select(point.revision);
+    await tick();
+    if (key !== run) return;
+    loading = false;
+    if (shown) await next(point, key);
+    else pause();
   }
 
   function play() {
@@ -78,20 +97,19 @@
         ? sequence.points[0]
         : current;
     playing = true;
-    if (revision !== start.revision) select(start.revision);
-    void next(start, ++run);
+    void render(start, ++run);
   }
 
   function seek(event: Event & { currentTarget: HTMLInputElement }) {
     pause();
-    select(sequence.seek(event.currentTarget.valueAsNumber));
+    void select(sequence.seek(event.currentTarget.valueAsNumber));
   }
 </script>
 
 {#if current}
   <div class="playback">
     <div class="play-row">
-      <button type="button" onclick={playing ? pause : play}
+      <button type="button" onclick={playing ? pausePlayback : play}
         >{playing ? 'Pause' : 'Play'}</button
       >
       <select aria-label="Playback speed" bind:value={speed}>

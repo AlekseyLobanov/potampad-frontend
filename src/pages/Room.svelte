@@ -69,8 +69,15 @@
   let pendingBeforeClose = $state(false);
   let closeError = $state('');
   let closingRoom = $state(false);
+  let reloading = $state(false);
+  let recoveryDrafts = $state.raw<{ text: string; message: string }[]>([]);
   const guestClosed = $derived(
     role === 'participant' && room?.room.status === 'closed',
+  );
+  const finalUnavailable = $derived(
+    room?.room.status === 'closed' &&
+      room.rights.can_review &&
+      finalRevision === undefined,
   );
   let error = $state('');
   let canTryReviewer = $state(false);
@@ -100,6 +107,47 @@
     return 'The room could not be opened.';
   }
 
+  export function hasUnconfirmedEdits() {
+    return !!(editor?.hasPending() || recoveryDrafts.length);
+  }
+
+  function installSnapshot(snapshot: Bootstrap) {
+    room = snapshot;
+    eventCursor = snapshot.initial_event_seq;
+    finalRevision =
+      snapshot.room.status === 'closed' ? snapshot.initial_revision : undefined;
+    syncStarted = false;
+    syncStatus = snapshot.room.status === 'closed' ? 'Closed' : 'Reconnecting';
+    historyView.returnToLive();
+    reviewReset++;
+  }
+
+  function preservePending() {
+    const text = editor?.hasPending() ? editor.readLocal() : undefined;
+    if (text !== undefined)
+      saveDraft(text, 'A local draft still contains unconfirmed edits.');
+  }
+
+  function saveDraft(text: string, message: string) {
+    if (!recoveryDrafts.some((draft) => draft.text === text))
+      recoveryDrafts = [...recoveryDrafts, { text, message }];
+  }
+
+  async function reloadSyncedCode() {
+    if (reloading) return;
+    reloading = true;
+    try {
+      const next = await bootstrap(alias, lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      preservePending();
+      installSnapshot(next);
+    } catch (failure) {
+      if (!lifetime.signal.aborted) copyStatus = roomError(failure);
+    } finally {
+      reloading = false;
+    }
+  }
+
   onMount(() => {
     const { signal } = lifetime;
     async function open() {
@@ -110,8 +158,7 @@
         role = session.role;
         participantID = session.participant_id;
         displayName = session.display_name;
-        room = result;
-        eventCursor = result.initial_event_seq;
+        installSnapshot(result);
       } catch (failure) {
         if (!signal.aborted) {
           error = roomError(failure);
@@ -139,8 +186,15 @@
         });
     }
     window.addEventListener('hashchange', onHashChange);
+    const guard = (event: BeforeUnloadEvent) => {
+      if (!hasUnconfirmedEdits()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', guard);
     return () => {
       window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('beforeunload', guard);
       historyView.dispose();
       lifetime.abort();
     };
@@ -149,23 +203,35 @@
   async function upgrade(secret: string, signal: AbortSignal) {
     try {
       const session = await enterRoom(alias, secret, signal);
+      const endpoint = roomEndpoint(alias);
+      const settings =
+        room?.room.status === 'open' && session.rights.can_edit
+          ? await request<RoomPolicy>(`${endpoint}/settings`, { signal })
+          : undefined;
+      const metadata =
+        settings && (await request<Bootstrap['room']>(endpoint, { signal }));
       const current = room;
-      const next = current
-        ? {
-            ...current,
-            rights: session.rights,
-            settings: await request<RoomPolicy>(
-              `${roomEndpoint(alias)}/settings`,
-              { signal },
-            ),
-          }
-        : await bootstrap(alias, signal);
+      const next =
+        settings &&
+        metadata?.status === 'open' &&
+        current?.room.status === 'open'
+          ? {
+              ...current,
+              rights: session.rights,
+              settings,
+            }
+          : await bootstrap(alias, signal);
       if (signal.aborted || lifetime.signal.aborted) return;
       role = session.role;
+      if (participantID !== session.participant_id)
+        displayName = session.display_name;
       participantID = session.participant_id;
-      displayName = session.display_name;
-      room = next;
-      if (!current) eventCursor = next.initial_event_seq;
+      if (next.client_id !== current?.client_id) {
+        preservePending();
+        installSnapshot(next);
+      } else {
+        room = next;
+      }
       error = '';
       canTryReviewer = false;
     } catch (failure) {
@@ -182,22 +248,25 @@
     }
   }
 
-  async function copyLocal(close: () => void) {
-    close();
-    const code = editor?.readLocal();
+  async function copyCode(code: string | undefined, title: string) {
     if (code === undefined) return;
     try {
       await navigator.clipboard.writeText(code);
-      copyStatus = 'Local code copied';
+      copyStatus = `${title} copied`;
     } catch {
-      share = { title: 'Local code', value: code, multiline: true };
+      share = { title, value: code, multiline: true };
     }
+  }
+
+  function copyLocal(close: () => void) {
+    close();
+    return copyCode(editor?.readLocal(), 'Local code');
   }
 
   function downloadVisible(close: () => void) {
     close();
     if (!room) return;
-    if (review.kind !== 'live' && review.document) {
+    if (review.kind === 'revision') {
       downloadCode({
         alias,
         language: review.document.language,
@@ -206,6 +275,8 @@
       });
       return;
     }
+    if (review.kind !== 'live') return;
+    if (finalUnavailable) return;
     const text = editor?.readLocal();
     if (review.kind !== 'live' || text === undefined) return;
     const revision =
@@ -218,7 +289,7 @@
   function onSyncStatus(value: SyncStatus) {
     syncStatus = value;
     if (value === 'Synced' || value === 'Saving') syncStarted = true;
-    if (value === 'Closed') showClosed(editor?.acceptedRevision());
+    if (value === 'Closed') showClosed(undefined);
   }
 
   function showClosed(revision: number | undefined) {
@@ -230,8 +301,11 @@
       rights: { ...room.rights, can_edit: false, can_close: false },
     };
     if (revision !== undefined) finalRevision = revision;
-    if (room.rights.can_review && finalRevision !== undefined)
-      void historyView.selectRevision(finalRevision);
+    if (room.rights.can_review) {
+      if (finalRevision !== undefined)
+        void historyView.selectRevision(finalRevision);
+      else void reloadSyncedCode();
+    }
   }
 
   function openEndDialog() {
@@ -287,7 +361,7 @@
         showClosed(
           typeof event.payload.final_revision === 'number'
             ? event.payload.final_revision
-            : editor?.acceptedRevision(),
+            : undefined,
         );
         break;
     }
@@ -525,33 +599,54 @@
         {/if}
         <div
           class="live-surface"
-          hidden={review.kind !== 'live' || guestClosed}
+          hidden={review.kind !== 'live' || guestClosed || finalUnavailable}
         >
-          <Editor
-            bind:this={editor}
-            snapshot={room}
-            language={room.document.language}
-            {preferences}
-            onSummary={(value) => {
-              summary = value;
-            }}
-            onLanguageError={() =>
-              (copyStatus = 'Syntax highlighting unavailable')}
-            connect={room.room.status === 'open' &&
-              role !== 'delegated_reviewer'}
-            canEdit={syncStarted &&
-              syncStatus !== 'Sync error' &&
-              syncStatus !== 'Closed' &&
-              room.rights.can_edit}
-            {onSyncStatus}
-            {onDurableEvent}
-            onPeers={(entries, count) => {
-              peers = entries;
-              online = count;
-            }}
-          />
+          {#key room.client_id}
+            <Editor
+              bind:this={editor}
+              snapshot={room}
+              language={room.document.language}
+              {preferences}
+              onSummary={(value) => {
+                summary = value;
+              }}
+              onLanguageError={() =>
+                (copyStatus = 'Syntax highlighting unavailable')}
+              onRejectedEdit={(reason, text) =>
+                saveDraft(
+                  text,
+                  reason === 'document'
+                    ? 'This edit exceeds the room’s document size limit.'
+                    : 'This edit is too large to send in one update.',
+                )}
+              onBoundaryUnavailable={() =>
+                (copyStatus = 'A cursor move could not be marked in history.')}
+              connect={room.room.status === 'open' &&
+                role !== 'delegated_reviewer'}
+              canEdit={syncStarted &&
+                syncStatus !== 'Sync error' &&
+                syncStatus !== 'Closed' &&
+                room.rights.can_edit}
+              {onSyncStatus}
+              {onDurableEvent}
+              onPeers={(entries, count) => {
+                peers = entries;
+                online = count;
+              }}
+            />
+          {/key}
         </div>
-        {#if guestClosed}
+        {#if finalUnavailable}
+          <div class="route-message" aria-live="polite">
+            {#if reloading}
+              <p>Loading final code…</p>
+            {:else}
+              <button type="button" onclick={() => void reloadSyncedCode()}
+                >Load final code</button
+              >
+            {/if}
+          </div>
+        {:else if guestClosed}
           <div class="route-message">
             <h1>This room has ended.</h1>
             <p>You can copy the text already in this browser.</p>
@@ -612,6 +707,35 @@
         {#if copyStatus}<span class="room-feedback" role="status"
             >{copyStatus}</span
           >{/if}
+        {#each recoveryDrafts as draft (draft)}
+          <div class="recording-notice">
+            <span role="status">{draft.message}</span>
+            <button
+              type="button"
+              class="ghost"
+              onclick={() => void copyCode(draft.text, 'Local draft')}
+              >Copy local draft</button
+            >
+            <button
+              type="button"
+              class="ghost"
+              onclick={() =>
+                (recoveryDrafts = recoveryDrafts.filter(
+                  (entry) => entry !== draft,
+                ))}>Dismiss draft</button
+            >
+          </div>
+        {/each}
+        {#if syncStatus === 'Sync error'}
+          <div class="recording-notice">
+            <button
+              type="button"
+              class="ghost"
+              disabled={reloading}
+              onclick={() => void reloadSyncedCode()}>Reload synced code</button
+            >
+          </div>
+        {/if}
       </div>
       {#if room.rights.can_review && reviewOpen}
         <ReviewPanel
@@ -629,7 +753,8 @@
               display_name,
             ]),
           )}
-          select={(revision) => void historyView.selectRevision(revision)}
+          select={(revision) => historyView.selectRevision(revision)}
+          cancelSelection={() => historyView.cancelSelection()}
           live={latest}
           hide={() => (reviewOpen = false)}
         />
