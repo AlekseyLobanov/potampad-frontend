@@ -15,7 +15,8 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "coverage": "vitest run --coverage --coverage.include=\"src/**/*.ts\" --coverage.include=\"src/**/*.svelte\" --coverage.reporter=text-summary --coverage.reporter=lcov"
   },
   "dependencies": {
     "@codemirror/collab": "6.1.1",
@@ -37,11 +38,17 @@
     "@sveltejs/vite-plugin-svelte": "5.0.3",
     "@tsconfig/svelte": "5.0.4",
     "@types/node": "22.15.3",
+    "@vitest/coverage-v8": "4.1.12",
     "prettier": "3.5.3",
     "prettier-plugin-svelte": "3.4.0",
     "svelte-check": "4.2.1",
     "typescript": "5.8.3",
     "vite": "6.4.6",
     "vitest": "4.1.12"
+  },
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AlekseyLobanov/potampad-frontend.git"
   }
 }

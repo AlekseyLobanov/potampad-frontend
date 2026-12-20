@@ -26,6 +26,20 @@ interface Options {
 
 const startWindowMs = 1000;
 
+export function markExecutionTiming(
+  phase:
+    | 'preparation-start'
+    | 'preparation-end'
+    | 'sync-start'
+    | 'sync-end'
+    | 'finish-submit'
+    | 'result-event',
+): void {
+  const name = 'potampad.execution.' + phase;
+  performance.clearMarks(name);
+  performance.mark(name);
+}
+
 export class ExecutionController {
   private readonly pool: RuntimePool;
   private attempt?: AbortController;
@@ -50,12 +64,15 @@ export class ExecutionController {
     this.attempt = attempt;
     const signal = AbortSignal.any([attempt.signal, this.options.signal]);
     this.options.feedback(true, '');
+    markExecutionTiming('preparation-start');
+    markExecutionTiming('sync-start');
     const checkpoint = this.options.flush(signal).then((document) => {
       if (
         document.source !== source ||
         this.options.context()?.language !== language
       )
         throw new Error('The document changed. Press Run again.');
+      markExecutionTiming('sync-end');
       return { ...document, language };
     });
     let prepared: PreparedRun | undefined;
@@ -68,7 +85,10 @@ export class ExecutionController {
           .takePrepared(language, signal, policy.runtime_load_timeout_ms)
           .then((runtime) => {
             if (signal.aborted) runtime.dispose();
-            else this.prepared = prepared = runtime;
+            else {
+              this.prepared = prepared = runtime;
+              markExecutionTiming('preparation-end');
+            }
           }),
       ]);
       signal.throwIfAborted();
@@ -112,6 +132,7 @@ export class ExecutionController {
         maxOutputBytes: policy.max_output_bytes,
       });
       if (!signal.aborted && result.status !== 'interrupted') {
+        markExecutionTiming('finish-submit');
         await this.options.api.finish(
           permission.run_id,
           permission.finish_token,
@@ -146,20 +167,21 @@ export class ExecutionController {
     }
   }
 
-  async stop(active?: ActiveRun) {
-    if (
-      this.awaitingPermission &&
-      active?.client_id === this.options.clientID
-    ) {
+  async stop(active?: ActiveRun, canStopPeer = false) {
+    const ownActive = active?.client_id === this.options.clientID;
+    if (this.awaitingPermission && ownActive) {
       this.stopRequested = true;
       return;
     }
-    if (!active && !this.running) {
+    if (
+      !this.running &&
+      (!active || (!ownActive && (this.attempt || !canStopPeer)))
+    ) {
       this.cancel();
       this.options.feedback(false, '');
       return;
     }
-    const id = active?.run_id ?? this.running;
+    const id = this.running ?? active?.run_id;
     if (!id) return;
     try {
       await this.options.api.stop(

@@ -10,7 +10,10 @@
   import RunControls from '../components/RunControls.svelte';
   import RunOutput from '../components/RunOutput.svelte';
   import { executionAPI } from '../lib/execution/api';
-  import { ExecutionController } from '../lib/execution/controller';
+  import {
+    ExecutionController,
+    markExecutionTiming,
+  } from '../lib/execution/controller';
   import { initialExecution, reduceExecution } from '../lib/execution/model';
   import Shell from '../components/Shell.svelte';
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
@@ -413,6 +416,13 @@
   function onDurableEvent(event: DurableEvent) {
     eventCursor = event.event_seq;
     if (!room) return;
+    if (
+      event.type === 'execution.finished' &&
+      execution.active?.client_id === room.client_id &&
+      execution.active.run_id === event.payload.run_id
+    ) {
+      markExecutionTiming('result-event');
+    }
     execution = reduceExecution(execution, event);
     switch (event.type) {
       case 'execution.changed':
@@ -706,7 +716,11 @@
                 !room.rights.can_edit}
               canStop={canStopRun}
               onRun={() => void executionController?.run()}
-              onStop={() => void executionController?.stop(execution.active)}
+              onStop={() =>
+                void executionController?.stop(
+                  execution.active,
+                  role === 'reviewer',
+                )}
             />
           {/if}
 

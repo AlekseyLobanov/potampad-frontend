@@ -141,6 +141,26 @@ describe('explicit execution', () => {
     expect(run.execute).not.toHaveBeenCalled();
   });
 
+  it('cancels the local preparation when Stop is clicked during a peer run', async () => {
+    const run = setup();
+    const action = run.controller.run();
+    await run.controller.stop({
+      run_id: 'peer-run',
+      participant_id: 'peer',
+      client_id: 'peer-tab',
+      revision: 1,
+      language: 'python',
+      deadline: '',
+    });
+    run.controller.terminal('peer-run');
+    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    await action;
+    expect(run.api.stop).not.toHaveBeenCalled();
+    expect(run.api.start).not.toHaveBeenCalled();
+    expect(run.execute).not.toHaveBeenCalled();
+    expect(run.dispose).toHaveBeenCalledOnce();
+  });
+
   it('ignores a start response when the journal already shows the run ended', async () => {
     const run = setup();
     const reply = deferred<typeof permission>();

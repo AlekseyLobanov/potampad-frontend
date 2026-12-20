@@ -29,6 +29,10 @@ OBSERVER = r"""
     const output = document.querySelector('[aria-label="Standard output"]');
     if (!output || output === previous || output.textContent.trim() !== 'hello') return;
     sample.end = performance.now();
+    const phases = ['preparation-start', 'preparation-end', 'sync-start', 'sync-end', 'finish-submit', 'result-event'];
+    sample.marks = Object.fromEntries(phases.map(phase => [
+      phase, performance.getEntriesByName('potampad.execution.' + phase).at(-1)?.startTime,
+    ]));
     const finish = resolve;
     resolve = undefined;
     requestAnimationFrame(() => finish(sample));
@@ -66,6 +70,17 @@ def latency(sample):
     return full, full - network
 
 
+def phase_times(sample):
+    marks = sample["marks"]
+    assert all(sample["start"] <= stamp <= sample["end"] for stamp in marks.values()), sample
+    return {
+        "preparation": marks["preparation-end"] - marks["preparation-start"],
+        "synchronization": marks["sync-end"] - marks["sync-start"],
+        "delivery_from_submit": marks["result-event"] - marks["finish-submit"],
+        "render_to_dom": sample["end"] - marks["result-event"],
+    }
+
+
 def stats(values):
     ordered = sorted(values)
     return {"p50_ms": round((ordered[14] + ordered[15]) / 2, 2), "p95_ms": round(ordered[28], 2)}
@@ -101,6 +116,8 @@ def measure(browser, base, language, delay_ms):
     expect(page.get_by_text("Synced", exact=True)).to_be_visible()
     full, local, start_wait, finish_wait = [], [], [], []
     cold = None
+    cold_phases = None
+    phases = {}
     for index in range(32):
         if index:
             page.wait_for_function(
@@ -112,17 +129,22 @@ def measure(browser, base, language, delay_ms):
         expect(page.get_by_label("Standard output")).to_have_text("hello", timeout=25000)
         sample = page.evaluate("window.executionMeasurement()")
         observed, processing = latency(sample)
+        measured = phase_times(sample)
         if index == 0:
             cold = observed
+            cold_phases = {name: round(value, 2) for name, value in measured.items()}
         if index >= 2:
             full.append(observed)
             local.append(processing)
+            for name, value in measured.items():
+                phases.setdefault(name, []).append(value)
             by_kind = {item["kind"]: item for item in sample["ranges"]}
             start_wait.append(by_kind["start"]["end"] - by_kind["start"]["start"] if "start" in by_kind else 0)
             finish_wait.append(by_kind["finish"]["end"] - by_kind["finish"]["start"] if "finish" in by_kind else 0)
         sleep(1.05)
     page.close()
-    return {"language": language, "cold_ms": round(cold, 2), "full": stats(full), "local": stats(local), "start_fetch": stats(start_wait), "finish_fetch_if_before_dom": stats(finish_wait)}
+    return {"language": language, "cold_ms": round(cold, 2), "cold_phases_ms": cold_phases,
+            "warm_phases": {name: stats(values) for name, values in phases.items()}, "full": stats(full), "local": stats(local), "start_fetch": stats(start_wait), "finish_fetch_if_before_dom": stats(finish_wait)}
 
 
 def main():

@@ -65,13 +65,21 @@
         aria-hidden="true"
         ><path d="M4 8c5-5 8 5 16 0M4 13c5-5 8 5 16 0M4 18c5-5 8 5 16 0" /></svg
       >
-      potampad
+      <span class="brand-name">potampad</span>
     </a>
     {#if label}
       <span class="crumb" aria-hidden="true">/</span>
       <span class="roomname" title={label}>{label}</span>
     {/if}
     <span class="spacer"></span>
+    <a
+      class="source-link"
+      href="https://github.com/AlekseyLobanov/potampad"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="PotamPad source on GitHub (opens in a new tab)"
+      >GitHub<span aria-hidden="true"> ↗</span></a
+    >
     {@render beforeTheme?.()}
     <button
       class="ghost icon-button"
@@ -102,3 +110,23 @@
   </header>
   {@render children()}
 </div>
+
+<style>
+  .source-link {
+    color: var(--muted);
+    padding: 8px 0;
+    font-size: 13px;
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .source-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  @media (max-width: 600px) {
+    .top:has(.roomname) .brand-name,
+    .source-link span {
+      display: none;
+    }
+  }
+</style>
