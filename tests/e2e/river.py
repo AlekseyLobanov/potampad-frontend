@@ -1,0 +1,199 @@
+"""Chromium smoke test for a disposable PotamPad v1 instance."""
+
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def need(name):
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"Set {name} to run the test against a disposable instance.")
+    return value
+
+
+def replay(archive):
+    text = archive["initial_document"]["text"]
+    revision = archive["initial_document"]["revision"]
+    for event in archive["events"]:
+        if event["type"] != "edit.accepted":
+            continue
+        for update in event["updates"]:
+            revision += 1
+            assert update["revision"] == revision
+            encoded = text.encode("utf-16-le")
+            for change in reversed(update["changes"]):
+                start, end = 2 * change["from"], 2 * change["to"]
+                encoded = encoded[:start] + change["insert"].encode("utf-16-le") + encoded[end:]
+            text = encoded.decode("utf-16-le")
+    assert revision == archive["final_document"]["revision"]
+    assert text == archive["final_document"]["text"]
+    return text
+
+
+def wait_synced(page, text):
+    expect(page.locator(".status [aria-live]")).to_have_text("Synced", timeout=15_000)
+    expect(page.get_by_label("Code editor")).to_have_text(text, timeout=15_000)
+
+
+def run_review(browser, base):
+    reviewer = browser.new_context(viewport={"width": 1440, "height": 920}, accept_downloads=True)
+    guest = browser.new_context(viewport={"width": 390, "height": 844})
+    alias = "e2e-" + uuid4().hex[:12]
+    path = f"{base}/r/{alias}"
+    failures = []
+
+    def tab(context):
+        page = context.new_page()
+        page.on("pageerror", lambda _error: failures.append("Unexpected browser error"))
+        return page
+
+    owner = tab(reviewer)
+    owner.goto(base)
+    assert owner.locator("html").get_attribute("lang") == "en"
+    owner.keyboard.press("Tab")
+    expect(owner.get_by_role("link", name="PotamPad home")).to_be_focused()
+    owner.get_by_role("button", name="Dark theme").click()
+    owner.reload()
+    expect(owner.get_by_role("button", name="Dark theme")).to_have_attribute("aria-pressed", "true")
+    owner.get_by_label("New alias (optional)").fill(alias)
+    owner.get_by_role("button", name="Create room").click()
+    invite = owner.get_by_role("dialog", name="Room created")
+    expect(invite.get_by_label("Participant link", exact=True)).to_have_value(path)
+    assert urlsplit(invite.get_by_label("Reviewer link", exact=True).input_value()).fragment.startswith("reviewer=")
+    owner.keyboard.press("Escape")
+    expect(invite).not_to_be_visible()
+    expect(owner).to_have_url(path)
+    wait_synced(owner, "")
+
+    first = tab(guest)
+    sockets = []
+
+    def open_ws(route):
+        sockets.append(route)
+        route.connect_to_server()
+
+    first.route_web_socket("**/api/v1/rooms/*/ws?*", open_ws)
+    first.goto(f"{base}/room/{alias}")
+    wait_synced(first, "")
+    assert first.evaluate("document.documentElement.scrollWidth") <= 390
+    expect(first.get_by_text("Changes are recorded.", exact=False)).to_be_visible()
+    expect(first.get_by_role("complementary", name="Room history")).not_to_be_visible()
+    assert guest.request.get(f"{base}/api/v1/rooms/{alias}/history/export").status == 403
+    second = tab(guest)
+    second.goto(path)
+    wait_synced(second, "")
+
+    owner.get_by_label("Code editor").press_sequentially("A")
+    wait_synced(owner, "A")
+    wait_synced(first, "A")
+    wait_synced(second, "A")
+    expect(owner.get_by_text("2 online", exact=True)).to_be_visible(timeout=15_000)
+
+    with first.expect_response(lambda response: "/events?" in response.url and response.status == 200, timeout=15_000):
+        assert sockets, "WebSocket connection was not observed"
+        sockets[0].close()
+    first.get_by_label("Code editor").press("End")
+    first.get_by_label("Code editor").press_sequentially("B")
+    wait_synced(first, "AB")
+    wait_synced(owner, "AB")
+    wait_synced(second, "AB")
+
+    owner.get_by_label("Syntax language").select_option("javascript")
+    expect(second.get_by_label("Syntax language")).to_have_value("javascript", timeout=15_000)
+    panel = owner.get_by_role("complementary", name="Room history")
+    panel.get_by_role("button", name="Refresh").click()
+    group = panel.locator(".history-event").first
+    expect(group).to_be_visible(timeout=15_000)
+    group.click()
+    history = owner.get_by_label("Historical code")
+    expect(history).to_be_visible()
+    historical_text = history.inner_text()
+    first.get_by_label("Code editor").press("End")
+    first.get_by_label("Code editor").press_sequentially("C")
+    wait_synced(first, "ABC")
+    expect(history).to_have_text(historical_text)
+    owner.get_by_role("button", name="Back to live").click()
+    wait_synced(owner, "ABC")
+
+    with owner.expect_download() as downloaded:
+        panel.get_by_role("button", name="Export JSON").click()
+    archived = json.loads(Path(downloaded.value.path()).read_text(encoding="utf-8"))
+    assert archived["format"] == "potampad-history"
+    assert archived["position_encoding"] == "utf-16"
+    assert replay(archived) == "ABC"
+
+    owner.get_by_role("button", name="Room actions").click()
+    owner.get_by_role("button", name="End room", exact=True).click()
+    owner.get_by_role("dialog", name="End room?").get_by_role("button", name="End room").click()
+    expect(first.get_by_role("heading", name="This room has ended.")).to_be_visible(timeout=15_000)
+    expect(owner.get_by_label("Historical code")).to_have_text("ABC", timeout=15_000)
+    assert not failures, failures
+    reviewer.close()
+    guest.close()
+    return alias
+
+
+def run_admin(browser, base, alias, token):
+    admin = browser.new_context()
+    page = admin.new_page()
+    page.goto(f"{base}/admin")
+    page.get_by_label("Administration token").fill(token)
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+    address = urlsplit(base)
+    headers = {"Origin": f"{address.scheme}://{address.netloc}", "X-PotamPad-CSRF": "1"}
+    settings_endpoint = f"{base}/api/v1/admin/settings"
+    setting = "creation.public_creation_enabled"
+    original = admin.request.get(settings_endpoint).json()
+    public = page.get_by_label("Public room creation")
+    expect(public).to_be_checked()
+    try:
+        public.uncheck()
+        page.get_by_role("button", name="Save settings").click()
+        expect(page.get_by_text("Settings saved.", exact=True)).to_be_visible()
+        visitor = browser.new_page()
+        visitor.goto(base)
+        expect(visitor.get_by_role("button", name="Create room")).to_be_disabled()
+        expect(visitor.get_by_role("button", name="Join room")).to_be_enabled()
+        visitor.close()
+    finally:
+        current = admin.request.get(settings_endpoint).json()
+        restore = original["values"][setting] if original["sources"][setting] == "admin" else None
+        response = admin.request.patch(settings_endpoint, headers=headers,
+                                       data={"expected_version": current["version"], "overrides": {setting: restore}})
+        assert response.ok, "Could not restore the test instance settings"
+    page.get_by_label("Search by alias").fill(alias)
+    page.get_by_role("button", name="Search", exact=True).click()
+    row = page.get_by_role("row", name=alias, exact=False)
+    expect(row).to_be_visible()
+    row.get_by_role("button", name="Delete", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Delete room?")
+    dialog.get_by_label(f"Type {alias} to confirm").fill(alias)
+    dialog.get_by_role("button", name="Delete room").click()
+    expect(row).not_to_be_visible()
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    admin.close()
+
+
+def main():
+    base = need("BASE_URL").rstrip("/")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        alias = run_review(browser, base)
+        token = os.environ.get("POTAMPAD_E2E_ADMIN_TOKEN")
+        if token:
+            run_admin(browser, base, alias, token)
+        else:
+            print("Administration and cleanup skipped. POTAMPAD_E2E_ADMIN_TOKEN was unset.")
+        browser.close()
+    print("River browser workflow passed.")
+
+
+if __name__ == "__main__":
+    main()
