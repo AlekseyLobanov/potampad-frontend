@@ -35,7 +35,11 @@ function echo(
 }
 
 function rig(
-  options: { maxBatchBytes?: number; maxDocumentBytes?: number } = {},
+  options: {
+    maxBatchBytes?: number;
+    maxDocumentBytes?: number;
+    metrics?: boolean;
+  } = {},
 ) {
   let state = EditorState.create({
     doc: 'x',
@@ -45,6 +49,9 @@ function rig(
   const receivers: Parameters<SyncTransport['connect']>[0][] = [];
   const receipt = vi.fn<SyncTransport['receipt']>().mockResolvedValue(null);
   const push = vi.fn<Connection['push']>();
+  const reportMetrics = vi
+    .fn<NonNullable<SyncTransport['reportMetrics']>>()
+    .mockResolvedValue(undefined);
   const reject = vi.fn();
   const unavailable = vi.fn();
   const boundary = vi
@@ -54,7 +61,7 @@ function rig(
     .fn<SyncTransport['connect']>()
     .mockImplementation(async (options) => {
       receivers.push(options);
-      return { push, close: vi.fn() };
+      return { push, close: vi.fn(), kind: options.forceSSE ? 'sse' : 'ws' };
     });
   const catchUp = vi
     .fn<SyncTransport['catchUp']>()
@@ -75,7 +82,12 @@ function rig(
       ...policy,
       max_batch_bytes: options.maxBatchBytes ?? policy.max_batch_bytes,
     },
-    transport: { connect, catchUp, receipt },
+    transport: {
+      connect,
+      catchUp,
+      receipt,
+      reportMetrics: options.metrics ? reportMetrics : undefined,
+    },
     getState: () => state,
     apply: (transactions) => {
       state = transactions.at(-1)?.state ?? state;
@@ -102,6 +114,7 @@ function rig(
     receipt,
     catchUp,
     receivers,
+    reportMetrics,
     reject,
     boundary,
     unavailable,
@@ -233,8 +246,8 @@ describe('ordered sync delivery', () => {
     test.controller.dispose();
   });
 
-  it('rebuilds a stale batch under a new ID at the caught-up revision', async () => {
-    const test = rig();
+  it('rebuilds a stale batch under a new ID and reports the retry and canonical echo', async () => {
+    const test = rig({ metrics: true });
     await test.controller.reconnect();
     test.push.mockRejectedValueOnce(
       new ApiError(409, 'stale_revision', 'Catch up'),
@@ -271,7 +284,56 @@ describe('ordered sync delivery', () => {
     test.controller.consume(echo(next, 3));
     expect(test.state().doc.toString()).toBe('rx!');
     expect(sendableUpdates(test.state())).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(test.reportMetrics).toHaveBeenCalledOnce();
+    expect(test.reportMetrics.mock.calls[0][0]).toMatchObject({
+      echo_ms: [expect.any(Number)],
+      sse_fallback: 0,
+      stale_retries: 1,
+    });
     test.controller.dispose();
+  });
+
+  it('reports the oldest pending edit and counts SSE fallback once', async () => {
+    const test = rig({ metrics: true });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+    try {
+      await test.controller.reconnect();
+      test.edit('!');
+      test.push.mockImplementation(() => new Promise(() => {}));
+      test.receivers[0].onClose();
+      clock.mockReturnValue(5300);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(test.reportMetrics.mock.calls[0][0]).toEqual({
+        echo_ms: [],
+        pending_age_ms: 5200,
+        sse_fallback: 1,
+        stale_retries: 0,
+      });
+      clock.mockReturnValue(10300);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(test.reportMetrics.mock.calls[1][0]).toMatchObject({
+        pending_age_ms: 10200,
+        sse_fallback: 0,
+      });
+    } finally {
+      test.controller.dispose();
+      clock.mockRestore();
+    }
+  });
+
+  it('does not count a fallback when HTTP catch-up failed before any WS attempt', async () => {
+    const test = rig({ metrics: true });
+    try {
+      test.catchUp.mockRejectedValueOnce(new Error('Network unavailable'));
+      await test.controller.reconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(test.receivers).toHaveLength(1);
+      expect(test.receivers[0].forceSSE).toBe(true);
+      expect(test.reportMetrics).not.toHaveBeenCalled();
+    } finally {
+      test.controller.dispose();
+    }
   });
 
   it('keeps sync usable after a rejected batch and preserves the attempted code separately', async () => {

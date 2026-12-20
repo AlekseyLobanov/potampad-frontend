@@ -96,6 +96,7 @@ export interface RoomDocument {
 }
 
 export interface Bootstrap {
+  sync_metrics_enabled?: boolean;
   client_id: string;
   initial_revision: number;
   initial_event_seq: number;

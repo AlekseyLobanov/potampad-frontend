@@ -11,6 +11,7 @@ import {
   type WireEdit,
 } from './consumer';
 import type { Connection, PresenceNotice, SyncTransport } from './transport';
+import { SyncMeasurements } from './measurements';
 
 export type SyncStatus =
   | 'Synced'
@@ -53,7 +54,10 @@ export class SyncController {
   private stopped = false;
   private offline = false;
   private useSSE = false;
+  private triedWebSocket = false;
   private staleBase?: number;
+  private retryingStale = false;
+  private readonly measurements?: SyncMeasurements;
   private readonly encoder = new TextEncoder();
   private readonly documentSizes = new WeakMap<Text, number>();
   private readonly backlog = new WeakSet<Transaction>();
@@ -64,6 +68,15 @@ export class SyncController {
 
   constructor(private readonly options: ControllerOptions) {
     this.cursor = options.initialCursor;
+    const reportMetrics = options.transport.reportMetrics?.bind(
+      options.transport,
+    );
+    if (reportMetrics)
+      this.measurements = new SyncMeasurements(
+        reportMetrics,
+        () => sendableUpdates(options.getState())[0]?.origin,
+        () => this.offline,
+      );
   }
 
   dispatch(transaction: Transaction): boolean {
@@ -88,6 +101,7 @@ export class SyncController {
         return false;
       }
     }
+    if (transaction.docChanged) this.measurements?.startEdit(transaction);
     this.options.apply([transaction]);
     if (!transaction.docChanged) return true;
     if (!this.connection) this.backlog.add(transaction);
@@ -181,6 +195,7 @@ export class SyncController {
         const revision = event.payload.base_revision + index + 1;
         if (this.cursorBoundaries.delete(origin))
           this.boundaryRevision = revision;
+        this.measurements?.confirmEdit(origin);
         this.options.onOwnAccepted?.(origin, revision);
       }
     }
@@ -200,6 +215,7 @@ export class SyncController {
           );
       }
     }
+    if (this.retryingStale && !this.pending()) this.retryingStale = false;
     this.options.onEvent?.(event, transactions);
     if (event.type === 'room.closed') this.stop('Closed');
     return true;
@@ -251,6 +267,7 @@ export class SyncController {
         this.stop('Sync error');
         return;
       }
+      if (this.staleBase !== undefined) this.retryingStale = this.pending();
       this.staleBase = undefined;
       if (this.inFlight) {
         const batch = this.inFlight;
@@ -269,6 +286,7 @@ export class SyncController {
           }
         }
       }
+      this.triedWebSocket ||= !this.useSSE;
       const connection = await this.options.transport.connect({
         cursor: this.cursor,
         signal,
@@ -291,6 +309,8 @@ export class SyncController {
         return;
       }
       this.connection = connection;
+      if (this.triedWebSocket && connection.kind === 'sse')
+        this.measurements?.fallback();
       this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
       if (this.pending() || this.boundaryRevision !== undefined)
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
@@ -443,6 +463,10 @@ export class SyncController {
     const batch = this.inFlight ?? this.makeBatch();
     if (!batch) return;
     this.inFlight = batch;
+    if (this.retryingStale) {
+      this.retryingStale = false;
+      this.measurements?.staleRetry();
+    }
     this.options.onStatus('Saving');
     this.schedule(this.options.policy.pending_warning_ms, () => this.retry());
     void connection
@@ -525,6 +549,7 @@ export class SyncController {
   private stop(status?: SyncStatus): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.measurements?.dispose();
     this.disconnect();
     if (status) this.options.onStatus(status);
   }

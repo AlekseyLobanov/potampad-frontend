@@ -3,6 +3,7 @@ import type { PresenceEntry, PresenceUpdate } from '../editor/presence';
 import type { DurableEvent, Push, Receipt, SyncPage } from './consumer';
 
 export interface Connection {
+  kind?: 'ws' | 'sse';
   push(batch: Push, signal: AbortSignal): Promise<Receipt>;
   presence?(update: PresenceUpdate, signal: AbortSignal): Promise<void>;
   close(): void;
@@ -22,7 +23,15 @@ export type PresenceNotice =
   | { type: 'presence.updated' | 'presence.joined'; payload: PresenceEntry }
   | { type: 'presence.left'; payload: { client_id: string } };
 
+export interface SyncMetricsReport {
+  echo_ms: number[];
+  pending_age_ms?: number;
+  sse_fallback: number;
+  stale_retries: number;
+}
+
 export interface SyncTransport {
+  reportMetrics?(report: SyncMetricsReport, signal: AbortSignal): Promise<void>;
   connect(options: StreamOptions): Promise<Connection>;
   catchUp(cursor: number, signal: AbortSignal): Promise<SyncPage>;
   receipt(batch: Push, signal: AbortSignal): Promise<Receipt | null>;
@@ -45,6 +54,7 @@ const presenceTypes = [
 export function browserTransport(
   alias: string,
   clientID: string,
+  metricsEnabled = false,
 ): SyncTransport {
   const room = roomEndpoint(alias);
   function cursorPath(cursor: number, endpoint: string) {
@@ -100,7 +110,12 @@ export function browserTransport(
       signal.addEventListener('abort', finish, { once: true });
       source.onopen = () => {
         opened = true;
-        resolve({ push: httpPush, close: finish, presence: httpPresence });
+        resolve({
+          kind: 'sse',
+          push: httpPush,
+          close: finish,
+          presence: httpPresence,
+        });
       };
       source.onerror = failure;
       source.onmessage = consume;
@@ -215,7 +230,7 @@ export function browserTransport(
       signal.addEventListener('abort', finish, { once: true });
       socket.onopen = () => {
         opened = true;
-        resolve({ push, close: finish, presence });
+        resolve({ kind: 'ws', push, close: finish, presence });
       };
       socket.onerror = finish;
       socket.onclose = finish;
@@ -276,6 +291,14 @@ export function browserTransport(
   }
 
   return {
+    reportMetrics: metricsEnabled
+      ? (report, signal) =>
+          request<void>(`${room}/sync-metrics`, {
+            method: 'POST',
+            signal,
+            ...jsonBody({ client_id: clientID, ...report }),
+          })
+      : undefined,
     async connect(options) {
       if (!options.forceSSE) {
         try {

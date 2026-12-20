@@ -241,7 +241,11 @@
         initialCursor: snapshot.initial_event_seq,
         policy: snapshot.settings.sync,
         maxDocumentBytes: snapshot.settings.limits.max_document_bytes,
-        transport: browserTransport(snapshot.room.alias, snapshot.client_id),
+        transport: browserTransport(
+          snapshot.room.alias,
+          snapshot.client_id,
+          snapshot.sync_metrics_enabled === true,
+        ),
         getState: () => editor.state,
         apply: (transactions) => editor.update(transactions),
         describeUpdate,
