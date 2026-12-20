@@ -104,7 +104,7 @@ def run_review(browser, base, mode):
         first.goto(f"{base}/room/{alias}")
     wait_synced(first, "")
     assert first.evaluate("document.documentElement.scrollWidth") <= 390
-    expect(first.get_by_text("Changes are recorded.", exact=False)).to_be_visible()
+    expect(first.get_by_text("Changes are recorded.", exact=False)).to_have_count(0)
     expect(first.get_by_role("complementary", name="Room history")).not_to_be_visible()
     for endpoint in ("export", "groups", "revisions/0", "analytics"):
         denied = guest.request.get(f"{base}/api/v1/rooms/{alias}/history/{endpoint}")

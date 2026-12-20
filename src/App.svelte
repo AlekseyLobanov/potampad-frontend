@@ -10,7 +10,6 @@
 
   let route = $state(parseRoute(location.pathname));
   let roomView = $state<ReturnType<typeof Room>>();
-  let showRecordingNotice = $state(true);
   let createdInvite = $state<{ alias: string; secret: string }>();
   const positionKey = 'potampadPosition';
   let position = history.state?.[positionKey] ?? 0;
@@ -54,7 +53,6 @@
           '',
         );
       createdInvite = undefined;
-      showRecordingNotice = true;
       route = next;
     };
     window.addEventListener('popstate', onPop);
@@ -67,7 +65,6 @@
     const next = parseRoute(path);
     if (!mayLeave(next)) return;
     createdInvite = undefined;
-    showRecordingNotice = false;
     history.pushState({ [positionKey]: ++position }, '', path);
     route = next;
   }
@@ -85,7 +82,6 @@
     <Room
       bind:this={roomView}
       alias={route.alias}
-      {showRecordingNotice}
       onHome={() => navigate('/')}
     />
   {/key}

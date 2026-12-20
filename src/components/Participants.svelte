@@ -27,11 +27,15 @@
 <style>
   ul {
     display: flex;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
     padding: 0;
     margin: 0 3px 0 0;
     list-style: none;
   }
   li {
+    flex-shrink: 0;
     width: 26px;
     height: 26px;
     display: grid;

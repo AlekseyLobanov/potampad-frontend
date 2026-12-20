@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { fade } from 'svelte/transition';
   import Dialog from '../components/Dialog.svelte';
   import Editor from '../components/Editor.svelte';
   import HistoryEditor from '../components/HistoryEditor.svelte';
@@ -38,15 +39,7 @@
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
 
-  let {
-    alias,
-    showRecordingNotice,
-    onHome,
-  }: {
-    alias: string;
-    showRecordingNotice: boolean;
-    onHome: () => void;
-  } = $props();
+  let { alias, onHome }: { alias: string; onHome: () => void } = $props();
   let summary = $state({ lines: 1, line: 1, column: 1, chars: 0 });
   let editor = $state<ReturnType<typeof Editor>>();
   const initialPreferences = loadEditorSettings();
@@ -62,7 +55,9 @@
   let languagePending = $state(false);
   let execution = $state.raw(initialExecution());
   let executionController: ExecutionController | undefined;
-  let showExecutionSettings = $state(false);
+  let executionReceipt = $state.raw<{ enabled: boolean; event_seq: number }>();
+  let executionEventSeq = $state(0);
+  let executionError = $state('');
   let savingExecution = $state(false);
   let preparingRun = $state(false);
   let runDiagnostic = $state('');
@@ -90,12 +85,17 @@
 
   let share = $state<{ title: string; value: string; multiline?: boolean }>();
   let showAccess = $state(false);
-  let dismissNotice = $state(false);
   let issuing = $state(false);
   let participantID = $state('');
   let syncStatus = $state<SyncStatus>('Reconnecting');
   let syncStarted = $state(false);
   let eventCursor = $state(0);
+  // A settings response may arrive before the matching event on the room stream.
+  const executionSwitchOn = $derived(
+    executionReceipt && executionReceipt.event_seq > executionEventSeq
+      ? executionReceipt.enabled
+      : execution.enabled,
+  );
   let peers = $state.raw<PresenceEntry[]>([]);
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
@@ -118,7 +118,9 @@
   );
   let error = $state('');
   let canTryReviewer = $state(false);
+  let roomFeedback = $state('');
   let copyStatus = $state('');
+  let copyTimer: number | undefined;
   const lifetime = new AbortController();
   let selectedReviewRun = $state.raw<HistoryRun>();
   const historyView = new HistoryModel(
@@ -157,6 +159,9 @@
     executionController?.cancel();
     room = snapshot;
     execution = initialExecution(snapshot.execution);
+    executionEventSeq = snapshot.initial_event_seq;
+    executionReceipt = undefined;
+    executionError = '';
     preparingRun = false;
     runDiagnostic = '';
     executionController = new ExecutionController({
@@ -215,7 +220,7 @@
       preservePending();
       installSnapshot(next);
     } catch (failure) {
-      if (!lifetime.signal.aborted) copyStatus = roomError(failure);
+      if (!lifetime.signal.aborted) roomFeedback = roomError(failure);
     } finally {
       reloading = false;
     }
@@ -251,7 +256,7 @@
         })
         .catch((failure) => {
           if (signal.aborted) return;
-          if (room) copyStatus = failure.message;
+          if (room) roomFeedback = failure.message;
           else {
             error = failure.message;
             canTryReviewer = true;
@@ -268,6 +273,7 @@
     return () => {
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('beforeunload', guard);
+      window.clearTimeout(copyTimer);
       historyView.dispose();
       executionController?.cancel();
       lifetime.abort();
@@ -313,28 +319,25 @@
     }
   }
 
-  async function copy(title: string, url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      if (!lifetime.signal.aborted) copyStatus = `${title} copied`;
-    } catch {
-      if (!lifetime.signal.aborted) share = { title, value: url };
-    }
+  function confirmCopy(title: string) {
+    window.clearTimeout(copyTimer);
+    copyStatus = `${title} copied`;
+    copyTimer = window.setTimeout(() => (copyStatus = ''), 2000);
   }
 
-  async function copyCode(code: string | undefined, title: string) {
-    if (code === undefined) return;
+  async function copy(title: string, value: string, multiline = false) {
     try {
-      await navigator.clipboard.writeText(code);
-      copyStatus = `${title} copied`;
+      await navigator.clipboard.writeText(value);
+      if (!lifetime.signal.aborted) confirmCopy(title);
     } catch {
-      share = { title, value: code, multiline: true };
+      if (!lifetime.signal.aborted) share = { title, value, multiline };
     }
   }
 
   function copyLocal(close: () => void) {
     close();
-    return copyCode(editor?.readLocal(), 'Local code');
+    const code = editor?.readLocal();
+    if (code !== undefined) return copy('Local code', code, true);
   }
 
   function downloadVisible(close: () => void) {
@@ -426,6 +429,7 @@
     execution = reduceExecution(execution, event);
     switch (event.type) {
       case 'execution.changed':
+        executionEventSeq = event.event_seq;
         runDiagnostic = '';
         if (!execution.enabled) executionController?.cancel();
         return;
@@ -461,17 +465,25 @@
     }
   }
 
-  async function setExecution(enabled: boolean) {
+  async function toggleExecution() {
     if (!room || !canSetExecution || savingExecution) return;
+    const clientID = room.client_id;
+    const { signal } = lifetime;
     savingExecution = true;
+    executionError = '';
     try {
-      await executionAPI(alias, room.client_id).setEnabled(
-        enabled,
-        lifetime.signal,
+      const result = await executionAPI(alias, clientID).setEnabled(
+        !executionSwitchOn,
+        signal,
       );
-      showExecutionSettings = false;
+      if (!signal.aborted && room?.client_id === clientID)
+        executionReceipt = result;
     } catch (failure) {
-      if (!lifetime.signal.aborted) copyStatus = roomError(failure);
+      if (!signal.aborted && room?.client_id === clientID)
+        executionError =
+          failure instanceof ApiError && failure.code === 'room_closed'
+            ? roomError(failure)
+            : 'Could not change code execution.';
     } finally {
       savingExecution = false;
     }
@@ -492,7 +504,7 @@
       const url = await issueReviewerLink(alias, lifetime.signal);
       if (!lifetime.signal.aborted) await copy('Reviewer link', url);
     } catch {
-      if (!lifetime.signal.aborted) copyStatus = 'Reviewer link unavailable';
+      if (!lifetime.signal.aborted) roomFeedback = 'Reviewer link unavailable';
     } finally {
       issuing = false;
     }
@@ -524,7 +536,7 @@
     )
       return;
     languagePending = true;
-    copyStatus = '';
+    roomFeedback = '';
     const endpoint = `${roomEndpoint(alias)}/document`;
     const { signal } = lifetime;
     try {
@@ -542,7 +554,7 @@
       }
     } catch (failure) {
       if (signal.aborted) return;
-      copyStatus = 'Language could not be changed.';
+      roomFeedback = 'Language could not be changed.';
       if (failure instanceof ApiError && failure.code === 'state_conflict') {
         try {
           const { language, event_seq } = await request<RoomDocument>(
@@ -602,6 +614,29 @@
 
 <Shell label={alias} {onHome}>
   {#snippet beforeTheme()}
+    {#if room}
+      <button
+        type="button"
+        class="ghost editor-settings-button"
+        onclick={openSettings}
+      >
+        <svg
+          class="icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path
+            d="M9.5 3h5l.5 2.5 1.5.9 2.4-.8 2.5 4.3-1.9 1.7v1.8l1.9 1.7-2.5 4.3-2.4-.8-1.5.9-.5 2.5h-5L9 19.5l-1.5-.9-2.4.8-2.5-4.3 1.9-1.7v-1.8L2.6 9.9l2.5-4.3 2.4.8L9 5.5Z"
+          />
+          <circle cx="12" cy="12.5" r="3" />
+        </svg>
+        Editor
+      </button>
+    {/if}
     <Participants entries={peers} />
     {#if role === 'reviewer' || role === 'delegated_reviewer'}
       <span class="review-role"
@@ -667,12 +702,22 @@
           {#if canSetExecution}
             <button
               type="button"
-              class="ghost"
-              onclick={() => {
-                close();
-                showExecutionSettings = true;
-              }}>Code execution</button
+              class="ghost execution-toggle"
+              role="switch"
+              aria-label="Code execution"
+              aria-checked={executionSwitchOn}
+              aria-disabled={savingExecution}
+              onclick={() => void toggleExecution()}
             >
+              Code execution
+              <span class="execution-state" aria-hidden="true">
+                {executionSwitchOn ? 'On' : 'Off'}
+                <span class="switch-track"></span>
+              </span>
+            </button>
+            {#if executionError}
+              <p class="execution-error error" role="alert">{executionError}</p>
+            {/if}
           {/if}
           {#if syncStatus === 'Sync error' || syncStatus === 'Update required' || syncStatus === 'Offline · pending' || room?.room.status === 'closed'}
             <button
@@ -723,31 +768,7 @@
                 )}
             />
           {/if}
-
-          <button
-            type="button"
-            class="ghost editor-action"
-            onclick={() => editor?.search()}>Search</button
-          >
-          <button
-            type="button"
-            class="ghost editor-action"
-            onclick={openSettings}>Editor settings</button
-          >
         </div>
-        {#if showRecordingNotice && !dismissNotice && room.room.status === 'open'}
-          <div class="recording-notice">
-            <span
-              >Changes are recorded. Reviewers can replay and export the room
-              history.</span
-            >
-            <button
-              class="ghost"
-              type="button"
-              onclick={() => (dismissNotice = true)}>Dismiss</button
-            >
-          </div>
-        {/if}
         <div
           class="live-surface"
           hidden={review.kind !== 'live' || guestClosed || finalUnavailable}
@@ -762,7 +783,7 @@
                 summary = value;
               }}
               onLanguageError={() =>
-                (copyStatus = 'Syntax highlighting unavailable')}
+                (roomFeedback = 'Syntax highlighting unavailable')}
               onRejectedEdit={(reason, text) =>
                 saveDraft(
                   text,
@@ -771,7 +792,8 @@
                     : 'This edit is too large to send in one update.',
                 )}
               onBoundaryUnavailable={() =>
-                (copyStatus = 'A cursor move could not be marked in history.')}
+                (roomFeedback =
+                  'A cursor move could not be marked in history.')}
               connect={room.room.status === 'open' &&
                 role !== 'delegated_reviewer'}
               canEdit={syncStarted &&
@@ -890,16 +912,27 @@
               >{/each}
           </select>
         </footer>
-        {#if copyStatus}<span class="room-feedback" role="status"
-            >{copyStatus}</span
-          >{/if}
+        <div class="room-feedback" role="status">
+          {#if roomFeedback}<span>{roomFeedback}</span>{/if}
+          {#if copyStatus}
+            <span
+              out:fade={{
+                duration: matchMedia('(prefers-reduced-motion: reduce)').matches
+                  ? 0
+                  : 180,
+              }}
+            >
+              {copyStatus}
+            </span>
+          {/if}
+        </div>
         {#each recoveryDrafts as draft (draft)}
           <div class="recording-notice">
             <span role="status">{draft.message}</span>
             <button
               type="button"
               class="ghost"
-              onclick={() => void copyCode(draft.text, 'Local draft')}
+              onclick={() => void copy('Local draft', draft.text, true)}
               >Copy local draft</button
             >
             <button
@@ -1012,26 +1045,6 @@
       </form>
     </Dialog>
   {/if}
-  {#if showExecutionSettings && canSetExecution}
-    <Dialog
-      title="Code execution"
-      onClose={() => (showExecutionSettings = false)}
-    >
-      <p>
-        Code runs in the initiating browser. Results are saved in room history.
-      </p>
-      <label>
-        <input
-          type="checkbox"
-          checked={execution.enabled}
-          disabled={savingExecution}
-          onchange={(event) => void setExecution(event.currentTarget.checked)}
-        />
-        Enable code execution
-      </label>
-    </Dialog>
-  {/if}
-
   {#if showSettings}
     <Dialog title="Editor settings" onClose={() => (showSettings = false)}>
       <form
@@ -1114,8 +1127,14 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 4;
+    display: grid;
+    justify-items: center;
+    gap: 5px;
+    pointer-events: none;
     width: max-content;
     max-width: 90vw;
+  }
+  .room-feedback span {
     padding: 8px 12px;
     background: var(--surface);
     color: var(--text);
@@ -1133,10 +1152,43 @@
     background: var(--accent-soft);
     border-bottom: 1px solid var(--border);
   }
-  .editor-action {
-    font: 12px var(--font);
-    min-height: 28px;
-    padding: 4px 7px;
+  .editor-settings-button {
+    flex-shrink: 0;
+  }
+  .execution-toggle[aria-disabled='true'] {
+    cursor: wait;
+  }
+  .execution-state {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .switch-track {
+    display: inline-flex;
+    align-items: center;
+    width: 23px;
+    height: 13px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--muted);
+  }
+  .switch-track::after {
+    content: '';
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--surface);
+  }
+  [aria-checked='true'] .switch-track {
+    justify-content: flex-end;
+    background: var(--live);
+  }
+  .execution-error {
+    margin: 4px 11px;
+    font-size: 12px;
   }
   .editor-settings label {
     display: block;

@@ -171,9 +171,6 @@
       {:else if !canCreate}
         <p class="notice">Room creation is unavailable.</p>
       {/if}
-      <p class="notice">
-        Changes are recorded. Reviewers can replay and export the room history.
-      </p>
     </section>
   </div>
   <footer class="home-footer">PotamPad · {frontendHash}-{backendHash}</footer>

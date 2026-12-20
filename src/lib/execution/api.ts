@@ -31,7 +31,12 @@ export function executionAPI(alias: string, clientID: string) {
   }
   return {
     setEnabled(enabled: boolean, signal: AbortSignal) {
-      return mutate('/execution/settings', 'PUT', { enabled }, signal);
+      return mutate<{ enabled: boolean; event_seq: number }>(
+        '/execution/settings',
+        'PUT',
+        { enabled },
+        signal,
+      );
     },
     start(snap: RunSnapshot, signal: AbortSignal) {
       return mutate<Permission>(

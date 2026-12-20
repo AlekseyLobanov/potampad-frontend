@@ -8,7 +8,6 @@
   } from '@codemirror/state';
   import { EditorView } from '@codemirror/view';
   import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
-  import { openSearchPanel } from '@codemirror/search';
   import type { Bootstrap } from '../lib/contracts';
   import { jsonBody, request, roomEndpoint } from '../lib/api';
   import { classify } from '../lib/editor/input';
@@ -344,9 +343,6 @@
     return liveController?.confirmedDocument();
   }
 
-  export function search() {
-    if (view) openSearchPanel(view);
-  }
   export function readLocal() {
     return view?.state.doc.toString();
   }

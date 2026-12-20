@@ -57,13 +57,35 @@
     {/if}
   </div>
 {/if}
-{#if showRun}<button type="button" class="ghost" {disabled} onclick={onRun}
-    >Run</button
-  >{/if}
 {#if canStop}<button type="button" class="ghost" onclick={onStop}>Stop</button
   >{/if}
+{#if showRun}
+  <button type="button" class="run" {disabled} onclick={onRun}>
+    <svg
+      class="icon"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path
+        d="M7 4.5a1 1 0 0 1 1.6-.8l11 7.5a1 1 0 0 1 0 1.6l-11 7.5a1 1 0 0 1-1.6-.8Z"
+      />
+    </svg>
+    Run
+  </button>
+{/if}
 
 <style>
+  .run {
+    min-height: 28px;
+    padding: 4px 10px;
+    color: var(--surface);
+    background: var(--live);
+    border-color: var(--live);
+  }
+  .run:hover:enabled {
+    filter: brightness(0.9);
+  }
   .go-notice {
     position: relative;
     display: inline-flex;
