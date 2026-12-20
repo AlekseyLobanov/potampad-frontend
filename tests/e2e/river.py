@@ -40,7 +40,7 @@ def wait_synced(page, text):
     expect(page.get_by_label("Code editor")).to_have_text(text, timeout=15_000)
 
 
-def run_review(browser, base):
+def run_review(browser, base, mode):
     reviewer = browser.new_context(viewport={"width": 1440, "height": 920}, accept_downloads=True)
     guest = browser.new_context(viewport={"width": 390, "height": 844})
     alias = "e2e-" + uuid4().hex[:12]
@@ -50,6 +50,8 @@ def run_review(browser, base):
     def tab(context):
         page = context.new_page()
         page.on("pageerror", lambda _error: failures.append("Unexpected browser error"))
+        if mode == "sse":
+            page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda route: route.close())
         return page
 
     owner = tab(reviewer)
@@ -77,8 +79,12 @@ def run_review(browser, base):
         sockets.append(route)
         route.connect_to_server()
 
-    first.route_web_socket("**/api/v1/rooms/*/ws?*", open_ws)
-    first.goto(f"{base}/room/{alias}")
+    if mode == "sse":
+        with first.expect_response(lambda response: "/events?" in response.url and response.status == 200, timeout=15_000):
+            first.goto(f"{base}/room/{alias}")
+    else:
+        first.route_web_socket("**/api/v1/rooms/*/ws?*", open_ws)
+        first.goto(f"{base}/room/{alias}")
     wait_synced(first, "")
     assert first.evaluate("document.documentElement.scrollWidth") <= 390
     expect(first.get_by_text("Changes are recorded.", exact=False)).to_be_visible()
@@ -94,9 +100,10 @@ def run_review(browser, base):
     wait_synced(second, "A")
     expect(owner.get_by_text("2 online", exact=True)).to_be_visible(timeout=15_000)
 
-    with first.expect_response(lambda response: "/events?" in response.url and response.status == 200, timeout=15_000):
-        assert sockets, "WebSocket connection was not observed"
-        sockets[0].close()
+    if mode == "ws-fallback":
+        with first.expect_response(lambda response: "/events?" in response.url and response.status == 200, timeout=15_000):
+            assert sockets, "WebSocket connection was not observed"
+            sockets[0].close()
     first.get_by_label("Code editor").press("End")
     first.get_by_label("Code editor").press_sequentially("B")
     wait_synced(first, "AB")
@@ -183,9 +190,12 @@ def run_admin(browser, base, alias, token):
 
 def main():
     base = need("BASE_URL").rstrip("/")
+    mode = os.environ.get("POTAMPAD_E2E_TRANSPORT", "ws-fallback")
+    if mode not in {"ws-fallback", "sse"}:
+        raise SystemExit("POTAMPAD_E2E_TRANSPORT must be ws-fallback or sse.")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        alias = run_review(browser, base)
+        alias = run_review(browser, base, mode)
         token = os.environ.get("POTAMPAD_E2E_ADMIN_TOKEN")
         if token:
             run_admin(browser, base, alias, token)
