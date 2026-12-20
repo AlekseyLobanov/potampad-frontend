@@ -16,6 +16,7 @@
     alias,
     closed,
     revision,
+    reviewReset,
     authors,
     select,
     live,
@@ -24,6 +25,7 @@
     alias: string;
     closed: boolean;
     revision?: number;
+    reviewReset: number;
     authors: ReadonlyMap<string, string>;
     select: (revision: number) => void;
     live: () => void;
@@ -107,7 +109,6 @@
   function viewLive() {
     selected = undefined;
     showDiff = false;
-    resetKey++;
     live();
   }
 
@@ -159,7 +160,7 @@
     <Playback
       {points}
       {revision}
-      {resetKey}
+      resetKey={resetKey + reviewReset}
       {select}
       loadMore={page?.has_more ? () => load(true) : undefined}
     />

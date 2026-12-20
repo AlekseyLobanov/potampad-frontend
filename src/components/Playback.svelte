@@ -73,9 +73,13 @@
 
   function play() {
     if (!current) return;
+    const start =
+      !loadMore && sequence.points.at(-1)?.revision === current.revision
+        ? sequence.points[0]
+        : current;
     playing = true;
-    if (revision !== current.revision) select(current.revision);
-    void next(current, ++run);
+    if (revision !== start.revision) select(start.revision);
+    void next(start, ++run);
   }
 
   function seek(event: Event & { currentTarget: HTMLInputElement }) {

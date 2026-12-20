@@ -62,6 +62,7 @@
   let peers = $state.raw<PresenceEntry[]>([]);
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
+  let reviewReset = $state(0);
   let review = $state.raw<HistoryView>({ kind: 'live' });
   let finalRevision = $state<number>();
   let showClose = $state(false);
@@ -222,6 +223,7 @@
 
   function showClosed(revision: number | undefined) {
     if (!room || room.room.status === 'closed') return;
+    reviewReset++;
     room = {
       ...room,
       room: { ...room.room, status: 'closed' },
@@ -255,6 +257,7 @@
   }
 
   function latest() {
+    reviewReset++;
     if (room?.room.status === 'closed' && finalRevision !== undefined)
       void historyView.selectRevision(finalRevision);
     else historyView.returnToLive();
@@ -613,6 +616,7 @@
       {#if room.rights.can_review && reviewOpen}
         <ReviewPanel
           {alias}
+          {reviewReset}
           closed={room.room.status === 'closed'}
           revision={review.kind === 'revision'
             ? review.document.revision

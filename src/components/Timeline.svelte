@@ -20,6 +20,11 @@
   const series = $derived(timelineSeries(data.buckets, metric));
   const maximum = $derived(Math.max(1, ...series.map(({ value }) => value)));
   const paste = $derived(groups.filter(({ type }) => type === 'paste'));
+  const signals = $derived(
+    data.markers.filter(
+      ({ type }) => type !== 'large_paste' && type !== 'paste',
+    ),
+  );
   const time = new Intl.DateTimeFormat('en', {
     hour: '2-digit',
     minute: '2-digit',
@@ -100,7 +105,7 @@
               fill="var(--accent)"
             />
           {/if}
-          {#if data.markers.some((marker) => marker.last_revision >= point.first_revision && marker.first_revision <= point.last_revision)}
+          {#if signals.some((marker) => marker.last_revision >= point.first_revision && marker.first_revision <= point.last_revision)}
             <path d={`M${x(point.x)} 6l4 4-4 4-4-4z`} fill="var(--warn)" />
           {/if}
         {/each}
@@ -120,9 +125,9 @@
         >{time.format(series.at(-1)?.atMs)}</span
       >
     </div>
-    {#if data.markers.length}
+    {#if signals.length}
       <ul class="signals" aria-label="Review signals">
-        {#each data.markers as marker, index (index)}
+        {#each signals as marker, index (index)}
           <li>
             <button
               type="button"
