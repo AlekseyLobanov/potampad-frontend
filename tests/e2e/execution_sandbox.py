@@ -123,16 +123,25 @@ except (OSError, ImportError, NotImplementedError):
             run = page.get_by_role("button", name="Run", exact=True)
             expect(run).to_be_enabled()
 
+            editor_client = page.request.post(endpoint + "/clients", data={"protocol_version": 2}, headers=headers)
+            assert editor_client.status == 201, editor_client.status
+            client_id = editor_client.json()["client_id"]
+
             def execute(source, check_frame=False):
-                editor = page.get_by_label("Code editor")
-                editor.fill(source)
-                for _ in range(100):
-                    document = page.request.get(endpoint + "/document")
-                    if document.ok and document.json()["text"] == source:
-                        break
-                    sleep(0.05)
-                else:
-                    raise AssertionError("Sandbox fixture did not synchronize")
+                document = page.request.get(endpoint + "/document")
+                assert document.ok, document.status
+                current = document.json()
+                width = len(current["text"].encode("utf-16-le")) // 2
+                update = page.request.post(endpoint + "/updates", data={
+                    "protocol_version": 2, "client_id": client_id, "batch_id": str(uuid4()),
+                    "base_revision": current["revision"],
+                    "updates": [{"changes": [[width, *source.split("\n")]]}],
+                }, headers=headers)
+                assert update.ok, update.status
+                page.wait_for_function("""
+                    source => [...document.querySelectorAll('.cm-content .cm-line')]
+                      .map(line => line.textContent).join('\\n') === source
+                """, arg=source, timeout=10000)
                 expect(page.get_by_text("Synced", exact=True)).to_be_visible()
                 expect(run).to_be_enabled(timeout=15000)
                 with page.expect_response(lambda response: response.url.startswith(endpoint + "/runs/") and response.url.endswith("/finish"), timeout=70000) as response:
