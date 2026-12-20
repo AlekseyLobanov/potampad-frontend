@@ -14,6 +14,7 @@ export interface StreamOptions {
   forceSSE: boolean;
   onEvent(event: DurableEvent): void;
   onClose(): void;
+  onAccessClosed(): void;
   onPresence?(notice: PresenceNotice): void;
 }
 
@@ -104,6 +105,22 @@ export function browserTransport(
       source.onerror = failure;
       source.onmessage = consume;
       for (const type of durableTypes) source.addEventListener(type, consume);
+      source.addEventListener(
+        'access.closed',
+        (event: MessageEvent<string>) => {
+          if (signal.aborted) return;
+          try {
+            const notice = JSON.parse(event.data);
+            if (
+              notice?.protocol_version === 1 &&
+              notice.type === 'access.closed'
+            )
+              options.onAccessClosed();
+          } catch {
+            /* An incomplete terminal notice is followed by normal recovery. */
+          }
+        },
+      );
       for (const type of presenceTypes)
         source.addEventListener(type, (event: MessageEvent<string>) => {
           if (signal.aborted) return;
@@ -221,6 +238,13 @@ export function browserTransport(
         }
         if (presenceTypes.some((type) => type === message.type)) {
           options.onPresence?.(message as PresenceNotice);
+          return;
+        }
+        if (
+          message.protocol_version === 1 &&
+          message.type === 'access.closed'
+        ) {
+          options.onAccessClosed();
           return;
         }
         const command = pending.get(message.request_id);

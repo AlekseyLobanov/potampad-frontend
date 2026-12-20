@@ -95,6 +95,18 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('ordered sync delivery', () => {
+  it('stops at a terminal access notice without discarding local edits', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    test.edit('!');
+    test.receivers[0].onAccessClosed();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(test.statuses.at(-1)).toBe('Closed');
+    expect(test.push).not.toHaveBeenCalled();
+    expect(test.state().doc.toString()).toBe('x!');
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+  });
+
   it('waits for the durable event on a new stream without resending an acknowledged batch', async () => {
     const test = rig();
     await test.controller.reconnect();

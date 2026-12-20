@@ -240,6 +240,9 @@ export class SyncController {
         onClose: () => {
           if (!signal.aborted) this.retry();
         },
+        onAccessClosed: () => {
+          if (!signal.aborted) this.stop('Closed');
+        },
         onPresence: (notice) => {
           if (!signal.aborted) this.options.onPresence?.(notice);
         },
