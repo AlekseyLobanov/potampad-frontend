@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { nextDelayMs, PlaybackSequence } from './playback';
-import { timelineSeries, type TimelineBucket } from './timeline';
+import { isPasteBucket, timelineSeries, type TimelineBucket } from './timeline';
 
 describe('review playback', () => {
+  it('uses the paste pattern for B11 paste groups without mislabeling mixed buckets', () => {
+    const groups = [
+      { type: 'Pasted content', first_revision: 2, last_revision: 4 },
+    ];
+    expect(isPasteBucket({ first_revision: 3, last_revision: 4 }, groups)).toBe(
+      true,
+    );
+    expect(isPasteBucket({ first_revision: 1, last_revision: 4 }, groups)).toBe(
+      false,
+    );
+  });
   it('handles an empty document and seeks by server time with revision tie-breaking', () => {
     expect(new PlaybackSequence([]).seek(500)).toBe(0);
     const sequence = new PlaybackSequence([

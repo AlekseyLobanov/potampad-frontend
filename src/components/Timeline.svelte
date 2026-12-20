@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    isPasteBucket,
     markerLabel,
     timelineSeries,
     type TimelineData,
@@ -19,7 +20,6 @@
   let metric = $state<TimelineMetric>('edits');
   const series = $derived(timelineSeries(data.buckets, metric));
   const maximum = $derived(Math.max(1, ...series.map(({ value }) => value)));
-  const paste = $derived(groups.filter(({ type }) => type === 'paste'));
   const signals = $derived(
     data.markers.filter(
       ({ type }) => type !== 'large_paste' && type !== 'paste',
@@ -89,11 +89,7 @@
               y={y(point.value)}
               width="4"
               height={Math.max(1, 82 - y(point.value))}
-              fill={paste.some(
-                (group) =>
-                  group.first_revision <= point.first_revision &&
-                  group.last_revision >= point.last_revision,
-              )
+              fill={isPasteBucket(point, groups)
                 ? `url(#${fillID})`
                 : 'var(--accent)'}
             />

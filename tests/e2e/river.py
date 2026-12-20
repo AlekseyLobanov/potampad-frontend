@@ -40,6 +40,14 @@ def wait_synced(page, text):
     expect(page.get_by_label("Code editor")).to_have_text(text, timeout=15_000)
 
 
+def download_code(page, expected):
+    page.get_by_role("button", name="Room actions").click()
+    with page.expect_download() as downloaded:
+        page.get_by_role("button", name="Download code", exact=True).click()
+    assert Path(downloaded.value.path()).read_text(encoding="utf-8") == expected
+    return downloaded.value.suggested_filename
+
+
 def run_review(browser, base, mode):
     reviewer = browser.new_context(viewport={"width": 1440, "height": 920}, accept_downloads=True)
     guest = browser.new_context(viewport={"width": 390, "height": 844})
@@ -89,7 +97,10 @@ def run_review(browser, base, mode):
     assert first.evaluate("document.documentElement.scrollWidth") <= 390
     expect(first.get_by_text("Changes are recorded.", exact=False)).to_be_visible()
     expect(first.get_by_role("complementary", name="Room history")).not_to_be_visible()
-    assert guest.request.get(f"{base}/api/v1/rooms/{alias}/history/export").status == 403
+    for endpoint in ("export", "groups", "revisions/0", "analytics"):
+        denied = guest.request.get(f"{base}/api/v1/rooms/{alias}/history/{endpoint}")
+        assert denied.status == 403, f"Guest history {endpoint} returned {denied.status}"
+        assert denied.json()["error"]["code"] == "reviewer_required"
     second = tab(guest)
     second.goto(path)
     wait_synced(second, "")
@@ -124,8 +135,16 @@ def run_review(browser, base, mode):
     first.get_by_label("Code editor").press_sequentially("C")
     wait_synced(first, "ABC")
     expect(history).to_have_text(historical_text)
+    assert download_code(owner, historical_text).startswith(f"{alias}-r")
+    panel.get_by_role("button", name="Diff", exact=True).click()
+    diff = panel.get_by_role("region", name="Revision diff")
+    diff.get_by_label("From").fill("0")
+    diff.get_by_label("To").fill("3")
+    diff.get_by_role("button", name="Compare").click()
+    expect(diff.locator("pre .insert")).to_have_text("ABC")
     owner.get_by_role("button", name="Back to live").click()
     wait_synced(owner, "ABC")
+    assert download_code(owner, "ABC") == f"{alias}.js"
 
     with owner.expect_download() as downloaded:
         panel.get_by_role("button", name="Export JSON").click()
@@ -133,12 +152,14 @@ def run_review(browser, base, mode):
     assert archived["format"] == "potampad-history"
     assert archived["position_encoding"] == "utf-16"
     assert replay(archived) == "ABC"
+    assert archived["final_document"]["language"] == "javascript"
 
     owner.get_by_role("button", name="Room actions").click()
     owner.get_by_role("button", name="End room", exact=True).click()
     owner.get_by_role("dialog", name="End room?").get_by_role("button", name="End room").click()
     expect(first.get_by_role("heading", name="This room has ended.")).to_be_visible(timeout=15_000)
     expect(owner.get_by_label("Historical code")).to_have_text("ABC", timeout=15_000)
+    assert download_code(owner, "ABC") == f"{alias}-r3.js"
     assert not failures, failures
     reviewer.close()
     guest.close()

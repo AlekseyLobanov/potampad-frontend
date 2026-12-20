@@ -28,6 +28,20 @@ export interface TimelineData {
 
 export type TimelineMetric = 'edits' | 'size';
 
+type RevisionRange = Pick<TimelineBucket, 'first_revision' | 'last_revision'>;
+
+export function isPasteBucket(
+  bucket: RevisionRange,
+  groups: readonly (RevisionRange & { type: string })[],
+): boolean {
+  return groups.some(
+    (group) =>
+      group.type === 'Pasted content' &&
+      group.first_revision <= bucket.first_revision &&
+      group.last_revision >= bucket.last_revision,
+  );
+}
+
 export function timelineData(
   alias: string,
   signal: AbortSignal,
