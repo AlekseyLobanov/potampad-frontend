@@ -65,6 +65,10 @@ def run_review(browser, base, mode):
 
     owner = tab(reviewer)
     owner.goto(base)
+    source = owner.get_by_role("link", name="PotamPad source on GitHub")
+    expect(source).to_be_visible()
+    expect(source).to_have_attribute("href", "https://github.com/AlekseyLobanov/potampad")
+    expect(source).to_have_attribute("rel", "noopener noreferrer")
     assert owner.locator("html").get_attribute("lang") == "en"
     owner.keyboard.press("Tab")
     expect(owner.get_by_role("link", name="PotamPad home")).to_be_focused()
@@ -79,12 +83,13 @@ def run_review(browser, base, mode):
     owner.keyboard.press("Escape")
     expect(invite).not_to_be_visible()
     expect(owner).to_have_url(path)
+    expect(source).to_be_visible()
     wait_synced(owner, "")
 
     first = tab(guest)
     history_requests = []
     first.on("request", lambda request: history_requests.append(request.url)
-             if "/history/" in urlsplit(request.url).path else None)
+             if urlsplit(request.url).path.startswith(f"/api/v1/rooms/{alias}/history/") else None)
     sockets = []
 
     def open_ws(route):
@@ -107,7 +112,7 @@ def run_review(browser, base, mode):
         assert denied.json()["error"]["code"] == "reviewer_required"
     second = tab(guest)
     second.on("request", lambda request: history_requests.append(request.url)
-              if "/history/" in urlsplit(request.url).path else None)
+              if urlsplit(request.url).path.startswith(f"/api/v1/rooms/{alias}/history/") else None)
     second.goto(path)
     wait_synced(second, "")
 
