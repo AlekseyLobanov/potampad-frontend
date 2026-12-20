@@ -2,13 +2,32 @@
   import { onMount } from 'svelte';
   import Dialog from '../components/Dialog.svelte';
   import Editor from '../components/Editor.svelte';
-  import Menu from '../components/Menu.svelte';
+  import HistoryEditor from '../components/HistoryEditor.svelte';
+  import Participants from '../components/Participants.svelte';
+  import ReviewPanel from '../components/ReviewPanel.svelte';
   import ReviewerAccess from '../components/ReviewerAccess.svelte';
+  import RoomMenu from '../components/RoomMenu.svelte';
   import Shell from '../components/Shell.svelte';
-  import { ApiError, request, roomEndpoint } from '../lib/api';
-  import type { Bootstrap, RoomPolicy, Session } from '../lib/contracts';
+  import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
+  import type {
+    Bootstrap,
+    RoomDocument,
+    RoomPolicy,
+    Session,
+  } from '../lib/contracts';
+  import { languageFilename, languageLabel } from '../lib/editor/languages';
+  import { loadEditorSettings, saveEditorSettings } from '../lib/editor/live';
+  import {
+    HistoryModel,
+    historyServices,
+    type HistoryView,
+  } from '../lib/history/model';
+  import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
   import { bootstrap, enterRoom, takeReviewerFragment } from '../lib/session';
+  import type { PresenceEntry } from '../lib/editor/presence';
+  import type { DurableEvent } from '../lib/sync/consumer';
+  import type { SyncStatus } from '../lib/sync/controller';
 
   let {
     alias,
@@ -19,18 +38,52 @@
     showRecordingNotice: boolean;
     onHome: () => void;
   } = $props();
-  let lines = $state(1);
-  let chars = $state(0);
-  let share = $state<{ title: string; url: string }>();
+  let summary = $state({ lines: 1, line: 1, column: 1, chars: 0 });
+  let editor = $state<ReturnType<typeof Editor>>();
+  const initialPreferences = loadEditorSettings();
+  let preferences = $state.raw(initialPreferences);
+  let draftPreferences = $state({ ...initialPreferences });
+  let displayName = $state('');
+  let draftName = $state('');
+  let showSettings = $state(false);
+  let settingsError = $state('');
+  let savingSettings = $state(false);
+  let languagePending = $state(false);
+  let share = $state<{ title: string; value: string; multiline?: boolean }>();
   let showAccess = $state(false);
   let dismissNotice = $state(false);
   let issuing = $state(false);
   let room = $state.raw<Bootstrap>();
   let role = $state<Session['role']>();
+  let participantID = $state('');
+  let syncStatus = $state<SyncStatus>('Reconnecting');
+  let syncStarted = $state(false);
+  let eventCursor = $state(0);
+  let peers = $state.raw<PresenceEntry[]>([]);
+  let online = $state(0);
+  let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
+  let review = $state.raw<HistoryView>({ kind: 'live' });
+  let finalRevision = $state<number>();
+  let showClose = $state(false);
+  let pendingBeforeClose = $state(false);
+  let closeError = $state('');
+  let closingRoom = $state(false);
+  const guestClosed = $derived(
+    role === 'participant' && room?.room.status === 'closed',
+  );
   let error = $state('');
   let canTryReviewer = $state(false);
   let copyStatus = $state('');
   const lifetime = new AbortController();
+  const historyView = new HistoryModel(
+    {
+      read: (revision, signal) => historyServices(alias).read(revision, signal),
+      close: (signal) => historyServices(alias).close(signal),
+    },
+    (value) => {
+      review = value;
+    },
+  );
 
   function roomError(failure: unknown) {
     if (failure instanceof ApiError) {
@@ -54,7 +107,10 @@
         const result = await bootstrap(alias, signal);
         if (signal.aborted) return;
         role = session.role;
+        participantID = session.participant_id;
+        displayName = session.display_name;
         room = result;
+        eventCursor = result.initial_event_seq;
       } catch (failure) {
         if (!signal.aborted) {
           error = roomError(failure);
@@ -84,6 +140,7 @@
     window.addEventListener('hashchange', onHashChange);
     return () => {
       window.removeEventListener('hashchange', onHashChange);
+      historyView.dispose();
       lifetime.abort();
     };
   });
@@ -104,7 +161,10 @@
         : await bootstrap(alias, signal);
       if (signal.aborted || lifetime.signal.aborted) return;
       role = session.role;
+      participantID = session.participant_id;
+      displayName = session.display_name;
       room = next;
+      if (!current) eventCursor = next.initial_event_seq;
       error = '';
       canTryReviewer = false;
     } catch (failure) {
@@ -117,7 +177,116 @@
       await navigator.clipboard.writeText(url);
       if (!lifetime.signal.aborted) copyStatus = `${title} copied`;
     } catch {
-      if (!lifetime.signal.aborted) share = { title, url };
+      if (!lifetime.signal.aborted) share = { title, value: url };
+    }
+  }
+
+  async function copyLocal(close: () => void) {
+    close();
+    const code = editor?.readLocal();
+    if (code === undefined) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      copyStatus = 'Local code copied';
+    } catch {
+      share = { title: 'Local code', value: code, multiline: true };
+    }
+  }
+
+  function downloadVisible(close: () => void) {
+    close();
+    if (!room) return;
+    if (review.kind !== 'live' && review.document) {
+      downloadCode({
+        alias,
+        language: review.document.language,
+        revision: review.document.revision,
+        text: review.document.text,
+      });
+      return;
+    }
+    const text = editor?.readLocal();
+    if (review.kind !== 'live' || text === undefined) return;
+    const revision =
+      room.room.status === 'closed' && role !== 'participant'
+        ? room.document.revision
+        : undefined;
+    downloadCode({ alias, language: room.document.language, revision, text });
+  }
+
+  function onSyncStatus(value: SyncStatus) {
+    syncStatus = value;
+    if (value === 'Synced' || value === 'Saving') syncStarted = true;
+    if (value === 'Closed') showClosed(editor?.acceptedRevision());
+  }
+
+  function showClosed(revision: number | undefined) {
+    if (!room || room.room.status === 'closed') return;
+    room = {
+      ...room,
+      room: { ...room.room, status: 'closed' },
+      rights: { ...room.rights, can_edit: false, can_close: false },
+    };
+    if (revision !== undefined) finalRevision = revision;
+    if (room.rights.can_review && finalRevision !== undefined)
+      void historyView.selectRevision(finalRevision);
+  }
+
+  function openEndDialog() {
+    pendingBeforeClose = editor?.hasPending() ?? false;
+    closeError = '';
+    showClose = true;
+  }
+
+  async function endRoom(event: SubmitEvent) {
+    event.preventDefault();
+    if (closingRoom || !room?.rights.can_close) return;
+    closingRoom = true;
+    try {
+      const result = await historyView.closeRoom();
+      if (lifetime.signal.aborted) return;
+      showClosed(result.final_revision);
+      showClose = false;
+    } catch {
+      if (!lifetime.signal.aborted) closeError = 'The room could not be ended.';
+    } finally {
+      closingRoom = false;
+    }
+  }
+
+  function latest() {
+    if (room?.room.status === 'closed' && finalRevision !== undefined)
+      void historyView.selectRevision(finalRevision);
+    else historyView.returnToLive();
+  }
+
+  function onDurableEvent(event: DurableEvent) {
+    eventCursor = event.event_seq;
+    if (!room) return;
+    switch (event.type) {
+      case 'document.language_changed':
+        if (typeof event.payload.language === 'string') {
+          updateDocumentMetadata({
+            language: event.payload.language,
+            event_seq: event.event_seq,
+          });
+        }
+        break;
+      case 'participant.renamed':
+        if (
+          event.payload.participant_id === participantID &&
+          typeof event.payload.display_name === 'string'
+        ) {
+          displayName = event.payload.display_name;
+        }
+        break;
+      case 'room.closed':
+        showClosed(
+          typeof event.payload.final_revision === 'number'
+            ? event.payload.final_revision
+            : editor?.acceptedRevision(),
+        );
+        break;
     }
   }
 
@@ -134,10 +303,122 @@
       issuing = false;
     }
   }
+
+  function openSettings() {
+    settingsError = '';
+    draftName = displayName;
+    draftPreferences = { ...preferences };
+    showSettings = true;
+  }
+
+  function updateDocumentMetadata(
+    document: Pick<RoomDocument, 'language' | 'event_seq'>,
+  ) {
+    if (!room || document.event_seq < room.document.event_seq) return;
+    room = { ...room, document: { ...room.document, ...document } };
+  }
+
+  async function changeLanguage(
+    event: Event & { currentTarget: HTMLSelectElement },
+  ) {
+    const control = event.currentTarget;
+    const selected = control.value;
+    if (
+      languagePending ||
+      !room?.rights.can_edit ||
+      !room.settings.allowed_languages.includes(selected)
+    )
+      return;
+    languagePending = true;
+    copyStatus = '';
+    const endpoint = `${roomEndpoint(alias)}/document`;
+    const { signal } = lifetime;
+    try {
+      const { language, event_seq } = await request<RoomDocument>(endpoint, {
+        method: 'PATCH',
+        signal,
+        ...jsonBody({
+          language: selected,
+          expected_event_seq: eventCursor,
+        }),
+      });
+      if (!signal.aborted && !syncStarted) {
+        eventCursor = event_seq;
+        updateDocumentMetadata({ language, event_seq });
+      }
+    } catch (failure) {
+      if (signal.aborted) return;
+      copyStatus = 'Language could not be changed.';
+      if (failure instanceof ApiError && failure.code === 'state_conflict') {
+        try {
+          const { language, event_seq } = await request<RoomDocument>(
+            endpoint,
+            { signal },
+          );
+          if (!signal.aborted && !syncStarted) {
+            eventCursor = event_seq;
+            updateDocumentMetadata({ language, event_seq });
+          }
+        } catch {
+          /* Leave the last applied language in view. */
+        }
+      }
+      if (room && !signal.aborted) control.value = room.document.language;
+    } finally {
+      languagePending = false;
+    }
+  }
+
+  async function saveSettings(event: SubmitEvent) {
+    event.preventDefault();
+    if (savingSettings) return;
+    savingSettings = true;
+    settingsError = '';
+    const { signal } = lifetime;
+    try {
+      if (room?.rights.can_edit && draftName.trim() !== displayName) {
+        const result = await request<{
+          display_name: string;
+          event_seq: number;
+        }>(`${roomEndpoint(alias)}/participant`, {
+          method: 'PATCH',
+          signal,
+          ...jsonBody({ display_name: draftName.trim() }),
+        });
+        if (signal.aborted) return;
+        if (!syncStarted) {
+          displayName = result.display_name;
+          eventCursor = result.event_seq;
+          updateDocumentMetadata({
+            language: room.document.language,
+            event_seq: result.event_seq,
+          });
+        }
+      }
+      preferences = { ...draftPreferences };
+      saveEditorSettings(preferences);
+      showSettings = false;
+    } catch {
+      if (!signal.aborted) settingsError = 'Display name could not be changed.';
+    } finally {
+      savingSettings = false;
+    }
+  }
 </script>
 
 <Shell label={alias} {onHome}>
   {#snippet beforeTheme()}
+    <Participants entries={peers} />
+    {#if role === 'reviewer' || role === 'delegated_reviewer'}
+      <span class="review-role"
+        >{role === 'reviewer' ? 'Reviewer' : 'Review only'}</span
+      >
+    {/if}
+    {#if room?.rights.can_review && !reviewOpen}
+      <button type="button" class="ghost" onclick={() => (reviewOpen = true)}
+        >History</button
+      >
+    {/if}
     {#if role === 'participant' || canTryReviewer}
       <button
         class="ghost icon-button"
@@ -161,8 +442,11 @@
   {/snippet}
   {#snippet actions()}
     {#if room}
-      <Menu label="Room actions">
-        {#snippet items(close)}
+      <RoomMenu
+        canClose={room.rights.can_close && room.room.status === 'open'}
+        onEnd={openEndDialog}
+      >
+        {#snippet actions(close)}
           <button
             class="ghost"
             type="button"
@@ -170,6 +454,12 @@
               close();
               void copy('Participant link', participantURL(alias));
             }}>Copy participant link</button
+          >
+          <button
+            type="button"
+            class="ghost"
+            disabled={review.kind !== 'live' && !review.document}
+            onclick={() => downloadVisible(close)}>Download code</button
           >
           {#if room?.rights.can_issue_reviewer_link}
             <button
@@ -180,8 +470,15 @@
               >Copy reviewer link</button
             >
           {/if}
+          {#if syncStatus === 'Sync error' || syncStatus === 'Offline · pending' || room?.room.status === 'closed'}
+            <button
+              type="button"
+              class="ghost"
+              onclick={() => void copyLocal(close)}>Copy local code</button
+            >
+          {/if}
         {/snippet}
-      </Menu>
+      </RoomMenu>
     {/if}
   {/snippet}
   {#if room}
@@ -197,10 +494,17 @@
             aria-hidden="true"
             ><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" /></svg
           >
-          <span
-            >{room.document.language === 'python'
-              ? 'main.py'
-              : 'document'}</span
+          <span>{languageFilename(room.document.language)}</span>
+          <span class="spacer"></span>
+          <button
+            type="button"
+            class="ghost editor-action"
+            onclick={() => editor?.search()}>Search</button
+          >
+          <button
+            type="button"
+            class="ghost editor-action"
+            onclick={openSettings}>Editor settings</button
           >
         </div>
         {#if showRecordingNotice && !dismissNotice && room.room.status === 'open'}
@@ -216,26 +520,116 @@
             >
           </div>
         {/if}
-        <Editor
-          snapshot={room}
-          language={room.document.language}
-          onSummary={(summary) => {
-            chars = summary.chars;
-            lines = summary.lines;
-          }}
-        />
+        <div
+          class="live-surface"
+          hidden={review.kind !== 'live' || guestClosed}
+        >
+          <Editor
+            bind:this={editor}
+            snapshot={room}
+            language={room.document.language}
+            {preferences}
+            onSummary={(value) => {
+              summary = value;
+            }}
+            onLanguageError={() =>
+              (copyStatus = 'Syntax highlighting unavailable')}
+            connect={room.room.status === 'open' &&
+              role !== 'delegated_reviewer'}
+            canEdit={syncStarted &&
+              syncStatus !== 'Sync error' &&
+              syncStatus !== 'Closed' &&
+              room.rights.can_edit}
+            {onSyncStatus}
+            {onDurableEvent}
+            onPeers={(entries, count) => {
+              peers = entries;
+              online = count;
+            }}
+          />
+        </div>
+        {#if guestClosed}
+          <div class="route-message">
+            <h1>This room has ended.</h1>
+            <p>You can copy the text already in this browser.</p>
+            <button
+              type="button"
+              onclick={() => void copyLocal(() => undefined)}
+              >Copy local code</button
+            >
+          </div>
+        {:else if review.kind !== 'live'}
+          <div class="recording-notice">
+            <span
+              >{review.kind === 'revision'
+                ? `Revision ${review.document.revision} · Read-only`
+                : review.kind === 'error'
+                  ? 'Revision is unavailable.'
+                  : `Loading revision ${review.revision}…`}</span
+            >
+            {#if room.room.status === 'open'}<button
+                type="button"
+                class="ghost"
+                onclick={latest}>Back to live</button
+              >{/if}
+          </div>
+          {#if review.document}
+            {#key review.document.revision}<HistoryEditor
+                document={review.document}
+                {preferences}
+              />{/key}
+          {:else}<span class="spacer"></span>{/if}
+        {/if}
         <footer class="status">
           <span aria-live="polite"
-            >{copyStatus ||
-              (room.room.status === 'closed'
-                ? 'Closed'
-                : 'Synchronization unavailable')}</span
-          ><span class="spacer"></span>
-          <span>{lines} {lines === 1 ? 'line' : 'lines'}</span><span
-            >{chars} chars</span
-          ><span>UTF-8</span><span>{room.document.language}</span>
+            >{room.room.status === 'closed'
+              ? 'Closed'
+              : role === 'delegated_reviewer'
+                ? 'Read-only'
+                : syncStatus}</span
+          >{#if online}<span>{online} online</span>{/if}<span class="spacer"
+          ></span>
+          <span class="document-size"
+            >{summary.lines}
+            {summary.lines === 1 ? 'line' : 'lines'} · {summary.chars} chars</span
+          >
+          <span>Ln {summary.line}, Col {summary.column}</span>
+          <span>UTF-8</span>
+          <select
+            aria-label="Syntax language"
+            value={room.document.language}
+            disabled={!room.rights.can_edit || languagePending}
+            onchange={(event) => void changeLanguage(event)}
+          >
+            {#each room.settings.allowed_languages as id (id)}<option value={id}
+                >{languageLabel(id)}</option
+              >{/each}
+          </select>
         </footer>
+        {#if copyStatus}<span class="room-feedback" role="status"
+            >{copyStatus}</span
+          >{/if}
       </div>
+      {#if room.rights.can_review && reviewOpen}
+        <ReviewPanel
+          {alias}
+          closed={room.room.status === 'closed'}
+          revision={review.kind === 'revision'
+            ? review.document.revision
+            : review.kind === 'live'
+              ? undefined
+              : review.revision}
+          authors={new Map(
+            peers.map(({ participant_id, display_name }) => [
+              participant_id,
+              display_name,
+            ]),
+          )}
+          select={(revision) => void historyView.selectRevision(revision)}
+          live={latest}
+          hide={() => (reviewOpen = false)}
+        />
+      {/if}
     </main>
   {:else}
     <main class="route-message" aria-live="polite">
@@ -246,13 +640,23 @@
   {/if}
   {#if share}
     <Dialog title={share.title} onClose={() => (share = undefined)}>
-      <input
-        class="field"
-        aria-label={share.title}
-        value={share.url}
-        readonly
-        onfocus={(event) => event.currentTarget.select()}
-      />
+      {#if share.multiline}
+        <textarea
+          class="field"
+          aria-label={share.title}
+          value={share.value}
+          readonly
+          onfocus={(event) => event.currentTarget.select()}
+        ></textarea>
+      {:else}
+        <input
+          class="field"
+          aria-label={share.title}
+          value={share.value}
+          readonly
+          onfocus={(event) => event.currentTarget.select()}
+        />
+      {/if}
       <form class="dialog-actions" method="dialog">
         <button type="submit">Done</button>
       </form>
@@ -261,9 +665,116 @@
   {#if showAccess}
     <ReviewerAccess onClose={() => (showAccess = false)} onSubmit={upgrade} />
   {/if}
+  {#if showClose}
+    <Dialog title="End room?" onClose={() => (showClose = false)}>
+      <p>
+        Editing stops immediately. Reviewers can still view and export the
+        history until the room is deleted.
+      </p>
+      {#if pendingBeforeClose}<p>
+          Some local edits are awaiting confirmation. You can copy the local
+          code after ending the room.
+        </p>{/if}
+      {#if closeError}<p class="error" role="alert">{closeError}</p>{/if}
+      <form class="dialog-actions" onsubmit={(event) => void endRoom(event)}>
+        <button type="button" onclick={() => (showClose = false)}>Cancel</button
+        >
+        <button type="submit" class="danger-action" disabled={closingRoom}
+          >End room</button
+        >
+      </form>
+    </Dialog>
+  {/if}
+  {#if showSettings}
+    <Dialog title="Editor settings" onClose={() => (showSettings = false)}>
+      <form
+        class="editor-settings"
+        onsubmit={(event) => void saveSettings(event)}
+      >
+        {#if room?.rights.can_edit}
+          <label for="display-name">Display name</label>
+          <input class="field" id="display-name" bind:value={draftName} />
+        {/if}
+        <label for="font-size">Font size</label>
+        <select
+          id="font-size"
+          class="field"
+          bind:value={draftPreferences.fontSize}
+        >
+          {#each [12, 14, 16, 18, 20] as size (size)}<option value={size}
+              >{size} px</option
+            >{/each}
+        </select>
+        <label for="tab-size">Tab size</label>
+        <select
+          id="tab-size"
+          class="field"
+          bind:value={draftPreferences.tabSize}
+        >
+          {#each [2, 4, 8] as size (size)}<option value={size}
+              >{size} spaces</option
+            >{/each}
+        </select>
+        <label class="wrap-option"
+          ><input type="checkbox" bind:checked={draftPreferences.wrap} /> Word wrap</label
+        >
+        {#if settingsError}<p class="error" role="alert">
+            {settingsError}
+          </p>{/if}
+        <div class="dialog-actions">
+          <button type="button" onclick={() => (showSettings = false)}
+            >Cancel</button
+          >
+          <button type="submit" class="primary" disabled={savingSettings}
+            >Save</button
+          >
+        </div>
+      </form>
+    </Dialog>
+  {/if}
 </Shell>
 
 <style>
+  .review-role {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-radius: 4px;
+    padding: 4px 7px;
+    font-size: 11px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  @media (max-width: 650px) {
+    .review-role {
+      display: none;
+    }
+  }
+  .live-surface {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .live-surface[hidden] {
+    display: none;
+  }
+  .danger-action {
+    color: var(--danger);
+    background: var(--danger-bg);
+  }
+  .room-feedback {
+    position: fixed;
+    bottom: 45px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 4;
+    width: max-content;
+    max-width: 90vw;
+    padding: 8px 12px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
   .recording-notice {
     display: flex;
     justify-content: space-between;
@@ -274,5 +785,24 @@
     color: var(--accent);
     background: var(--accent-soft);
     border-bottom: 1px solid var(--border);
+  }
+  .editor-action {
+    font: 12px var(--font);
+    min-height: 28px;
+    padding: 4px 7px;
+  }
+  .editor-settings label {
+    display: block;
+    margin: 12px 0 7px;
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .editor-settings .wrap-option {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .error {
+    color: var(--danger);
   }
 </style>
