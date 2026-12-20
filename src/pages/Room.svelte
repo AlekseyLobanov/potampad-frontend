@@ -7,6 +7,11 @@
   import ReviewPanel from '../components/ReviewPanel.svelte';
   import ReviewerAccess from '../components/ReviewerAccess.svelte';
   import RoomMenu from '../components/RoomMenu.svelte';
+  import RunControls from '../components/RunControls.svelte';
+  import RunOutput from '../components/RunOutput.svelte';
+  import { executionAPI } from '../lib/execution/api';
+  import { ExecutionController } from '../lib/execution/controller';
+  import { initialExecution, reduceExecution } from '../lib/execution/model';
   import Shell from '../components/Shell.svelte';
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
   import type {
@@ -20,6 +25,7 @@
   import {
     HistoryModel,
     historyServices,
+    type HistoryRun,
     type HistoryView,
   } from '../lib/history/model';
   import { downloadCode } from '../lib/history/download';
@@ -48,13 +54,41 @@
   let showSettings = $state(false);
   let settingsError = $state('');
   let savingSettings = $state(false);
+  let room = $state.raw<Bootstrap>();
+  let role = $state<Session['role']>();
   let languagePending = $state(false);
+  let execution = $state.raw(initialExecution());
+  let executionController: ExecutionController | undefined;
+  let showExecutionSettings = $state(false);
+  let savingExecution = $state(false);
+  let preparingRun = $state(false);
+  let runDiagnostic = $state('');
+  const runtimeLanguage = $derived.by(() => {
+    const language = room?.document.language;
+    return (language === 'go' || language === 'python') &&
+      room?.settings.code_execution?.allowed_languages.includes(language)
+      ? language
+      : undefined;
+  });
+  const canStopRun = $derived(
+    Boolean(
+      execution.active &&
+        (role === 'reviewer' || execution.active.client_id === room?.client_id),
+    ) || preparingRun,
+  );
+  const canSetExecution = $derived(
+    Boolean(
+      room?.room.status === 'open' &&
+        role === 'reviewer' &&
+        room.settings.code_execution?.reviewer_can_toggle &&
+        room.settings.code_execution.allowed_languages.length,
+    ),
+  );
+
   let share = $state<{ title: string; value: string; multiline?: boolean }>();
   let showAccess = $state(false);
   let dismissNotice = $state(false);
   let issuing = $state(false);
-  let room = $state.raw<Bootstrap>();
-  let role = $state<Session['role']>();
   let participantID = $state('');
   let syncStatus = $state<SyncStatus>('Reconnecting');
   let syncStarted = $state(false);
@@ -83,19 +117,24 @@
   let canTryReviewer = $state(false);
   let copyStatus = $state('');
   const lifetime = new AbortController();
+  let selectedReviewRun = $state.raw<HistoryRun>();
   const historyView = new HistoryModel(
     {
-      read: (revision, signal) => historyServices(alias).read(revision, signal),
+      read: (revision, signal, atEvent) =>
+        historyServices(alias).read(revision, signal, atEvent),
       close: (signal) => historyServices(alias).close(signal),
     },
     (value) => {
       review = value;
+      if (value.kind === 'live') selectedReviewRun = undefined;
     },
   );
 
   function roomError(failure: unknown) {
     if (failure instanceof ApiError) {
       switch (failure.code) {
+        case 'client_upgrade_required':
+          return 'Reload this page to update PotamPad.';
         case 'room_closed':
           return 'This room has ended.';
         case 'invalid_reviewer_secret':
@@ -112,7 +151,37 @@
   }
 
   function installSnapshot(snapshot: Bootstrap) {
+    executionController?.cancel();
     room = snapshot;
+    execution = initialExecution(snapshot.execution);
+    preparingRun = false;
+    runDiagnostic = '';
+    executionController = new ExecutionController({
+      api: executionAPI(alias, snapshot.client_id),
+      signal: lifetime.signal,
+      context() {
+        const policy = room?.settings.code_execution;
+        if (
+          !policy ||
+          !execution.enabled ||
+          !runtimeLanguage ||
+          !room?.rights.can_edit ||
+          room.room.status !== 'open' ||
+          (syncStatus !== 'Synced' && syncStatus !== 'Saving')
+        )
+          return;
+        return { policy, language: runtimeLanguage };
+      },
+      visibleSource: () => editor?.readLocal(),
+      flush: (signal) =>
+        editor?.flushForRun(signal) ??
+        Promise.reject(new Error('The editor is unavailable.')),
+      confirmed: () => editor?.confirmedDocument(),
+      feedback(preparing, message) {
+        preparingRun = preparing;
+        runDiagnostic = message;
+      },
+    });
     eventCursor = snapshot.initial_event_seq;
     finalRevision =
       snapshot.room.status === 'closed' ? snapshot.initial_revision : undefined;
@@ -196,6 +265,7 @@
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('beforeunload', guard);
       historyView.dispose();
+      executionController?.cancel();
       lifetime.abort();
     };
   });
@@ -289,11 +359,13 @@
   function onSyncStatus(value: SyncStatus) {
     syncStatus = value;
     if (value === 'Synced' || value === 'Saving') syncStarted = true;
+    else executionController?.cancel();
     if (value === 'Closed') showClosed(undefined);
   }
 
   function showClosed(revision: number | undefined) {
     if (!room || room.room.status === 'closed') return;
+    executionController?.cancel();
     reviewReset++;
     room = {
       ...room,
@@ -340,8 +412,19 @@
   function onDurableEvent(event: DurableEvent) {
     eventCursor = event.event_seq;
     if (!room) return;
+    execution = reduceExecution(execution, event);
     switch (event.type) {
+      case 'execution.changed':
+        runDiagnostic = '';
+        if (!execution.enabled) executionController?.cancel();
+        return;
+      case 'execution.finished':
+        if (typeof event.payload.run_id === 'string')
+          executionController?.terminal(event.payload.run_id);
+        return;
       case 'document.language_changed':
+        runDiagnostic = '';
+        executionController?.languageChanged();
         if (typeof event.payload.language === 'string') {
           updateDocumentMetadata({
             language: event.payload.language,
@@ -365,6 +448,29 @@
         );
         break;
     }
+  }
+
+  async function setExecution(enabled: boolean) {
+    if (!room || !canSetExecution || savingExecution) return;
+    savingExecution = true;
+    try {
+      await executionAPI(alias, room.client_id).setEnabled(
+        enabled,
+        lifetime.signal,
+      );
+      showExecutionSettings = false;
+    } catch (failure) {
+      if (!lifetime.signal.aborted) copyStatus = roomError(failure);
+    } finally {
+      savingExecution = false;
+    }
+  }
+
+  function runAuthor(id: string) {
+    return id === participantID
+      ? displayName
+      : (peers.find((entry) => entry.participant_id === id)?.display_name ??
+          'Participant ' + id.slice(-4));
   }
 
   async function copyReviewerLink(close: () => void) {
@@ -547,7 +653,17 @@
               >Copy reviewer link</button
             >
           {/if}
-          {#if syncStatus === 'Sync error' || syncStatus === 'Offline · pending' || room?.room.status === 'closed'}
+          {#if canSetExecution}
+            <button
+              type="button"
+              class="ghost"
+              onclick={() => {
+                close();
+                showExecutionSettings = true;
+              }}>Code execution</button
+            >
+          {/if}
+          {#if syncStatus === 'Sync error' || syncStatus === 'Update required' || syncStatus === 'Offline · pending' || room?.room.status === 'closed'}
             <button
               type="button"
               class="ghost"
@@ -573,6 +689,20 @@
           >
           <span>{languageFilename(room.document.language)}</span>
           <span class="spacer"></span>
+          {#if execution.enabled && room.room.status === 'open' && review.kind === 'live' && (runtimeLanguage || canStopRun)}
+            <RunControls
+              go={runtimeLanguage === 'go'}
+              showRun={Boolean(runtimeLanguage)}
+              disabled={Boolean(execution.active) ||
+                preparingRun ||
+                (syncStatus !== 'Synced' && syncStatus !== 'Saving') ||
+                !room.rights.can_edit}
+              canStop={canStopRun}
+              onRun={() => void executionController?.run()}
+              onStop={() => void executionController?.stop(execution.active)}
+            />
+          {/if}
+
           <button
             type="button"
             class="ghost editor-action"
@@ -625,6 +755,7 @@
                 role !== 'delegated_reviewer'}
               canEdit={syncStarted &&
                 syncStatus !== 'Sync error' &&
+                syncStatus !== 'Update required' &&
                 syncStatus !== 'Closed' &&
                 room.rights.can_edit}
               {onSyncStatus}
@@ -677,6 +808,36 @@
                 {preferences}
               />{/key}
           {:else}<span class="spacer"></span>{/if}
+        {/if}
+        {#if selectedReviewRun && review.kind === 'revision'}
+          <RunOutput
+            running={selectedReviewRun.result
+              ? ''
+              : runAuthor(selectedReviewRun.participant_id)}
+            result={selectedReviewRun.result && selectedReviewRun.finished_at
+              ? {
+                  ...selectedReviewRun.result,
+                  participant_id: selectedReviewRun.participant_id,
+                  recorded_at: selectedReviewRun.finished_at,
+                }
+              : undefined}
+            author={runAuthor(selectedReviewRun.participant_id)}
+            runKey={selectedReviewRun.run_id}
+          />
+        {/if}
+        {#if room.room.status === 'open' && execution.enabled && review.kind === 'live'}
+          <RunOutput
+            preparing={preparingRun}
+            running={execution.active && execution.showActive
+              ? runAuthor(execution.active.participant_id)
+              : ''}
+            result={execution.output}
+            author={execution.output
+              ? runAuthor(execution.output.participant_id)
+              : ''}
+            diagnostic={runDiagnostic}
+            runKey={execution.active?.run_id ?? execution.output?.run_id ?? ''}
+          />
         {/if}
         <footer class="status">
           <span aria-live="polite"
@@ -753,7 +914,19 @@
               display_name,
             ]),
           )}
-          select={(revision) => historyView.selectRevision(revision)}
+          select={(revision) => {
+            selectedReviewRun = undefined;
+            return historyView.selectRevision(revision);
+          }}
+          selectRun={async (run) => {
+            selectedReviewRun = undefined;
+            const selected = await historyView.selectRevision(
+              run.revision,
+              run.start_seq,
+            );
+            if (selected) selectedReviewRun = run;
+            return selected;
+          }}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}
           hide={() => (reviewOpen = false)}
@@ -814,6 +987,26 @@
       </form>
     </Dialog>
   {/if}
+  {#if showExecutionSettings && canSetExecution}
+    <Dialog
+      title="Code execution"
+      onClose={() => (showExecutionSettings = false)}
+    >
+      <p>
+        Code runs in the initiating browser. Results are saved in room history.
+      </p>
+      <label>
+        <input
+          type="checkbox"
+          checked={execution.enabled}
+          disabled={savingExecution}
+          onchange={(event) => void setExecution(event.currentTarget.checked)}
+        />
+        Enable code execution
+      </label>
+    </Dialog>
+  {/if}
+
   {#if showSettings}
     <Dialog title="Editor settings" onClose={() => (showSettings = false)}>
       <form

@@ -6,15 +6,19 @@
     type TimelineData,
     type TimelineMetric,
   } from '../lib/history/timeline';
-  import type { HistoryGroup } from '../lib/history/model';
+  import type { HistoryGroup, HistoryRun } from '../lib/history/model';
 
   let {
     data,
     groups,
+    runs = [],
+    selectRun,
     select,
   }: {
     data: TimelineData;
     groups: readonly HistoryGroup[];
+    runs?: readonly HistoryRun[];
+    selectRun?: (run: HistoryRun) => void;
     select: (revision: number) => void;
   } = $props();
   let metric = $state<TimelineMetric>('edits');
@@ -138,7 +142,31 @@
   </section>
 {/if}
 
+{#if runs.length}
+  <div class="run-markers" aria-label="Run timeline markers" role="group">
+    {#each runs as run (run.run_id)}
+      <button
+        type="button"
+        class="ghost"
+        aria-label={`Review ${run.language} run at ${time.format(new Date(run.started_at))}, revision ${run.revision}`}
+        onclick={() => selectRun?.(run)}
+        >▷ <time datetime={run.started_at}
+          >{time.format(new Date(run.started_at))}</time
+        ></button
+      >
+    {/each}
+  </div>
+{/if}
+
 <style>
+  .run-markers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .run-markers button {
+    font-size: 11px;
+  }
   .timeline {
     background: var(--surface);
     border: 1px solid var(--border);

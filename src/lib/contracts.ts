@@ -1,3 +1,5 @@
+import type { ExecutionBootstrap, ExecutionPolicy } from './execution/model';
+
 export interface AliasRules {
   allow_custom: boolean;
   wordlist_id: string;
@@ -7,6 +9,7 @@ export interface AliasRules {
 }
 
 export interface RoomPolicy {
+  code_execution?: ExecutionPolicy;
   settings_schema_version: number;
   settings_revision: number;
   policy_id: string;
@@ -96,6 +99,7 @@ export interface RoomDocument {
 }
 
 export interface Bootstrap {
+  execution?: ExecutionBootstrap;
   sync_metrics_enabled?: boolean;
   client_id: string;
   initial_revision: number;

@@ -60,6 +60,7 @@
   } = $props();
 
   let host: HTMLDivElement;
+  let liveController: SyncController | undefined;
   let view = $state.raw<EditorView>();
   const access = new Compartment();
   const editing = (allowed: boolean) => [
@@ -285,6 +286,7 @@
         },
         onOwnAccepted: (origin, revision) => confirmed.set(origin, revision),
       });
+      liveController = controller;
       if (navigator.onLine) void controller.reconnect();
       else controller.setOnline(false);
     }
@@ -312,6 +314,7 @@
       if (heartbeat !== undefined) clearInterval(heartbeat);
       if (pendingPresence !== undefined) clearTimeout(pendingPresence);
       controller?.dispose();
+      if (liveController === controller) liveController = undefined;
       selector.dispose();
       editor.destroy();
     };
@@ -330,6 +333,16 @@
       ],
     });
   });
+
+  export function flushForRun(signal: AbortSignal) {
+    const current = liveController;
+    if (!current) return Promise.reject(new Error('The editor is unavailable'));
+    return current.flushForRun(signal);
+  }
+
+  export function confirmedDocument() {
+    return liveController?.confirmedDocument();
+  }
 
   export function search() {
     if (view) openSearchPanel(view);

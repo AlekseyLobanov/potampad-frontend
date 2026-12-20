@@ -1,0 +1,109 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const runtime = join(root, 'runtime/yaegi');
+const destination = join(root, 'public/runtime');
+const pyodide = join(root, 'node_modules/pyodide');
+const go = (args, options = {}) =>
+  execFileSync('go', args, {
+    cwd: runtime,
+    encoding: 'utf8',
+    ...options,
+  }).trim();
+
+await mkdir(dirname(destination), { recursive: true });
+const stage = await mkdtemp(join(dirname(destination), '.runtime-'));
+
+try {
+  await build(stage);
+  await rm(destination, { recursive: true, force: true });
+  await rename(stage, destination);
+} finally {
+  await rm(stage, { recursive: true, force: true });
+}
+
+async function build(stage) {
+  const wasm = join(stage, 'yaegi.wasm');
+  const worker = join(stage, 'worker.js');
+  const workerSource = await readFile(
+    join(root, 'src/lib/execution/worker.ts'),
+    'utf8',
+  );
+  await writeFile(
+    worker,
+    ts.transpileModule(workerSource, {
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText,
+  );
+  go(
+    ['build', '-mod=readonly', '-trimpath', '-ldflags=-s -w', '-o', wasm, '.'],
+    {
+      env: { ...process.env, GOOS: 'js', GOARCH: 'wasm' },
+    },
+  );
+  const goroot = go(['env', 'GOROOT']);
+  const yaegiModule = go([
+    'list',
+    '-m',
+    '-f',
+    '{{.Dir}}',
+    'github.com/traefik/yaegi',
+  ]);
+
+  async function asset(path) {
+    const bytes = await readFile(path);
+    const digest = createHash('sha256')
+      .update(bytes)
+      .digest('hex')
+      .slice(0, 16);
+    const ext = extname(path);
+    const filename = `${basename(path, ext)}-${digest}${ext}`;
+    if (dirname(path) === stage) {
+      await rename(path, join(stage, filename));
+    } else {
+      await writeFile(join(stage, filename), bytes);
+    }
+    return filename;
+  }
+
+  const manifest = {
+    worker: await asset(worker),
+    python: {
+      loader: await asset(join(pyodide, 'pyodide.mjs')),
+      module: await asset(join(pyodide, 'pyodide.asm.mjs')),
+      wasm: await asset(join(pyodide, 'pyodide.asm.wasm')),
+      library: await asset(join(pyodide, 'python_stdlib.zip')),
+      lock: await asset(join(pyodide, 'pyodide-lock.json')),
+    },
+    go: {
+      loader: await asset(join(goroot, 'lib/wasm/wasm_exec.js')),
+      wasm: await asset(wasm),
+    },
+    licenses: {
+      Pyodide: await asset(join(root, 'runtime/licenses/Pyodide.txt')),
+      CPython: await asset(join(root, 'runtime/licenses/CPython.txt')),
+      Emscripten: await asset(join(root, 'runtime/licenses/Emscripten.txt')),
+      Go: await asset(join(goroot, 'LICENSE')),
+      Yaegi: await asset(join(yaegiModule, 'LICENSE')),
+    },
+  };
+  await writeFile(
+    join(stage, 'manifest.json'),
+    JSON.stringify(manifest) + '\n',
+  );
+}

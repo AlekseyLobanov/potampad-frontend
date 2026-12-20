@@ -7,6 +7,8 @@ check:
       files: [package-lock.json]
     paths: [.npm/]
   script:
+    - sh scripts/ci-go.sh .ci-go
+    - export PATH="$PWD/.ci-go/go/bin:$PATH"
     - npm ci --cache .npm --prefer-offline
     - make check
   artifacts:

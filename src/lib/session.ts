@@ -72,7 +72,7 @@ function usablePolicy(
   if (
     !value ||
     value.settings_schema_version !== 1 ||
-    value.protocol_version !== 1 ||
+    value.protocol_version !== 2 ||
     value.changes_format !== 'codemirror.changeset.v1' ||
     !Array.isArray(value.allowed_languages) ||
     !value.allowed_languages.includes(language)
@@ -101,6 +101,7 @@ export async function bootstrap(
   const result = await request<Bootstrap>(`${roomEndpoint(alias)}/clients`, {
     method: 'POST',
     signal,
+    ...jsonBody({ protocol_version: 2 }),
   });
   const { document, room, rights, settings } = result ?? {};
   if (

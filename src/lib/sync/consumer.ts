@@ -63,7 +63,10 @@ type OtherEvent =
   | 'document.language_changed'
   | 'participant.renamed'
   | 'room.closed'
-  | 'event.redacted';
+  | 'event.redacted'
+  | 'execution.changed'
+  | 'execution.started'
+  | 'execution.finished';
 export type DurableEvent = EventHeader &
   (
     | { type: 'edit.accepted'; payload: CanonicalEdit }
@@ -84,6 +87,9 @@ const metadataEvents: ReadonlySet<string> = new Set<OtherEvent>([
   'participant.renamed',
   'room.closed',
   'event.redacted',
+  'execution.changed',
+  'execution.started',
+  'execution.finished',
 ]);
 
 export function canonicalTransactions(

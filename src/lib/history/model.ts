@@ -1,5 +1,6 @@
 import { request, roomEndpoint } from '../api';
 import type { RoomDocument } from '../contracts';
+import type { RecordedRun } from '../execution/model';
 
 export interface ClosedRoom {
   room_id: string;
@@ -38,6 +39,43 @@ export interface GroupsPage {
   has_more: boolean;
 }
 
+export interface HistoryRun {
+  run_id: string;
+  start_seq: number;
+  revision: number;
+  language: string;
+  participant_id: string;
+  started_at: string;
+  finished_at: string | null;
+  result: RecordedRun | null;
+}
+
+type FeedItem =
+  | { kind: 'edit'; group?: HistoryGroup; pending_group?: PendingGroup }
+  | { kind: 'run'; run: HistoryRun };
+export interface FeedPage {
+  through_event_seq: number;
+  items: FeedItem[];
+  next: { revision: number; event_seq: number };
+  has_more: boolean;
+}
+
+export function historyFeed(
+  alias: string,
+  signal: AbortSignal,
+  runsOnly: boolean,
+  after?: FeedPage,
+): Promise<FeedPage> {
+  const query = new URLSearchParams();
+  if (runsOnly) query.set('kind', 'run');
+  if (after) {
+    query.set('after_revision', String(after.next.revision));
+    query.set('after_event_seq', String(after.next.event_seq));
+    query.set('through_event_seq', String(after.through_event_seq));
+  }
+  return request(`${roomEndpoint(alias)}/history/feed?${query}`, { signal });
+}
+
 export type HistoryView =
   | { kind: 'live' }
   | { kind: 'loading'; revision: number; document?: RoomDocument }
@@ -45,15 +83,22 @@ export type HistoryView =
   | { kind: 'error'; revision: number; document?: RoomDocument };
 
 interface HistoryServices {
-  read(revision: number, signal: AbortSignal): Promise<RoomDocument>;
+  read(
+    revision: number,
+    signal: AbortSignal,
+    atEvent?: number,
+  ): Promise<RoomDocument>;
   close(signal: AbortSignal): Promise<ClosedRoom>;
 }
 
 export function historyServices(alias: string): HistoryServices {
   const room = roomEndpoint(alias);
   return {
-    read: (revision, signal) =>
-      request(`${room}/history/revisions/${revision}`, { signal }),
+    read: (revision, signal, atEvent) =>
+      request(
+        `${room}/history/revisions/${revision}${atEvent === undefined ? '' : '?at_event_seq=' + atEvent}`,
+        { signal },
+      ),
     close: (signal) => request(`${room}/close`, { method: 'POST', signal }),
   };
 }
@@ -81,7 +126,7 @@ export class HistoryModel {
     private readonly show: (view: HistoryView) => void,
   ) {}
 
-  async selectRevision(revision: number): Promise<boolean> {
+  async selectRevision(revision: number, atEvent?: number): Promise<boolean> {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
@@ -94,9 +139,14 @@ export class HistoryModel {
     const { signal } = selection;
     this.show({ kind: 'loading', revision, document: this.shown });
     try {
-      const document = await this.services.read(revision, signal);
+      const document = await (atEvent === undefined
+        ? this.services.read(revision, signal)
+        : this.services.read(revision, signal, atEvent));
       if (signal.aborted) return false;
-      if (document.revision !== revision)
+      if (
+        document.revision !== revision ||
+        (atEvent !== undefined && document.event_seq !== atEvent)
+      )
         throw new Error('Unexpected history revision');
       this.shown = document;
       this.show({ kind: 'revision', document });

@@ -3,7 +3,7 @@ import type { PresenceEntry, PresenceUpdate } from '../editor/presence';
 import type { DurableEvent, Push, Receipt, SyncPage } from './consumer';
 
 export interface Connection {
-  kind?: 'ws' | 'sse';
+  kind?: 'ws' | 'sse' | 'http';
   push(batch: Push, signal: AbortSignal): Promise<Receipt>;
   presence?(update: PresenceUpdate, signal: AbortSignal): Promise<void>;
   close(): void;
@@ -44,6 +44,9 @@ const durableTypes = [
   'participant.renamed',
   'room.closed',
   'event.redacted',
+  'execution.changed',
+  'execution.started',
+  'execution.finished',
 ] as const;
 const presenceTypes = [
   'presence.updated',
@@ -290,6 +293,38 @@ export function browserTransport(
     });
   }
 
+  function openPolling(options: StreamOptions): Connection {
+    const stop = new AbortController();
+    const signal = AbortSignal.any([options.signal, stop.signal]);
+    let cursor = options.cursor;
+    let timer: ReturnType<typeof setTimeout>;
+    function close() {
+      stop.abort();
+      clearTimeout(timer);
+    }
+    async function poll() {
+      if (signal.aborted) return;
+      try {
+        const page = await request<SyncPage>(cursorPath(cursor, 'sync'), {
+          signal,
+        });
+        if (signal.aborted) return;
+        for (const event of page.events) {
+          options.onEvent(event);
+          if (signal.aborted) return;
+        }
+        cursor = page.next_event_seq;
+        timer = setTimeout(poll, page.has_more ? 0 : 250);
+      } catch {
+        if (!signal.aborted) options.onClose();
+        close();
+      }
+    }
+    options.signal.addEventListener('abort', close, { once: true });
+    timer = setTimeout(poll, 0);
+    return { kind: 'http', push: httpPush, close, presence: httpPresence };
+  }
+
   return {
     reportMetrics: metricsEnabled
       ? (report, signal) =>
@@ -307,7 +342,12 @@ export function browserTransport(
           if (options.signal.aborted) throw error;
         }
       }
-      return openSSE(options);
+      try {
+        return await openSSE(options);
+      } catch (error) {
+        if (options.signal.aborted) throw error;
+        return openPolling(options);
+      }
     },
     catchUp: (cursor, signal) =>
       request(cursorPath(cursor, 'sync'), { signal }),

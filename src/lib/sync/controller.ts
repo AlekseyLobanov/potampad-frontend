@@ -19,7 +19,14 @@ export type SyncStatus =
   | 'Reconnecting'
   | 'Offline · pending'
   | 'Closed'
-  | 'Sync error';
+  | 'Sync error'
+  | 'Update required';
+
+export interface ConfirmedDocument {
+  source: string;
+  revision: number;
+  eventSeq: number;
+}
 
 interface ControllerOptions {
   clientID: string;
@@ -59,6 +66,7 @@ export class SyncController {
   private retryingStale = false;
   private readonly measurements?: SyncMeasurements;
   private readonly encoder = new TextEncoder();
+  private readonly runWaiters = new Set<() => void>();
   private readonly documentSizes = new WeakMap<Text, number>();
   private readonly backlog = new WeakSet<Transaction>();
   private readonly cursorBoundaries = new WeakSet<Transaction>();
@@ -145,6 +153,59 @@ export class SyncController {
     return this.recovery;
   }
 
+  confirmedDocument(): ConfirmedDocument | undefined {
+    if (
+      !this.connection ||
+      !this.lifetime ||
+      this.lifetime.signal.aborted ||
+      this.stopped ||
+      this.offline ||
+      this.inFlight ||
+      this.pending()
+    )
+      return;
+    const state = this.options.getState();
+    return {
+      source: state.doc.toString(),
+      revision: getSyncedVersion(state),
+      eventSeq: this.cursor,
+    };
+  }
+
+  flushForRun(signal: AbortSignal): Promise<ConfirmedDocument> {
+    signal.throwIfAborted();
+    const stable = this.confirmedDocument();
+    if (stable) return Promise.resolve(stable);
+    const connectionSignal = this.lifetime?.signal;
+    if (!this.connection || !connectionSignal || connectionSignal.aborted)
+      return Promise.reject(new Error('The editor is reconnecting'));
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        this.runWaiters.delete(check);
+        connectionSignal.removeEventListener('abort', abort);
+        signal.removeEventListener('abort', abort);
+      };
+      const abort = () => {
+        cleanup();
+        reject(new Error('Could not confirm the document'));
+      };
+      const check = () => {
+        const document = this.confirmedDocument();
+        if (document) {
+          cleanup();
+          resolve(document);
+        } else if (!this.inFlight) {
+          this.clearTimer();
+          this.pump();
+        }
+      };
+      this.runWaiters.add(check);
+      connectionSignal.addEventListener('abort', abort, { once: true });
+      signal.addEventListener('abort', abort, { once: true });
+      check();
+    });
+  }
+
   setOnline(online: boolean): void {
     if (this.stopped || this.offline === !online) return;
     this.offline = !online;
@@ -218,6 +279,7 @@ export class SyncController {
     if (this.retryingStale && !this.pending()) this.retryingStale = false;
     this.options.onEvent?.(event, transactions);
     if (event.type === 'room.closed') this.stop('Closed');
+    else for (const ready of this.runWaiters) ready();
     return true;
   }
 
@@ -316,7 +378,9 @@ export class SyncController {
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
     } catch (error) {
       if (signal.aborted) return;
-      if (error instanceof SyncProtocolError) this.stop('Sync error');
+      if (error instanceof ApiError && error.code === 'client_upgrade_required')
+        this.stop('Update required');
+      else if (error instanceof SyncProtocolError) this.stop('Sync error');
       else if (
         error instanceof ApiError &&
         [401, 403, 404, 410, 501].includes(error.status)

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Execution sandbox integration test</title>
+  <script type="module">
+    import { prepare } from '/src/lib/execution/sandbox.ts';
+    window.runSandbox = async (language, source, limits = {}) => {
+      const prepared = await prepare(language, AbortSignal.timeout(60000));
+      const frame = document.querySelector('iframe[sandbox]');
+      window.frameIsOpaque = Boolean(frame && !frame.contentDocument);
+      try {
+        return await prepared.execute(source, {
+          executionTimeoutMs: 5000,
+          maxOutputBytes: 65536,
+          ...limits,
+        });
+      } finally {
+        prepared.dispose();
+      }
+    };
+  </script>
+</html>

@@ -6,9 +6,10 @@
   import { timelineData, type TimelineData } from '../lib/history/timeline';
   import { exportHistory } from '../lib/history/download';
   import {
-    historyGroups,
+    historyFeed,
     type HistoryGroup,
-    type GroupsPage,
+    type HistoryRun,
+    type FeedPage,
     type PendingGroup,
   } from '../lib/history/model';
 
@@ -19,6 +20,7 @@
     reviewReset,
     authors,
     select,
+    selectRun,
     cancelSelection,
     live,
     hide,
@@ -29,14 +31,24 @@
     reviewReset: number;
     authors: ReadonlyMap<string, string>;
     select: (revision: number) => Promise<boolean>;
+    selectRun: (run: HistoryRun) => Promise<boolean>;
     cancelSelection: () => void;
     live: () => void;
     hide: () => void;
   } = $props();
 
-  let page = $state.raw<GroupsPage>();
-  let groups = $state.raw<HistoryGroup[]>([]);
-  let pending = $state.raw<PendingGroup | null>(null);
+  let page = $state.raw<FeedPage>();
+  let items = $state.raw<FeedPage['items']>([]);
+  let runsOnly = $state(false);
+  let selectedRun = $state('');
+  const groups = $derived(
+    items.flatMap((item) =>
+      item.kind === 'edit' && item.group ? [item.group] : [],
+    ),
+  );
+  const runs = $derived(
+    items.flatMap((item) => (item.kind === 'run' ? [item.run] : [])),
+  );
   let selected = $state<{ first_revision: number; last_revision: number }>();
   let busy = $state(false);
   let failure = $state('');
@@ -49,6 +61,14 @@
   const authorIDs = $derived([...new Set(groups.map((group) => group.author))]);
   const filtered = $derived(
     author ? groups.filter((group) => group.author === author) : groups,
+  );
+  const visible = $derived(
+    items.filter(
+      (item) =>
+        item.kind === 'run' ||
+        !author ||
+        (item.group ?? item.pending_group)?.author === author,
+    ),
   );
   const points = $derived(
     filtered.map((group) => ({
@@ -74,16 +94,15 @@
     busy = true;
     failure = '';
     try {
-      const result = await historyGroups(
+      const result = await historyFeed(
         alias,
         lifetime.signal,
-        more ? page?.next_after_revision : undefined,
-        more ? page?.through_event_seq : undefined,
+        runsOnly,
+        more ? page : undefined,
       );
       if (lifetime.signal.aborted) return;
       page = result;
-      groups = more ? [...groups, ...result.groups] : result.groups;
-      pending = result.pending_group;
+      items = more ? [...items, ...result.items] : result.items;
       if (!more) {
         chart = undefined;
         void timelineData(alias, lifetime.signal, result.through_event_seq)
@@ -109,11 +128,21 @@
   }
 
   function selectManually(revision: number) {
+    selectedRun = '';
     resetKey++;
     void select(revision);
   }
 
+  async function chooseRun(run: HistoryRun) {
+    selected = undefined;
+    showDiff = false;
+    resetKey++;
+    selectedRun = run.run_id;
+    if (!(await selectRun(run)) && selectedRun === run.run_id) selectedRun = '';
+  }
+
   function viewLive() {
+    selectedRun = '';
     selected = undefined;
     showDiff = false;
     live();
@@ -163,7 +192,13 @@
     </div>
   {/if}
   <div class="review-content">
-    {#if chart}<Timeline data={chart} {groups} select={selectManually} />{/if}
+    {#if chart}<Timeline
+        data={chart}
+        {groups}
+        {runs}
+        selectRun={chooseRun}
+        select={selectManually}
+      />{/if}
     <Playback
       {points}
       {revision}
@@ -172,7 +207,21 @@
       {cancelSelection}
       loadMore={page?.has_more ? () => load(true) : undefined}
     />
-    {#if authorIDs.length > 1}
+    <label class="filter">
+      <input
+        type="checkbox"
+        bind:checked={runsOnly}
+        disabled={busy}
+        onchange={() => {
+          items = [];
+          page = undefined;
+          resetKey++;
+          void load();
+        }}
+      />
+      Runs only
+    </label>
+    {#if !runsOnly && authorIDs.length > 1}
       <label class="filter"
         >Author
         <select bind:value={author} onchange={() => resetKey++}>
@@ -183,41 +232,61 @@
         </select>
       </label>
     {/if}
-    {#if pending && (!author || author === pending.author)}
-      <button
-        class="history-event"
-        type="button"
-        onclick={() => choose(pending!)}
-      >
-        <span
-          ><strong>In progress · {authorName(pending.author)}</strong><small
-            >Revisions {pending.first_revision}–{pending.last_revision}</small
-          ></span
+    {#each visible as item (item.kind === 'run' ? item.run.run_id : (item.group ?? item.pending_group)?.first_revision)}
+      {#if item.kind === 'run'}
+        <button
+          class="history-event"
+          type="button"
+          aria-pressed={selectedRun === item.run.run_id}
+          onclick={() => void chooseRun(item.run)}
         >
-        <span>+{pending.added} −{pending.deleted}</span>
-      </button>
-    {/if}
-    {#each filtered as group (group.first_revision)}
-      <button
-        type="button"
-        class="history-event"
-        aria-pressed={revision !== undefined &&
-          revision >= group.first_revision &&
-          revision <= group.last_revision}
-        onclick={() => choose(group)}
-      >
-        <span
-          ><strong>{authorName(group.author)} · {group.type}</strong><small
-            >Revisions {group.first_revision}–{group.last_revision} · +{group.added}
-            −{group.deleted}</small
-          ></span
+          <span
+            ><strong>Run · {authorName(item.run.participant_id)}</strong><small
+              >{item.run.language} · Revision {item.run.revision}</small
+            ></span
+          >
+          <time datetime={item.run.started_at}
+            >{time.format(new Date(item.run.started_at))}</time
+          >
+        </button>
+      {:else if item.group}
+        {@const group = item.group}
+        <button
+          type="button"
+          class="history-event"
+          aria-pressed={!selectedRun &&
+            revision !== undefined &&
+            revision >= group.first_revision &&
+            revision <= group.last_revision}
+          onclick={() => choose(group)}
         >
-        <time datetime={group.ended_at}
-          >{time.format(new Date(group.ended_at))}</time
+          <span
+            ><strong>{authorName(group.author)} · {group.type}</strong><small
+              >Revisions {group.first_revision}–{group.last_revision} · +{group.added}
+              −{group.deleted}</small
+            ></span
+          >
+          <time datetime={group.ended_at}
+            >{time.format(new Date(group.ended_at))}</time
+          >
+        </button>
+      {:else if item.pending_group}
+        {@const pending = item.pending_group}
+        <button
+          class="history-event"
+          type="button"
+          onclick={() => choose(pending)}
         >
-      </button>
+          <span
+            ><strong>In progress · {authorName(pending.author)}</strong><small
+              >Revisions {pending.first_revision}–{pending.last_revision}</small
+            ></span
+          >
+          <span>+{pending.added} −{pending.deleted}</span>
+        </button>
+      {/if}
     {:else}
-      {#if page && !pending}<p>No edits yet.</p>{/if}
+      {#if page}<p>{runsOnly ? 'No runs yet.' : 'No activity yet.'}</p>{/if}
     {/each}
     {#if busy}<p role="status">Loading history…</p>{/if}
     {#if failure}<p role="alert">{failure}</p>{/if}
