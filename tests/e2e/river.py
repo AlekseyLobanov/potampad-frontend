@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -81,6 +82,9 @@ def run_review(browser, base, mode):
     wait_synced(owner, "")
 
     first = tab(guest)
+    history_requests = []
+    first.on("request", lambda request: history_requests.append(request.url)
+             if "/history/" in urlsplit(request.url).path else None)
     sockets = []
 
     def open_ws(route):
@@ -102,6 +106,8 @@ def run_review(browser, base, mode):
         assert denied.status == 403, f"Guest history {endpoint} returned {denied.status}"
         assert denied.json()["error"]["code"] == "reviewer_required"
     second = tab(guest)
+    second.on("request", lambda request: history_requests.append(request.url)
+              if "/history/" in urlsplit(request.url).path else None)
     second.goto(path)
     wait_synced(second, "")
 
@@ -160,24 +166,52 @@ def run_review(browser, base, mode):
     expect(first.get_by_role("heading", name="This room has ended.")).to_be_visible(timeout=15_000)
     expect(owner.get_by_label("Historical code")).to_have_text("ABC", timeout=15_000)
     assert download_code(owner, "ABC") == f"{alias}-r3.js"
+    assert not history_requests, "Guest pages fetched history"
     assert not failures, failures
+    settings = reviewer.request.get(f"{base}/api/v1/rooms/{alias}/settings")
+    assert settings.ok
+    history_policy = settings.json()["history"]
     reviewer.close()
     guest.close()
-    return alias
+    return alias, history_policy
 
 
-def run_admin(browser, base, alias, token):
+def run_admin(browser, base, alias, history_policy, token):
     admin = browser.new_context()
     page = admin.new_page()
+    errors = []
+    page.on("pageerror", lambda _error: errors.append("Unexpected administration browser error"))
+    root = f"{base}/api/v1/admin"
+    denied = admin.request.get(f"{root}/settings")
+    assert denied.status == 401
+    assert denied.json()["error"]["code"] == "admin_session_required"
     page.goto(f"{base}/admin")
     page.get_by_label("Administration token").fill(token)
     page.get_by_role("button", name="Sign in").click()
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
     address = urlsplit(base)
     headers = {"Origin": f"{address.scheme}://{address.netloc}", "X-PotamPad-CSRF": "1"}
-    settings_endpoint = f"{base}/api/v1/admin/settings"
+    settings_endpoint = f"{root}/settings"
     setting = "creation.public_creation_enabled"
+    pause = "room_defaults.history.group_pause"
+    age = "room_defaults.history.group_max_age"
+    ttl = "room_defaults.ttl"
     original = admin.request.get(settings_endpoint).json()
+    overrides = {setting: False, pause: original["values"][pause] + 100,
+                 age: original["values"][age] + 200, ttl: 5000}
+    expiring_alias = f"{alias}-ttl"
+
+    def patch_settings(values):
+        current = admin.request.get(settings_endpoint).json()
+        response = admin.request.patch(settings_endpoint, headers=headers,
+                                       data={"expected_version": current["version"], "overrides": values})
+        assert response.ok, f"Settings update returned {response.status}"
+
+    def find_room(want):
+        response = admin.request.get(f"{root}/rooms", params={"alias": want})
+        assert response.ok
+        return next((room for room in response.json()["rooms"] if room["alias"] == want), None)
+
     public = page.get_by_label("Public room creation")
     expect(public).to_be_checked()
     try:
@@ -189,15 +223,47 @@ def run_admin(browser, base, alias, token):
         expect(visitor.get_by_role("button", name="Create room")).to_be_disabled()
         expect(visitor.get_by_role("button", name="Join room")).to_be_enabled()
         visitor.close()
+        patch_settings(overrides)
+        created = admin.request.post(f"{root}/rooms", headers=headers, data={"alias": expiring_alias})
+        assert created.status == 201
+        expiring_endpoint = f"{base}/api/v1/rooms/{expiring_alias}"
+        settings = admin.request.get(f"{expiring_endpoint}/settings")
+        assert settings.ok
+        assert settings.json()["history"]["group_pause_ms"] == overrides[pause]
+        assert settings.json()["history"]["group_max_age_ms"] == overrides[age]
+        assert find_room(expiring_alias) is not None
+        expiring_id = created.json()["room"]["id"]
+        grant = admin.request.post(f"{root}/rooms/{expiring_id}/review", headers=headers)
+        assert grant.status == 201
+        denied = admin.request.patch(f"{expiring_endpoint}/document", headers=headers,
+                                     data={"language": "go", "expected_event_seq": 1})
+        assert denied.status == 403, f"Delegated edit returned {denied.status}"
+        page.get_by_label("Search by alias").fill(alias)
+        page.get_by_role("button", name="Search", exact=True).click()
+        row = page.get_by_role("row").filter(has=page.get_by_role("rowheader", name=alias, exact=True))
+        row.get_by_role("button", name="Review", exact=True).click()
+        expect(page).to_have_url(f"{base}/r/{alias}")
+        editor = page.get_by_label("Code editor")
+        expect(editor).to_have_text("ABC")
+        expect(editor).to_have_attribute("contenteditable", "false")
+        endpoint = f"{base}/api/v1/rooms/{alias}"
+        session = admin.request.get(f"{endpoint}/session")
+        assert session.ok
+        assert session.json()["role"] == "delegated_reviewer"
+        settings = admin.request.get(f"{endpoint}/settings")
+        assert settings.ok and settings.json()["history"] == history_policy
     finally:
-        current = admin.request.get(settings_endpoint).json()
-        restore = original["values"][setting] if original["sources"][setting] == "admin" else None
-        response = admin.request.patch(settings_endpoint, headers=headers,
-                                       data={"expected_version": current["version"], "overrides": {setting: restore}})
-        assert response.ok, "Could not restore the test instance settings"
+        patch_settings({key: original["values"][key] if original["sources"][key] == "admin" else None
+                        for key in overrides})
+    deadline = monotonic() + 75
+    while find_room(expiring_alias):
+        assert monotonic() < deadline, "Short-TTL room survived the retention sweep"
+        sleep(1)
+    assert find_room(alias) is not None
+    page.goto(f"{base}/admin")
     page.get_by_label("Search by alias").fill(alias)
     page.get_by_role("button", name="Search", exact=True).click()
-    row = page.get_by_role("row", name=alias, exact=False)
+    row = page.get_by_role("row").filter(has=page.get_by_role("rowheader", name=alias, exact=True))
     expect(row).to_be_visible()
     row.get_by_role("button", name="Delete", exact=True).click()
     dialog = page.get_by_role("dialog", name="Delete room?")
@@ -206,6 +272,7 @@ def run_admin(browser, base, alias, token):
     expect(row).not_to_be_visible()
     page.get_by_role("button", name="Sign out").click()
     expect(page.get_by_role("button", name="Sign in")).to_be_visible()
+    assert not errors, errors
     admin.close()
 
 
@@ -216,10 +283,10 @@ def main():
         raise SystemExit("POTAMPAD_E2E_TRANSPORT must be ws-fallback or sse.")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        alias = run_review(browser, base, mode)
+        alias, history_policy = run_review(browser, base, mode)
         token = os.environ.get("POTAMPAD_E2E_ADMIN_TOKEN")
         if token:
-            run_admin(browser, base, alias, token)
+            run_admin(browser, base, alias, history_policy, token)
         else:
             print("Administration and cleanup skipped. POTAMPAD_E2E_ADMIN_TOKEN was unset.")
         browser.close()
