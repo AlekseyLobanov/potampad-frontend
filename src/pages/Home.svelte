@@ -11,6 +11,9 @@
   import { normalizeAlias, roomPath } from '../lib/route';
   import { enterRoom } from '../lib/session';
 
+  const frontendHash = import.meta.env.VITE_FRONTEND_BUILD_HASH || 'unknown';
+  const backendHash = import.meta.env.VITE_BACKEND_BUILD_HASH || 'unknown';
+
   let {
     onNavigate,
     onCreated,
@@ -173,5 +176,5 @@
       </p>
     </section>
   </div>
-  <footer class="home-footer">PotamPad · self-hosted</footer>
+  <footer class="home-footer">PotamPad · {frontendHash}-{backendHash}</footer>
 </main>
