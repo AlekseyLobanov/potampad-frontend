@@ -141,3 +141,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .remote-selection { background: color-mix(in srgb, var(--peer-color) 20%, transparent); }
 .remote-caret { position: relative; display: inline-block; vertical-align: text-bottom; height: 1em; width: 0; border-left: 2px solid var(--peer-color); pointer-events: none; }
 .remote-caret[data-label]::after { content: attr(data-label); position: absolute; left: -2px; bottom: 1em; padding: 0 5px; background: var(--peer-color); color: var(--surface); border-radius: 3px 3px 3px 0; font: 650 10px/16px var(--font); white-space: nowrap; }
+.admin-card { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.admin-card-head { display: flex; align-items: center; gap: 8px; padding: 12px 15px; border-bottom: 1px solid var(--border); }
+.admin-card-head h2 { font-size: 14px; margin: 0; }
+.admin-note { margin: 0; padding: 11px 15px; color: var(--muted); font-size: 12px; line-height: 1.5; }

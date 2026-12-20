@@ -5,6 +5,7 @@
   import type { CreatedRoom } from './lib/contracts';
   import { parseRoute, roomPath } from './lib/route';
   import Home from './pages/Home.svelte';
+  import Admin from './pages/Admin.svelte';
   import Room from './pages/Room.svelte';
 
   let route = $state(parseRoute(location.pathname));
@@ -53,14 +54,11 @@
   >
     {#if route.kind === 'home'}
       <Home onNavigate={navigate} onCreated={showCreated} />
+    {:else if route.kind === 'admin'}
+      <Admin onNavigate={navigate} onCreated={showCreated} />
     {:else}
       <main class="route-message">
-        {#if route.kind === 'admin'}
-          <h1>Administration</h1>
-          <p>Administration is unavailable.</p>
-        {:else}
-          <h1>Page not found</h1>
-        {/if}
+        <h1>Page not found</h1>
         <button type="button" onclick={() => navigate('/')}>Back to home</button
         >
       </main>

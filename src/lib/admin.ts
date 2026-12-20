@@ -1,0 +1,164 @@
+import { jsonBody, request } from './api';
+import type { CreatedRoom, RoomSession } from './contracts';
+
+export interface RoomSummary {
+  id: string;
+  alias: string;
+  status: 'open' | 'closed';
+  created_at: string;
+  last_activity_at: string;
+  revision: number;
+  online?: number;
+  duration_ms?: number;
+}
+
+export interface RoomPage {
+  rooms: RoomSummary[];
+  next_cursor: string | null;
+}
+export type SettingValue = boolean | number | string | string[];
+export type Overrides = Record<string, SettingValue | null>;
+
+export interface Settings {
+  version: number;
+  values: Record<string, SettingValue>;
+  sources: Record<string, 'default' | 'environment' | 'toml' | 'admin'>;
+}
+
+export interface AdminSession {
+  expires_at: string;
+}
+
+const admin = '/admin';
+
+export async function login(
+  token: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await request<AdminSession>(`${admin}/session`, {
+    method: 'POST',
+    signal,
+    ...jsonBody({ token }),
+  });
+}
+
+export function adminSession(signal?: AbortSignal): Promise<AdminSession> {
+  return request(`${admin}/session`, { signal });
+}
+
+export function logout(signal?: AbortSignal): Promise<void> {
+  return request(`${admin}/session`, { method: 'DELETE', signal });
+}
+
+export function getSettings(signal?: AbortSignal): Promise<Settings> {
+  return request(`${admin}/settings`, { signal });
+}
+
+export function patchSettings(
+  expectedVersion: number,
+  overrides: Overrides,
+  signal?: AbortSignal,
+): Promise<Settings> {
+  return request(`${admin}/settings`, {
+    method: 'PATCH',
+    signal,
+    ...jsonBody({ expected_version: expectedVersion, overrides }),
+  });
+}
+
+export function listRooms(
+  alias: string,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<RoomPage> {
+  const query = new URLSearchParams();
+  if (alias) query.set('alias', alias);
+  if (cursor) query.set('cursor', cursor);
+  return request(`${admin}/rooms?${query}`, { signal });
+}
+
+export function createAdminRoom(
+  alias: string,
+  signal?: AbortSignal,
+): Promise<CreatedRoom> {
+  return request(`${admin}/rooms`, {
+    method: 'POST',
+    signal,
+    ...jsonBody(alias ? { alias } : {}),
+  });
+}
+
+export function reviewRoom(
+  id: string,
+  signal?: AbortSignal,
+): Promise<RoomSession> {
+  return request(`${admin}/rooms/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    signal,
+  });
+}
+
+export function deleteRoom(id: string, signal?: AbortSignal): Promise<void> {
+  return request(`${admin}/rooms/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+export class AdminRoomList {
+  private readonly removed = new Set<string>();
+  private page: RoomPage = { rooms: [], next_cursor: null };
+  private query = '';
+  private refresh?: AbortController;
+  private readonly lifetime = new AbortController();
+
+  constructor(
+    private readonly fetchPage: typeof listRooms,
+    private readonly removeID: typeof deleteRoom,
+    private readonly change: (page: RoomPage) => void,
+  ) {}
+
+  async load(alias: string, more = false): Promise<void> {
+    if (this.lifetime.signal.aborted) return;
+    if (more && (alias !== this.query || !this.page.next_cursor)) return;
+    this.refresh?.abort();
+    const refresh = new AbortController();
+    this.refresh = refresh;
+    this.query = alias;
+    try {
+      const page = await this.fetchPage(
+        alias,
+        more ? (this.page.next_cursor ?? undefined) : undefined,
+        refresh.signal,
+      );
+      if (refresh.signal.aborted) return;
+      const rooms = more ? [...this.page.rooms, ...page.rooms] : page.rooms;
+      const visible = new Map(
+        rooms
+          .filter(({ id }) => !this.removed.has(id))
+          .map((room) => [room.id, room]),
+      );
+      this.page = { ...page, rooms: [...visible.values()] };
+      this.change(this.page);
+    } catch (error) {
+      if (!refresh.signal.aborted) throw error;
+    }
+  }
+
+  async remove(id: string): Promise<void> {
+    if (this.lifetime.signal.aborted || this.removed.has(id)) return;
+    await this.removeID(id, this.lifetime.signal);
+    if (this.lifetime.signal.aborted) return;
+    this.removed.add(id);
+    this.page = {
+      ...this.page,
+      rooms: this.page.rooms.filter((room) => room.id !== id),
+    };
+    this.change(this.page);
+  }
+
+  dispose(): void {
+    this.refresh?.abort();
+    this.lifetime.abort();
+  }
+}
