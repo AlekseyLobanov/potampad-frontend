@@ -157,13 +157,31 @@ def test_river_execution(base, mode):
         reviewer.get_by_role("checkbox", name="Enable code execution").uncheck()
         expect(participant.get_by_role("button", name="Run", exact=True)).to_have_count(0)
         expect(participant.get_by_label("Output", exact=True)).to_have_count(0)
+        reviewer.get_by_role("button", name="Room actions").click()
+        reviewer.get_by_role("button", name="Code execution", exact=True).click()
+        reviewer.get_by_role("checkbox", name="Enable code execution").check()
+        expect(run).to_be_enabled(timeout=15000)
+        sleep(1.05)
+        run.click()
+        expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=20000)
+        participant.context.set_offline(True)
+        expect(reviewer.get_by_text("Interrupted", exact=True)).to_be_visible(timeout=12000)
+        if mode == "ws":
+            participant.route_web_socket("**/api/v1/rooms/*/ws?*", lambda socket: socket.close())
+        elif mode == "sse":
+            participant.route("**/api/v1/rooms/*/events?*", lambda route: route.abort())
+        participant.context.set_offline(False)
+        expect(participant.get_by_text("Interrupted", exact=True)).to_be_visible(timeout=12000)
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
         final_archive = reviewer.request.get(endpoint + "/history/export")
         assert final_archive.ok
         final_events = final_archive.json()["events"]
         assert final_events[-1]["type"] == "room.closed"
-        assert [event["type"] for event in final_events[-3:]] == ["execution.finished", "execution.changed", "room.closed"]
-        assert final_events[-3]["payload"]["status"] == "interrupted"
+        assert [event["type"] for event in final_events[-3:]] == ["execution.started", "execution.finished", "room.closed"]
+        assert final_events[-2]["payload"]["status"] == "interrupted"
+        assert [event["payload"]["status"] for event in final_events if event["type"] == "execution.finished"] == [
+            "completed", "stopped", "interrupted", "interrupted",
+        ]
         expect(participant.get_by_text("This room has ended.", exact=False).first).to_be_visible(timeout=10000)
         participant_browser.close()
         reviewer_browser.close()

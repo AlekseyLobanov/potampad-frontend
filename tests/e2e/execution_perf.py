@@ -84,9 +84,21 @@ def measure(browser, base, language, delay_ms):
     page.get_by_role("button", name="Room actions").click()
     page.get_by_role("button", name="Code execution", exact=True).click()
     page.get_by_role("checkbox", name="Enable code execution").check()
-    page.get_by_label("Code editor").fill(SOURCES[language])
-    expect(page.get_by_text("Synced", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog", name="Code execution")).to_have_count(0)
     run = page.get_by_role("button", name="Run", exact=True)
+    expect(run).to_be_enabled()
+    editor = page.get_by_label("Code editor")
+    editor.fill(SOURCES[language])
+    expect(editor).to_contain_text("hello")
+    endpoint = f"{base}/api/v1/rooms/{alias}"
+    for _ in range(100):
+        document = page.request.get(endpoint + "/document")
+        if document.ok and document.json()["text"] == SOURCES[language]:
+            break
+        sleep(0.05)
+    else:
+        raise AssertionError("Benchmark source did not synchronize")
+    expect(page.get_by_text("Synced", exact=True)).to_be_visible()
     full, local, start_wait, finish_wait = [], [], [], []
     cold = None
     for index in range(32):
