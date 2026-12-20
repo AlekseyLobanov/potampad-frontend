@@ -1,0 +1,112 @@
+<script lang="ts">
+  import { request, roomEndpoint } from '../lib/api';
+
+  interface Chunk {
+    type: 'equal' | 'insert' | 'delete';
+    text: string;
+  }
+  let { alias, revision }: { alias: string; revision: number } = $props();
+  let from = $state<number>();
+  let to = $state<number>();
+  let chunks = $state.raw<Chunk[]>();
+  let busy = $state(false);
+  let failure = $state('');
+  const lifetime = new AbortController();
+  $effect(() => () => lifetime.abort());
+
+  async function compare(event: SubmitEvent) {
+    event.preventDefault();
+    const first = from ?? Math.max(0, revision - 1);
+    const second = to ?? revision;
+    if (
+      busy ||
+      !Number.isSafeInteger(first) ||
+      !Number.isSafeInteger(second) ||
+      first < 0 ||
+      second < 0
+    )
+      return;
+    busy = true;
+    failure = '';
+    try {
+      const query = new URLSearchParams({
+        from_revision: String(first),
+        to_revision: String(second),
+      });
+      const result = await request<{ chunks: Chunk[] }>(
+        `${roomEndpoint(alias)}/history/diff?${query}`,
+        { signal: lifetime.signal },
+      );
+      if (!lifetime.signal.aborted) chunks = result.chunks;
+    } catch {
+      if (!lifetime.signal.aborted) failure = 'Diff is unavailable.';
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<section class="diff" aria-label="Revision diff">
+  <form onsubmit={(event) => void compare(event)}>
+    <label
+      >From <input
+        type="number"
+        min="0"
+        bind:value={from}
+        placeholder={String(Math.max(0, revision - 1))}
+      /></label
+    >
+    <label
+      >To <input
+        type="number"
+        min="0"
+        bind:value={to}
+        placeholder={String(revision)}
+      /></label
+    >
+    <button type="submit" disabled={busy}>Compare</button>
+  </form>
+  {#if failure}<p role="alert">{failure}</p>{/if}
+  {#if chunks}<pre>{#each chunks as chunk, index (index)}<span
+          class={chunk.type}>{chunk.text}</span
+        >{/each}</pre>{/if}
+</section>
+
+<style>
+  .diff {
+    margin-top: 12px;
+    font-size: 12px;
+  }
+  form,
+  label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  form {
+    flex-wrap: wrap;
+  }
+  input {
+    width: 60px;
+    padding: 5px;
+  }
+  pre {
+    margin: 8px 0;
+    padding: 8px;
+    max-height: 230px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font: 12px var(--mono);
+  }
+  .insert {
+    background: color-mix(in srgb, var(--live) 18%, transparent);
+  }
+  .delete {
+    background: var(--danger-bg);
+    text-decoration: line-through;
+  }
+</style>
