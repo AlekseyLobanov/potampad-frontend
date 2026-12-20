@@ -32,6 +32,7 @@ describe('same-origin room requests', () => {
       method: 'POST',
       credentials: 'include',
       redirect: 'follow',
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify({ secret: 'synthetic' }),
     });
     expect(fetch).toHaveBeenCalledWith(
@@ -42,6 +43,7 @@ describe('same-origin room requests', () => {
         mode: 'same-origin',
         redirect: 'error',
         cache: 'no-store',
+        referrerPolicy: 'strict-origin',
       }),
     );
     expect(fetch.mock.calls[0][1].headers.get('X-PotamPad-CSRF')).toBe('1');

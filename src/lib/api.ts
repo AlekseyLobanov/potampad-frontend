@@ -31,8 +31,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   const headers = new Headers(init?.headers);
   const method = init?.method?.toUpperCase() ?? 'GET';
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method))
-    headers.set('X-PotamPad-CSRF', '1');
+  const mutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  if (mutation) headers.set('X-PotamPad-CSRF', '1');
 
   const response = await fetch(url.pathname + url.search, {
     ...init,
@@ -41,6 +41,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     mode: 'same-origin',
     redirect: 'error',
     cache: 'no-store',
+    // The page's no-referrer policy can serialize Origin as null on writes.
+    referrerPolicy: mutation ? 'strict-origin' : init?.referrerPolicy,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
