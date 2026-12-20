@@ -16,22 +16,29 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
-    "svelte": "5.55.7",
-    "codemirror": "6.0.1",
+    "@codemirror/collab": "6.1.1",
+    "@codemirror/lang-cpp": "6.0.3",
+    "@codemirror/lang-go": "6.0.1",
+    "@codemirror/lang-java": "6.0.3",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lang-markdown": "6.5.3",
     "@codemirror/lang-python": "6.2.1",
+    "@codemirror/lang-sql": "6.10.0",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.3",
-    "@codemirror/collab": "6.1.1"
+    "codemirror": "6.0.1",
+    "svelte": "5.55.7"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "5.0.3",
-    "vite": "6.4.6",
-    "typescript": "5.8.3",
-    "svelte-check": "4.2.1",
-    "vitest": "4.1.12",
+    "@tsconfig/svelte": "5.0.4",
+    "@types/node": "22.15.3",
     "prettier": "3.5.3",
     "prettier-plugin-svelte": "3.4.0",
-    "@types/node": "22.15.3",
-    "@tsconfig/svelte": "5.0.4"
+    "svelte-check": "4.2.1",
+    "typescript": "5.8.3",
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
   }
 }

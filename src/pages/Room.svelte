@@ -217,11 +217,11 @@
           </div>
         {/if}
         <Editor
-          text={room.document.text}
+          snapshot={room}
           language={room.document.language}
-          onChange={(text, count) => {
-            chars = [...text].length;
-            lines = count;
+          onSummary={(summary) => {
+            chars = summary.chars;
+            lines = summary.lines;
           }}
         />
         <footer class="status">
