@@ -53,6 +53,15 @@ describe('recorded execution state', () => {
     );
     expect(reduceExecution(state, result).output).toBeUndefined();
   });
+  it('keeps an active old-language run out of the live output on late join', () => {
+    const state = initialExecution({
+      enabled: true,
+      active_run: active,
+      show_active: false,
+    });
+    expect(state.active?.run_id).toBe(active.run_id);
+    expect(reduceExecution(state, result).output).toBeUndefined();
+  });
   it('ignores a result for a run outside the visible journal', () => {
     const state = initialExecution({ enabled: true, active_run: null });
     expect(reduceExecution(state, result)).toBe(state);

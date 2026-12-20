@@ -158,6 +158,7 @@
     runDiagnostic = '';
     executionController = new ExecutionController({
       api: executionAPI(alias, snapshot.client_id),
+      clientID: snapshot.client_id,
       signal: lifetime.signal,
       context() {
         const policy = room?.settings.code_execution;
@@ -687,7 +688,13 @@
             aria-hidden="true"
             ><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" /></svg
           >
-          <span>{languageFilename(room.document.language)}</span>
+          <span
+            >{languageFilename(
+              review.kind === 'live'
+                ? room.document.language
+                : (review.document?.language ?? room.document.language),
+            )}</span
+          >
           <span class="spacer"></span>
           {#if execution.enabled && room.room.status === 'open' && review.kind === 'live' && (runtimeLanguage || canStopRun)}
             <RunControls
@@ -803,7 +810,7 @@
               >{/if}
           </div>
           {#if review.document}
-            {#key review.document.revision}<HistoryEditor
+            {#key `${review.document.revision}:${review.document.event_seq}`}<HistoryEditor
                 document={review.document}
                 {preferences}
               />{/key}
@@ -856,8 +863,12 @@
           <span>UTF-8</span>
           <select
             aria-label="Syntax language"
-            value={room.document.language}
-            disabled={!room.rights.can_edit || languagePending}
+            value={review.kind === 'live'
+              ? room.document.language
+              : (review.document?.language ?? room.document.language)}
+            disabled={review.kind !== 'live' ||
+              !room.rights.can_edit ||
+              languagePending}
             onchange={(event) => void changeLanguage(event)}
           >
             {#each room.settings.allowed_languages as id (id)}<option value={id}

@@ -57,6 +57,7 @@ function setup() {
     pool: new RuntimePool(() => loading.promise),
     signal: new AbortController().signal,
     api,
+    clientID: 'owner-tab',
     context: () => ({ policy, language: current.language }),
     visibleSource: () => snapshot.source,
     flush: () => Promise.resolve(snapshot),
@@ -111,6 +112,32 @@ describe('explicit execution', () => {
     run.loading.resolve({ execute: run.execute, dispose: run.dispose });
     await action;
     expect(run.api.start).not.toHaveBeenCalled();
+    expect(run.execute).not.toHaveBeenCalled();
+  });
+
+  it('honors Stop while the initiating tab is waiting for its permission', async () => {
+    const run = setup();
+    const reply = deferred<typeof permission>();
+    run.api.start.mockReturnValue(reply.promise);
+    const action = run.controller.run();
+    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
+    await run.controller.stop({
+      run_id: permission.run_id,
+      participant_id: 'owner',
+      client_id: 'owner-tab',
+      revision: 1,
+      language: 'python',
+      deadline: '',
+    });
+    expect(run.api.stop).not.toHaveBeenCalled();
+    reply.resolve(permission);
+    await action;
+    expect(run.api.stop).toHaveBeenCalledExactlyOnceWith(
+      permission.run_id,
+      expect.any(AbortSignal),
+      permission.finish_token,
+    );
     expect(run.execute).not.toHaveBeenCalled();
   });
 

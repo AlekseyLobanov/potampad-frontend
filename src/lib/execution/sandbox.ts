@@ -18,6 +18,7 @@ export type PreparedRun = {
   dispose(): void;
 };
 
+let readyGeneration = 0;
 const manifestPath = '/runtime/manifest.json';
 const filesByLanguage = {
   go: ['loader', 'wasm'],
@@ -115,6 +116,9 @@ export async function prepare(
         phase = 'ready';
         rejectPreparation = undefined;
         signal.removeEventListener('abort', abort);
+        const mark = 'potampad.runtime-ready.' + language;
+        performance.clearMarks(mark);
+        performance.mark(mark, { detail: ++readyGeneration });
         resolve();
       } else if (phase === 'running' && data.type === 'output') {
         if (

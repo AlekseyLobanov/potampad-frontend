@@ -1,12 +1,37 @@
 """Live execution smoke check using two independent Chromium browsers."""
 import json
 import os
+from time import sleep
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
 
 def configure(page, mode, observed):
+    page.add_init_script(r"""
+      (() => {
+        window.executionWire = new Set();
+        const isExecution = type => typeof type === 'string' && type.startsWith('execution.');
+        const oldFetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const response = await oldFetch(...args);
+          if (response.ok && /\/sync\?/.test(String(args[0]))) {
+            void response.clone().json().then(page => {
+              if (page.events.some(event => isExecution(event.type))) window.executionWire.add('http');
+            });
+          }
+          return response;
+        };
+        window.EventSource = class extends window.EventSource {
+          constructor(...args) {
+            super(...args);
+            for (const type of ['execution.started', 'execution.finished']) {
+              this.addEventListener(type, () => window.executionWire.add('sse'));
+            }
+          }
+        };
+      })();
+    """)
     if mode != "ws":
         page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda socket: socket.close())
     if mode == "http":
@@ -14,16 +39,16 @@ def configure(page, mode, observed):
 
     def websocket(socket):
         if mode == "ws":
-            socket.on("framereceived", lambda frame: observed.add("ws") if "execution." in frame else None)
-
-    def response(result):
-        if result.ok and "/events?" in result.url:
-            observed.add("sse")
-        if result.ok and "/sync?" in result.url:
-            observed.add("http")
+            socket.on("framereceived", lambda frame: observed.add("ws") if "execution.finished" in frame else None)
 
     page.on("websocket", websocket)
-    page.on("response", response)
+
+
+def observed_delivery(page, mode, observed):
+    if mode == "ws":
+        assert "ws" in observed
+    else:
+        page.wait_for_function("mode => window.executionWire.has(mode)", arg=mode, timeout=10000)
 
 
 def replay_runs(archive):
@@ -57,11 +82,11 @@ def test_river_execution(base, mode):
         participant_browser = playwright.chromium.launch()
         reviewer = reviewer_browser.new_page(viewport={"width": 1360, "height": 900}, color_scheme="dark")
         participant = participant_browser.new_page(viewport={"width": 390, "height": 780}, color_scheme="light")
-        observed = set()
+        observed = (set(), set(), set())
         reviewer_assets = []
         reviewer.on("request", lambda request: reviewer_assets.append(request.url) if "/runtime/" in request.url else None)
-        configure(reviewer, mode, observed)
-        configure(participant, mode, observed)
+        configure(reviewer, mode, observed[0])
+        configure(participant, mode, observed[1])
 
         response = reviewer.request.post(f"{base}/api/v1/rooms", data={"alias": alias}, headers=headers)
         assert response.status == 201, response.status
@@ -83,11 +108,13 @@ def test_river_execution(base, mode):
         expect(reviewer.get_by_role("button", name="Run", exact=True)).to_be_enabled()
         expect(participant.get_by_label("Output", exact=True)).to_be_visible()
 
+        sleep(1.05)
         editor.fill("while True: pass")
         run.click()
         expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=20000)
         late = participant_browser.new_page()
-        configure(late, mode, observed)
+        late_mode = "http" if mode != "http" else "sse"
+        configure(late, late_mode, observed[2])
         late.goto(f"{base}/r/{alias}")
         expect(late.get_by_text("Running", exact=True)).to_be_visible(timeout=5000)
         expect(late.get_by_text("collaborative hello", exact=True)).to_have_count(0)
@@ -108,7 +135,9 @@ def test_river_execution(base, mode):
         assert [run["source"] for run in replayed] == [source, "while True: pass"]
         assert replayed[0]["result"]["stdout"] == "collaborative hello\n"
         assert participant.request.get(endpoint + "/history/feed?kind=run").status == 403
-        assert mode in observed, (mode, observed)
+        observed_delivery(reviewer, mode, observed[0])
+        observed_delivery(participant, mode, observed[1])
+        observed_delivery(late, late_mode, observed[2])
 
         if not reviewer.get_by_role("complementary", name="Room history").is_visible():
             reviewer.get_by_role("button", name="History", exact=True).click()
@@ -120,6 +149,9 @@ def test_river_execution(base, mode):
         expect(reviewer.get_by_label("Standard output")).to_have_text("collaborative hello")
         reviewer.get_by_role("button", name="Back to live", exact=True).first.click()
         expect(reviewer.get_by_text("Stopped", exact=True)).to_be_visible()
+        sleep(1.05)
+        run.click()
+        expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=20000)
         reviewer.get_by_role("button", name="Room actions").click()
         reviewer.get_by_role("button", name="Code execution", exact=True).click()
         reviewer.get_by_role("checkbox", name="Enable code execution").uncheck()
@@ -128,7 +160,10 @@ def test_river_execution(base, mode):
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
         final_archive = reviewer.request.get(endpoint + "/history/export")
         assert final_archive.ok
-        assert final_archive.json()["events"][-1]["type"] == "room.closed"
+        final_events = final_archive.json()["events"]
+        assert final_events[-1]["type"] == "room.closed"
+        assert [event["type"] for event in final_events[-3:]] == ["execution.finished", "execution.changed", "room.closed"]
+        assert final_events[-3]["payload"]["status"] == "interrupted"
         expect(participant.get_by_text("This room has ended.", exact=False).first).to_be_visible(timeout=10000)
         participant_browser.close()
         reviewer_browser.close()

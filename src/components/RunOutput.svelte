@@ -35,10 +35,10 @@
     stopped: 'Stopped',
   } as const;
   const status = $derived(
-    preparing
-      ? 'Preparing runtime'
-      : running
-        ? 'Running'
+    running
+      ? 'Running'
+      : preparing
+        ? 'Preparing runtime'
         : result
           ? labels[result.status]
           : diagnostic

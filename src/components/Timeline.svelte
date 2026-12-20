@@ -22,7 +22,26 @@
     select: (revision: number) => void;
   } = $props();
   let metric = $state<TimelineMetric>('edits');
-  const series = $derived(timelineSeries(data.buckets, metric));
+  const buckets = $derived(timelineSeries(data.buckets, metric));
+  const runTimes = $derived(
+    runs.map((run) => ({ run, at: Date.parse(run.started_at) })),
+  );
+  const bounds = $derived.by(() => {
+    const times = [
+      ...buckets.map(({ atMs }) => atMs),
+      ...runTimes.map(({ at }) => at),
+    ].filter(Number.isFinite);
+    return times.length
+      ? { first: Math.min(...times), last: Math.max(...times) }
+      : undefined;
+  });
+  const locate = (value: number) =>
+    bounds
+      ? (value - bounds.first) / Math.max(1, bounds.last - bounds.first)
+      : 0;
+  const series = $derived(
+    buckets.map((bucket) => ({ ...bucket, x: locate(bucket.atMs) })),
+  );
   const maximum = $derived(Math.max(1, ...series.map(({ value }) => value)));
   const signals = $derived(
     data.markers.filter(
@@ -40,7 +59,7 @@
   const y = (value: number) => 82 - (value / maximum) * 72;
 </script>
 
-{#if series.length}
+{#if bounds}
   <section class="timeline" aria-label="History timeline">
     <div class="timeline-head">
       <span>Server time · UTC</span><span class="spacer"></span>
@@ -109,6 +128,12 @@
             <path d={`M${x(point.x)} 6l4 4-4 4-4-4z`} fill="var(--warn)" />
           {/if}
         {/each}
+        {#each runTimes as point (point.run.run_id)}
+          <path
+            d={`M${x(locate(point.at)) - 3} 75l6 0-3 5z`}
+            fill="var(--accent)"
+          />
+        {/each}
       </svg>
       {#each series as point (point.last_revision)}
         <button
@@ -121,7 +146,7 @@
       {/each}
     </div>
     <div class="axis">
-      <span>{time.format(series[0].atMs)}</span><span
+      <span>{time.format(bounds.first)}</span><span
         >{time.format(series.at(-1)?.atMs)}</span
       >
     </div>

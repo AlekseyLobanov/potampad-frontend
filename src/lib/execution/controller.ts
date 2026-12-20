@@ -14,6 +14,7 @@ interface Context {
 }
 interface Options {
   api: ExecutionAPI;
+  clientID: string;
   pool?: RuntimePool;
   signal: AbortSignal;
   context(): Context | undefined;
@@ -32,6 +33,7 @@ export class ExecutionController {
   private running?: string;
   private permission?: string;
   private awaitingPermission = false;
+  private stopRequested = false;
   private readonly terminals = new Set<string>();
 
   constructor(private readonly options: Options) {
@@ -86,6 +88,14 @@ export class ExecutionController {
       this.awaitingPermission = false;
       signal.throwIfAborted();
       if (this.terminals.has(permission.run_id)) return;
+      if (this.stopRequested) {
+        await this.options.api.stop(
+          permission.run_id,
+          signal,
+          permission.finish_token,
+        );
+        return;
+      }
       if (
         permission.revision !== snapshot.revision ||
         permission.language !== language ||
@@ -121,6 +131,7 @@ export class ExecutionController {
         this.running = undefined;
         this.permission = undefined;
         this.awaitingPermission = false;
+        this.stopRequested = false;
         this.attempt = undefined;
         this.terminals.clear();
         const mayWarm = !signal.aborted;
@@ -136,6 +147,13 @@ export class ExecutionController {
   }
 
   async stop(active?: ActiveRun) {
+    if (
+      this.awaitingPermission &&
+      active?.client_id === this.options.clientID
+    ) {
+      this.stopRequested = true;
+      return;
+    }
     if (!active && !this.running) {
       this.cancel();
       this.options.feedback(false, '');

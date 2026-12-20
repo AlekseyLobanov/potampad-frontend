@@ -37,11 +37,11 @@ OBSERVER = r"""
   window.fetch = async (...args) => {
     const url = String(args[0]);
     const entry = sample;
-    const command = /\/runs$|\/runs\/[^/]+\/finish$/.test(url);
+    const kind = /\/runs$/.test(url) ? "start" : /\/runs\/[^/]+\/finish$/.test(url) ? "finish" : undefined;
     const start = performance.now();
     try { return await request(...args); }
     finally {
-      if (command && entry?.start) entry.ranges.push({ start, end: performance.now() });
+      if (kind && entry?.start) entry.ranges.push({ kind, start, end: performance.now() });
     }
   };
 })();
@@ -87,9 +87,14 @@ def measure(browser, base, language, delay_ms):
     page.get_by_label("Code editor").fill(SOURCES[language])
     expect(page.get_by_text("Synced", exact=True)).to_be_visible()
     run = page.get_by_role("button", name="Run", exact=True)
-    full, local = [], []
+    full, local, start_wait, finish_wait = [], [], [], []
     cold = None
     for index in range(32):
+        if index:
+            page.wait_for_function(
+                "([language, generation]) => (performance.getEntriesByName('potampad.runtime-ready.' + language).at(-1)?.detail ?? 0) >= generation",
+                arg=[language, index + 1], timeout=60000,
+            )
         page.evaluate("window.collectExecution()")
         run.click()
         expect(page.get_by_label("Standard output")).to_have_text("hello", timeout=25000)
@@ -100,9 +105,12 @@ def measure(browser, base, language, delay_ms):
         if index >= 2:
             full.append(observed)
             local.append(processing)
+            by_kind = {item["kind"]: item for item in sample["ranges"]}
+            start_wait.append(by_kind["start"]["end"] - by_kind["start"]["start"] if "start" in by_kind else 0)
+            finish_wait.append(by_kind["finish"]["end"] - by_kind["finish"]["start"] if "finish" in by_kind else 0)
         sleep(1.05)
     page.close()
-    return {"language": language, "cold_ms": round(cold, 2), "full": stats(full), "local": stats(local)}
+    return {"language": language, "cold_ms": round(cold, 2), "full": stats(full), "local": stats(local), "start_fetch": stats(start_wait), "finish_fetch_if_before_dom": stats(finish_wait)}
 
 
 def main():

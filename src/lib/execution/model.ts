@@ -24,6 +24,7 @@ export interface ActiveRun {
 export interface ExecutionBootstrap {
   enabled: boolean;
   active_run: ActiveRun | null;
+  show_active?: boolean;
 }
 
 export interface RecordedRun {
@@ -50,7 +51,9 @@ export function initialExecution(
   return {
     enabled: bootstrap?.enabled ?? false,
     active: bootstrap?.active_run ?? undefined,
-    showActive: Boolean(bootstrap?.active_run),
+    showActive: Boolean(
+      bootstrap?.active_run && bootstrap.show_active !== false,
+    ),
   };
 }
 
