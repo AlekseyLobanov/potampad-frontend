@@ -18,6 +18,7 @@ export interface StreamOptions {
   onPollSuccess?(): void;
   onAccessClosed(): void;
   onPresence?(notice: PresenceNotice): void;
+  onPresenceSnapshot?(clients: PresenceEntry[]): void;
 }
 
 export class SyncProtocolError extends Error {}
@@ -51,6 +52,26 @@ const durableTypes = [
   'execution.started',
   'execution.finished',
 ] as const;
+const rosterIntervalMs = 1000;
+const presenceRetryStartMs = 500;
+const presenceRetryMaxMs = 10_000;
+
+const maxTimerDelayMs = 2_147_483_647;
+
+function presenceRetryDelay(error: unknown, delay: number): number {
+  return Math.max(
+    delay,
+    error instanceof ApiError ? (error.retryAfterMs ?? 0) : 0,
+  );
+}
+
+function terminalPresenceError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    [401, 403, 404, 410, 501].includes(error.status)
+  );
+}
+
 const presenceTypes = [
   'presence.updated',
   'presence.joined',
@@ -63,6 +84,8 @@ export function browserTransport(
   metricsEnabled = false,
 ): SyncTransport {
   const room = roomEndpoint(alias);
+  let presenceRetryAt = 0;
+  let rosterRetryAt = 0;
   function cursorPath(cursor: number, endpoint: string) {
     const query = new URLSearchParams({
       client_id: clientID,
@@ -76,8 +99,11 @@ export function browserTransport(
       signal,
       ...jsonBody(batch),
     });
-  const httpPresence: NonNullable<Connection['presence']> = (update, signal) =>
-    request(`${room}/presence`, {
+  const httpPresence = (
+    update: PresenceUpdate & { polling_id?: string },
+    signal: AbortSignal,
+  ) =>
+    request<void>(`${room}/presence`, {
       method: 'POST',
       signal,
       ...jsonBody(update),
@@ -329,13 +355,134 @@ export function browserTransport(
   function openPolling(options: StreamOptions): Connection {
     const stop = new AbortController();
     const signal = AbortSignal.any([options.signal, stop.signal]);
+    let pollingID: string | undefined;
+    let pending: { update: PresenceUpdate; signal: AbortSignal } | undefined;
+    let sending = false;
+    let presenceDisabled = false;
+    let retryDelay = presenceRetryStartMs;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let rosterTimer: ReturnType<typeof setTimeout> | undefined;
     let cursor = options.cursor;
     let timer: ReturnType<typeof setTimeout>;
     function close() {
       options.signal.removeEventListener('abort', close);
       stop.abort();
       clearTimeout(timer);
+      clearTimeout(retryTimer);
+      clearTimeout(rosterTimer);
+      pending = undefined;
     }
+
+    async function sendPresence() {
+      if (!pending || sending || retryTimer !== undefined || signal.aborted)
+        return;
+      if (pending.signal.aborted) {
+        pending = undefined;
+        return;
+      }
+
+      const wait = Math.ceil(presenceRetryAt - performance.now());
+      if (wait > 0) {
+        retryTimer = setTimeout(
+          () => {
+            retryTimer = undefined;
+            void sendPresence();
+          },
+          Math.min(wait, maxTimerDelayMs),
+        );
+        return;
+      }
+
+      sending = true;
+      const registrationSignal = AbortSignal.any([signal, pending.signal]);
+      let sent: typeof pending | undefined;
+      try {
+        if (!pollingID) {
+          const result = await request<{ polling_id: string }>(
+            `${room}/presence/polling`,
+            {
+              method: 'POST',
+              signal: registrationSignal,
+              ...jsonBody({ client_id: clientID }),
+            },
+          );
+          if (registrationSignal.aborted) return;
+          if (typeof result?.polling_id !== 'string' || !result.polling_id) {
+            presenceDisabled = true;
+            pending = undefined;
+            return;
+          }
+          pollingID = result.polling_id;
+        }
+
+        sent = pending;
+        pending = undefined;
+        if (!sent || sent.signal.aborted) return;
+        await httpPresence(
+          { ...sent.update, polling_id: pollingID },
+          AbortSignal.any([signal, sent.signal]),
+        );
+        retryDelay = presenceRetryStartMs;
+      } catch (error) {
+        if (signal.aborted || (sent?.signal ?? registrationSignal).aborted)
+          return;
+        if (terminalPresenceError(error)) {
+          presenceDisabled = true;
+          pending = undefined;
+          return;
+        }
+        if (error instanceof ApiError) {
+          if (error.code === 'stale_connection') pollingID = undefined;
+          else if (error.status === 400 && sent) return;
+        }
+        pending ??= sent;
+        presenceRetryAt =
+          performance.now() + presenceRetryDelay(error, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, presenceRetryMaxMs);
+      } finally {
+        sending = false;
+        if (pending) void sendPresence();
+      }
+    }
+
+    const presence: NonNullable<Connection['presence']> = async (
+      update,
+      commandSignal,
+    ) => {
+      if (presenceDisabled || signal.aborted || commandSignal.aborted) return;
+      pending = { update, signal: commandSignal };
+      void sendPresence();
+    };
+
+    let rosterDelay = rosterIntervalMs;
+    async function pollRoster() {
+      if (signal.aborted) return;
+      const wait = Math.ceil(rosterRetryAt - performance.now());
+      if (wait > 0) {
+        rosterTimer = setTimeout(pollRoster, Math.min(wait, maxTimerDelayMs));
+        return;
+      }
+      try {
+        const result = await request<{ clients: PresenceEntry[] }>(
+          `${room}/presence`,
+          { signal },
+        );
+        if (signal.aborted) return;
+        if (Array.isArray(result.clients))
+          options.onPresenceSnapshot?.(result.clients);
+        rosterDelay = rosterIntervalMs;
+      } catch (error) {
+        if (signal.aborted || terminalPresenceError(error)) return;
+        const delay = presenceRetryDelay(error, rosterDelay);
+        rosterRetryAt = performance.now() + delay;
+        rosterDelay = Math.min(rosterDelay * 2, presenceRetryMaxMs);
+        rosterTimer = setTimeout(pollRoster, Math.min(delay, maxTimerDelayMs));
+        return;
+      }
+      if (!signal.aborted)
+        rosterTimer = setTimeout(pollRoster, rosterIntervalMs);
+    }
+
     async function poll() {
       if (signal.aborted) return;
       try {
@@ -370,7 +517,8 @@ export function browserTransport(
     }
     options.signal.addEventListener('abort', close, { once: true });
     timer = setTimeout(poll, 0);
-    return { kind: 'http', push: httpPush, close, presence: httpPresence };
+    if (options.onPresenceSnapshot) rosterTimer = setTimeout(pollRoster, 0);
+    return { kind: 'http', push: httpPush, close, presence };
   }
 
   return {

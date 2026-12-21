@@ -2,7 +2,7 @@ import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
 import type { EditorState, Text, Transaction } from '@codemirror/state';
 import { ApiError } from '../api';
 import type { RoomPolicy } from '../contracts';
-import type { PresenceUpdate } from '../editor/presence';
+import type { PresenceEntry, PresenceUpdate } from '../editor/presence';
 import {
   canonicalTransactions,
   type DurableEvent,
@@ -45,6 +45,7 @@ interface ControllerOptions {
   onStatus(status: SyncStatus): void;
   onEvent?(event: DurableEvent, transactions: readonly Transaction[]): void;
   onPresence?(notice: PresenceNotice): void;
+  onPresenceSnapshot?(clients: PresenceEntry[]): void;
   onOwnAccepted?(origin: Transaction, revision: number): void;
   describeUpdate?(origin: Transaction): Omit<WireEdit, 'changes'>;
   onRejectedEdit?(reason: 'document' | 'batch', text: string): void;
@@ -239,6 +240,10 @@ export class SyncController {
     this.stop();
   }
 
+  get isPolling(): boolean {
+    return this.connection?.kind === 'http';
+  }
+
   sendPresence(update: PresenceUpdate): void {
     const signal = this.lifetime?.signal;
     if (signal && !signal.aborted)
@@ -387,6 +392,7 @@ export class SyncController {
         onPresence: (notice) => {
           if (!signal.aborted) this.options.onPresence?.(notice);
         },
+        onPresenceSnapshot: this.options.onPresenceSnapshot,
       });
       if (signal.aborted) {
         connection.close();

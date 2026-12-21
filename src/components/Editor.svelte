@@ -142,7 +142,7 @@
     }
 
     function readPresence() {
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || controller?.isPolling) return;
       return (snapshotRequest ??= fetchPresence().finally(() => {
         snapshotRequest = undefined;
       }));
@@ -157,6 +157,7 @@
         );
         if (
           !lifetime.signal.aborted &&
+          !controller?.isPolling &&
           requestEpoch === presenceEpoch &&
           Array.isArray(result.clients)
         ) {
@@ -170,6 +171,7 @@
 
     async function refreshRunAuthor(participantID: string) {
       if (
+        controller?.isPolling ||
         authorRetry !== undefined ||
         roster.hasParticipant(participantID, performance.now())
       )
@@ -287,7 +289,10 @@
         onStatus: (status) => {
           const wasConnected = connected;
           connected = status === 'Synced' || status === 'Saving';
-          if (!connected) previousTyping = undefined;
+          if (!connected) {
+            previousTyping = undefined;
+            if (wasConnected) presenceEpoch++;
+          }
           if (connected && !wasConnected) {
             updatePresence();
             void readPresence();
@@ -310,6 +315,10 @@
           }
           renderPeers();
           onDurableEvent(event);
+        },
+        onPresenceSnapshot: (clients) => {
+          roster.replace(clients, performance.now());
+          renderPeers();
         },
         onPresence: (notice) => {
           presenceEpoch++;

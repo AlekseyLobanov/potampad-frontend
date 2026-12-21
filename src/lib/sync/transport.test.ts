@@ -97,8 +97,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function open(forceSSE = false) {
-  const options = {
+function openOptions(forceSSE = false) {
+  return {
     cursor: 4,
     signal: lifetime.signal,
     forceSSE,
@@ -107,19 +107,25 @@ function open(forceSSE = false) {
     onAccessClosed: vi.fn(),
     onPresence: vi.fn(),
   };
+}
+
+function open(forceSSE = false) {
+  const options = openOptions(forceSSE);
   return {
     options,
     connected: browserTransport('test-room', 'client').connect(options),
   };
 }
 
-async function polling() {
-  const test = open();
-  Socket.instances[0].onerror?.();
+async function openHTTP(transport = browserTransport('test-room', 'client')) {
+  const options = openOptions();
+  const test = { options, connected: transport.connect(options) };
+  Socket.instances.at(-1)?.onerror?.();
   await Promise.resolve();
-  Source.instances[0].onerror?.();
-  expect((await test.connected).kind).toBe('http');
-  return test.options;
+  Source.instances.at(-1)?.onerror?.();
+  const connection = await test.connected;
+  expect(connection.kind).toBe('http');
+  return { ...test, connection };
 }
 
 it('matches a WS receipt by request_id and ignores a foreign receipt', async () => {
@@ -280,7 +286,7 @@ it('paginates HTTP from the last applied durable event and stops on abort', asyn
         has_more: false,
       }),
     );
-  const options = await polling();
+  const { options } = await openHTTP();
   await vi.advanceTimersByTimeAsync(1);
   expect(options.onEvent.mock.calls).toEqual([[durable], [next]]);
   expect(
@@ -304,7 +310,7 @@ it('passes the HTTP polling error with Retry-After to the controller', async () 
       },
     ),
   );
-  const options = await polling();
+  const { options } = await openHTTP();
   await vi.advanceTimersByTimeAsync(0);
   const [[failure]] = options.onClose.mock.calls;
   expect(failure).toBeInstanceOf(ApiError);
@@ -325,8 +331,215 @@ it('stops polling when a page claims a cursor past its last durable event', asyn
       has_more: true,
     }),
   );
-  const options = await polling();
+  const { options } = await openHTTP();
   await vi.advanceTimersByTimeAsync(1000);
   expect(options.onClose).toHaveBeenCalledOnce();
   expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+const cursorUpdate = {
+  client_id: 'client',
+  presence_seq: 1,
+  revision: 0,
+  selections: [{ anchor: 0, head: 0 }],
+  primary: 0,
+};
+
+function delayedResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+function pollingAPI(
+  respond: (url: string, init?: RequestInit) => Response | Promise<Response>,
+) {
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).includes('/sync?'))
+      return Response.json({ events: [], next_event_seq: 4, has_more: false });
+    return respond(String(url), init);
+  });
+}
+
+it('coalesces overlapping cursor updates while one registration is pending', async () => {
+  const registration = delayedResponse();
+  const updates: unknown[] = [];
+  pollingAPI((url, init) => {
+    if (url.endsWith('/polling')) return registration.promise;
+    updates.push(JSON.parse(String(init?.body)));
+    return new Response(null, { status: 204 });
+  });
+  const { connection } = await openHTTP();
+  void connection.presence?.(cursorUpdate, lifetime.signal);
+  void connection.presence?.(
+    { ...cursorUpdate, presence_seq: 2 },
+    lifetime.signal,
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  const registrations = fetchMock.mock.calls.filter(([url]) =>
+    String(url).endsWith('/polling'),
+  );
+  expect(registrations).toHaveLength(1);
+  expect(JSON.parse(String(registrations[0][1]?.body))).toEqual({
+    client_id: 'client',
+  });
+  registration.resolve(Response.json({ polling_id: 'generation-a' }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(updates).toEqual([
+    { ...cursorUpdate, presence_seq: 2, polling_id: 'generation-a' },
+  ]);
+});
+
+it.each(['close', 'abort'] as const)(
+  'discards a late registration response after %s',
+  async (action) => {
+    const registration = delayedResponse();
+    let requestSignal: AbortSignal | null | undefined;
+    pollingAPI((_url, init) => {
+      requestSignal = init?.signal;
+      return registration.promise;
+    });
+    const { connection } = await openHTTP();
+    void connection.presence?.(cursorUpdate, lifetime.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requestSignal?.aborted).toBe(false);
+    if (action === 'close') connection.close();
+    else lifetime.abort();
+    expect(requestSignal?.aborted).toBe(true);
+    registration.resolve(Response.json({ polling_id: 'retired' }));
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/presence')),
+    ).toHaveLength(0);
+  },
+);
+
+it('recovers the polling generation after a network error and TTL expiry', async () => {
+  let registrations = 0;
+  let attempts = 0;
+  const ids: string[] = [];
+  pollingAPI((url, init) => {
+    if (url.endsWith('/polling'))
+      return Response.json({
+        polling_id: ++registrations === 1 ? 'before' : 'after',
+      });
+    ids.push(JSON.parse(String(init?.body)).polling_id);
+    if (++attempts === 2) throw new TypeError('network disconnected');
+    if (attempts === 3)
+      return Response.json(
+        { error: { code: 'stale_connection' } },
+        { status: 409 },
+      );
+    return new Response(null, { status: 204 });
+  });
+  const { connection, options } = await openHTTP();
+  await connection.presence?.(cursorUpdate, lifetime.signal);
+  await vi.advanceTimersByTimeAsync(0);
+  await connection.presence?.(
+    { ...cursorUpdate, presence_seq: 2 },
+    lifetime.signal,
+  );
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(ids).toEqual(['before', 'before', 'before', 'after']);
+  expect(registrations).toBe(2);
+  expect(options.onClose).not.toHaveBeenCalled();
+});
+
+it.each([401, 403, 404, 410, 501])(
+  'keeps sync alive and stops polling presence after registration status %s',
+  async (status) => {
+    pollingAPI(() => Response.json({}, { status }));
+    const { connection, options } = await openHTTP();
+    await connection.presence?.(cursorUpdate, lifetime.signal);
+    await vi.advanceTimersByTimeAsync(10000);
+    await connection.presence?.(
+      { ...cursorUpdate, presence_seq: 2 },
+      lifetime.signal,
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => !String(url).includes('/sync?')),
+    ).toHaveLength(1);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(2);
+    expect(options.onClose).not.toHaveBeenCalled();
+  },
+);
+
+it.each([429, 503])(
+  'honors Retry-After on HTTP presence status %s',
+  async (status) => {
+    let registrations = 0;
+    pollingAPI((url) => {
+      if (url.endsWith('/polling')) {
+        if (++registrations === 1)
+          return Response.json({}, { status, headers: { 'Retry-After': '4' } });
+        return Response.json({ polling_id: 'after-backoff' });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const { connection } = await openHTTP();
+    await connection.presence?.(cursorUpdate, lifetime.signal);
+    await vi.advanceTimersByTimeAsync(3999);
+    await connection.presence?.(
+      { ...cursorUpdate, presence_seq: 2 },
+      lifetime.signal,
+    );
+    expect(registrations).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrations).toBe(2);
+  },
+);
+
+it('preserves the advertised presence retry deadline through HTTP reconnection', async () => {
+  const transport = browserTransport('test-room', 'client');
+  let registrations = 0;
+  pollingAPI((url) => {
+    if (url.endsWith('/polling')) {
+      if (++registrations === 1)
+        return Response.json(
+          {},
+          { status: 429, headers: { 'Retry-After': '4' } },
+        );
+      return Response.json({ polling_id: 'after-reconnect' });
+    }
+    return new Response(null, { status: 204 });
+  });
+  const first = await openHTTP(transport);
+  await first.connection.presence?.(cursorUpdate, lifetime.signal);
+  await vi.advanceTimersByTimeAsync(500);
+  first.connection.close();
+  const second = await openHTTP(transport);
+  await second.connection.presence?.(cursorUpdate, lifetime.signal);
+  await vi.advanceTimersByTimeAsync(3499);
+  expect(registrations).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(registrations).toBe(2);
+});
+
+it('reads the polling roster independently of durable pages and stops on close', async () => {
+  const onPresenceSnapshot = vi.fn();
+  const options = { ...openOptions(), onPresenceSnapshot };
+  const joined = {
+    participant_id: 'peer',
+    display_name: 'Sam',
+    client: cursorUpdate,
+  };
+  let reads = 0;
+  pollingAPI(() => {
+    reads++;
+    return Response.json({ participant_count: 1, clients: [joined] });
+  });
+  const connected = browserTransport('test-room', 'client').connect(options);
+  Socket.instances[0].onerror?.();
+  await Promise.resolve();
+  Source.instances[0].onerror?.();
+  const connection = await connected;
+  await vi.advanceTimersByTimeAsync(750);
+  expect(onPresenceSnapshot).toHaveBeenLastCalledWith([joined]);
+  expect(reads).toBe(1);
+  connection.close();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(reads).toBe(1);
 });
