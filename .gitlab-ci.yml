@@ -2,6 +2,11 @@ stages: [check]
 workflow:
   auto_cancel:
     on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - when: always
 default:
   image: node:22-bookworm
   interruptible: true
@@ -13,8 +18,12 @@ default:
     - sh scripts/ci-go.sh .ci-go
     - export PATH="$PWD/.ci-go/go/bin:$PATH"
     - npm ci --cache .npm --prefer-offline
-check:
+.checks:
   stage: check
+  rules:
+    - when: on_success
+check:
+  extends: .checks
   timeout: 15m
   script:
     - make check
@@ -22,7 +31,16 @@ check:
     paths: [dist/, coverage/lcov.info]
     expire_in: 1 week
 compatibility:
-  stage: check
+  extends: .checks
   timeout: 10m
   script:
     - sh scripts/ci-compat.sh
+chromium:
+  extends: .checks
+  timeout: 20m
+  script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends python3-venv
+    - export PLAYWRIGHT_BROWSERS_PATH="$PWD/.ci-go/playwright-browsers"
+    - sh scripts/ci-playwright.sh "$PWD/.ci-go/playwright"
+    - .ci-go/playwright/bin/python scripts/ci-e2e.py e2e-public

@@ -52,3 +52,24 @@ jobs:
           cache-dependency-path: runtime/yaegi/go.sum
       - run: npm ci
       - run: sh scripts/ci-compat.sh
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: runtime/yaegi/go.mod
+          cache-dependency-path: runtime/yaegi/go.sum
+      - run: npm ci
+      - name: Run Chromium against the public backend
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/playwright-browsers"
+          sh scripts/ci-playwright.sh "$RUNNER_TEMP/playwright"
+          "$RUNNER_TEMP/playwright/bin/python" scripts/ci-e2e.py e2e-public

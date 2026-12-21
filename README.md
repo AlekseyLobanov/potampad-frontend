@@ -62,23 +62,56 @@ server checkout and pass its absolute path to `make test-compat`.
 make test-compat SYNC_PROBE="$(cd ../potampad && pwd)/bin/syncprobe"
 ```
 
-The browser matrix requires Python Playwright and its matching Chromium.
-Use a disposable PotamPad instance with a fresh SQLite database, public room
-creation, custom aliases and an admin token generated for that instance.
-The tests create rooms and edit their contents. River exercises admin
-operations including permanent deletion. Stop the instance and discard its
-database afterwards to remove rooms left by the other scenarios.
+### Chromium matrix
+
+Use Python 3.11+ with Playwright 1.66.1 and the Chromium downloaded by that
+version of Playwright. On supported Linux runners, with permission to install
+the browser's system libraries:
 
 ```sh
-BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" make e2e
+sh scripts/ci-playwright.sh /path/to/venv
+```
+
+For local acceptance, start the frontend and a compatible backend as described
+under Development. Use a disposable instance with a fresh SQLite database,
+public room creation, custom aliases, and a one-time token configured via
+`[admin].token_file` for River. Align `[server].public_url` with `BASE_URL`.
+Every browser target requires `BASE_URL`. Only River receives the admin token.
+Run the targets serially on a given instance. River changes instance settings
+and permanently deletes test rooms. Discard the database after testing.
+
+| Target              | Scenarios                                       | Admin token |
+| ------------------- | ----------------------------------------------- | ----------- |
+| `e2e-smoke`         | Editor and run history                          |             |
+| `e2e-collaboration` | River over WS fallback and SSE, including admin | Required    |
+| `e2e-execution`     | Execution over WS and SSE                       |             |
+| `e2e-http`          | Polling presence and execution over HTTP        |             |
+| `e2e-public`        | Smoke, collaboration and execution              | Required    |
+| `e2e`               | All four suites, including HTTP                 | Required    |
+
+```sh
+BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" \
+  make e2e PYTHON=/path/to/venv/bin/python
 ```
 
 GitHub and GitLab run `npm ci` and `make check`. GitHub submits LCOV to
-Coveralls. GitLab retains the bundle and LCOV for one week. Each provider
-runs a separate compatibility job with another npm install, a build of
-`syncprobe` from a pinned public server revision, and the targeted Vitest
-run. Chromium runs locally until a public backend supports presence for
-clients using pure HTTP polling and the full matrix passes.
+Coveralls. GitLab retains the bundle and LCOV for one week. Each provider also
+runs the Go probe and a required Chromium job using backend
+`726bcec04539501071c177b27692e3c3f9eb3005`. The two jobs share the public pin in
+`scripts/ci-backend.sh`. The Chromium job builds from public source, starts a
+fresh loopback SQLite instance and Vite, and runs `e2e-public`. It uploads no
+browser artifacts. To reproduce it after `npm ci`:
+
+```sh
+/path/to/venv/bin/python scripts/ci-e2e.py e2e-public
+```
+
+When a backend revision with HTTP polling presence and server-side authorship
+is publicly downloadable, update `backend_sha` in `scripts/ci-backend.sh`.
+Ensure the full `e2e` target includes the authorship scenario as part of
+integration. Verify the Go probe and the full Chromium run against the new pin,
+then change both CI jobs' `ci-e2e.py e2e-public` argument to `e2e`. Until then,
+HTTP and authorship are required in local acceptance on the compatible pair.
 
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)
 here. For deployment, protocol or storage issues, use the
