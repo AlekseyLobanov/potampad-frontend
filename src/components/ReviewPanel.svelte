@@ -6,6 +6,8 @@
   import { timelineData, type TimelineData } from '../lib/history/timeline';
   import { exportHistory } from '../lib/history/download';
   import {
+    authorLabel,
+    feedAuthor,
     historyFeed,
     type HistoryGroup,
     type HistoryRun,
@@ -42,14 +44,6 @@
   let page = $state.raw<FeedPage>();
   let items = $state.raw<FeedPage['items']>([]);
   let runsOnly = $state(false);
-  const groups = $derived(
-    items.flatMap((item) =>
-      item.kind === 'edit' && item.group ? [item.group] : [],
-    ),
-  );
-  const runs = $derived(
-    items.flatMap((item) => (item.kind === 'run' ? [item.run] : [])),
-  );
   let selected = $state<{ first_revision: number; last_revision: number }>();
   let busy = $state(false);
   let failure = $state('');
@@ -59,20 +53,29 @@
   let resetKey = $state(0);
   let exporting = $state(false);
   let exportError = $state('');
-  const authorIDs = $derived([...new Set(groups.map((group) => group.author))]);
-  const filtered = $derived(
-    author ? groups.filter((group) => group.author === author) : groups,
-  );
+  const authorOptions = $derived.by(() => {
+    const options = new Map<string, string | undefined>();
+    for (const item of items) {
+      const entry = feedAuthor(item);
+      if (entry) options.set(entry.id, entry.name || options.get(entry.id));
+    }
+    return options;
+  });
   const visible = $derived(
-    items.filter(
-      (item) =>
-        item.kind === 'run' ||
-        !author ||
-        (item.group ?? item.pending_group)?.author === author,
+    author && authorOptions.has(author)
+      ? items.filter((item) => feedAuthor(item)?.id === author)
+      : items,
+  );
+  const groups = $derived(
+    visible.flatMap((item) =>
+      item.kind === 'edit' && item.group ? [item.group] : [],
     ),
   );
+  const runs = $derived(
+    visible.flatMap((item) => (item.kind === 'run' ? [item.run] : [])),
+  );
   const points = $derived(
-    filtered.map((group) => ({
+    groups.map((group) => ({
       revision: group.last_revision,
       atMs: Date.parse(group.ended_at),
     })),
@@ -146,8 +149,8 @@
     live();
   }
 
-  function authorName(id: string) {
-    return authors.get(id) ?? `Participant ${id.slice(-4)}`;
+  function authorName(id: string, eventName = '') {
+    return authorLabel(id, eventName, authors.get(id));
   }
 
   async function download() {
@@ -211,6 +214,7 @@
         bind:checked={runsOnly}
         disabled={busy}
         onchange={() => {
+          author = '';
           items = [];
           page = undefined;
           resetKey++;
@@ -219,13 +223,13 @@
       />
       Runs only
     </label>
-    {#if !runsOnly && authorIDs.length > 1}
+    {#if authorOptions.size > 1}
       <label class="filter"
         >Author
         <select bind:value={author} onchange={() => resetKey++}>
           <option value="">All authors</option>
-          {#each authorIDs as id (id)}<option value={id}
-              >{authorName(id)}</option
+          {#each authorOptions as [id, name] (id)}<option value={id}
+              >{authorName(id, name)}</option
             >{/each}
         </select>
       </label>
@@ -239,8 +243,12 @@
           onclick={() => chooseRun(item.run)}
         >
           <span
-            ><strong>Run · {authorName(item.run.participant_id)}</strong><small
-              >{item.run.language} · Revision {item.run.revision}</small
+            ><strong
+              >Run · {authorName(
+                item.run.participant_id,
+                item.run.author_display_name,
+              )}</strong
+            ><small>{item.run.language} · Revision {item.run.revision}</small
             ></span
           >
           <time datetime={item.run.started_at}
@@ -259,7 +267,9 @@
           onclick={() => choose(group)}
         >
           <span
-            ><strong>{authorName(group.author)} · {group.type}</strong><small
+            ><strong
+              >{authorName(group.author, group.author_display_name)} · {group.type}</strong
+            ><small
               >Revisions {group.first_revision}–{group.last_revision} · +{group.added}
               −{group.deleted}</small
             ></span
@@ -276,7 +286,12 @@
           onclick={() => choose(pending)}
         >
           <span
-            ><strong>In progress · {authorName(pending.author)}</strong><small
+            ><strong
+              >In progress · {authorName(
+                pending.author,
+                pending.author_display_name,
+              )}</strong
+            ><small
               >Revisions {pending.first_revision}–{pending.last_revision}</small
             ></span
           >

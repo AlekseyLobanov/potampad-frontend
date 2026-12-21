@@ -15,6 +15,7 @@ export interface ExecutionPolicy {
 export interface ActiveRun {
   run_id: string;
   participant_id: string;
+  author_display_name?: string;
   client_id: string;
   revision: number;
   language: ExecutionLanguage;
@@ -36,6 +37,7 @@ export interface RecordedRun {
 }
 export interface RunOutput extends RecordedRun {
   participant_id: string;
+  author_display_name?: string;
   recorded_at: string;
 }
 export interface ExecutionState {
@@ -86,6 +88,7 @@ export function reduceExecution(
           ? {
               ...(event.payload as unknown as RecordedRun),
               participant_id: state.active.participant_id,
+              author_display_name: state.active.author_display_name,
               recorded_at: event.recorded_at,
             }
           : undefined;

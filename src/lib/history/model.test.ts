@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RoomDocument } from '../contracts';
-import { HistoryModel, type ClosedRoom, type HistoryRun } from './model';
+import {
+  authorLabel,
+  feedAuthor,
+  HistoryModel,
+  type ClosedRoom,
+  type HistoryRun,
+} from './model';
 
 const revision = (id: number): RoomDocument => ({
   revision: id,
@@ -40,6 +46,38 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+describe('history authors', () => {
+  it('prefers the event name and falls back for older servers', () => {
+    expect(authorLabel('user-f174', 'Sam <猫>', 'Casey')).toBe('Sam <猫>');
+    expect(authorLabel('user-f174', undefined, 'Casey')).toBe('Casey');
+    expect(authorLabel('user-f174')).toBe('Participant f174');
+  });
+
+  it('keeps different participant IDs with the same name', () => {
+    const run = { ...recordedRun('one', 5), author_display_name: 'Sam' };
+    const pending_group = {
+      first_revision: 1,
+      last_revision: 1,
+      author: 'another-id',
+      author_display_name: 'Sam',
+      type: 'Inserted code',
+      started_at: run.started_at,
+      updated_at: run.started_at,
+      added: 1,
+      deleted: 0,
+      op_count: 1,
+    };
+    expect(feedAuthor({ kind: 'run', run })).toEqual({
+      id: 'author',
+      name: 'Sam',
+    });
+    expect(feedAuthor({ kind: 'edit', pending_group })).toEqual({
+      id: 'another-id',
+      name: 'Sam',
+    });
+  });
+});
 
 describe('history isolation', () => {
   it('ignores a late revision response after Live while live text keeps changing', async () => {
