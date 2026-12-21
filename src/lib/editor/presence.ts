@@ -90,7 +90,21 @@ export class PresenceRoster {
   replace(entries: readonly PresenceEntry[], now: number): void {
     const ids = new Set(entries.map(({ client }) => client.client_id));
     for (const id of this.peers.keys()) if (!ids.has(id)) this.peers.delete(id);
-    for (const entry of entries) this.receive(entry, now);
+    for (const entry of entries) {
+      const id = entry.client.client_id;
+      const current = this.peers.get(id);
+      if (
+        !current ||
+        entry.client.presence_seq >= current.entry.client.presence_seq
+      )
+        this.peers.set(id, { entry, observedAt: now });
+    }
+  }
+
+  hasParticipant(participantID: string, now: number): boolean {
+    return this.active(now).some(
+      ({ participant_id }) => participant_id === participantID,
+    );
   }
 
   remove(clientID: string): void {

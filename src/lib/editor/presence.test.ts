@@ -70,6 +70,22 @@ describe('presence projection', () => {
     expect(roster.visible([], 100)).toEqual([]);
     expect(roster.online(100)).toBe(0);
   });
+
+  it('uses the name and freshness of a live snapshot without a cursor change', () => {
+    const roster = new PresenceRoster(0, 100, 4);
+    const sam = { ...member('a', 0, 1, 'one'), display_name: 'Sam' };
+    const alex = member('b', 0, 2, 'two');
+    roster.replace([sam, alex], 0);
+    roster.replace([{ ...sam, display_name: 'Taylor' }, alex], 90);
+    expect(
+      roster.visible([], 110).map(({ display_name }) => display_name),
+    ).toEqual(['Taylor', 'Alex']);
+    roster.replace([alex], 120);
+    expect(
+      roster.visible([], 120).map(({ display_name }) => display_name),
+    ).toEqual(['Alex']);
+    expect(roster.online(220)).toBe(0);
+  });
 });
 
 describe('input boundaries', () => {
