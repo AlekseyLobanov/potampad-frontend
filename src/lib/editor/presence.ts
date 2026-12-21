@@ -32,6 +32,7 @@ export interface PresenceUpdate extends Presence {
 export interface PresenceEntry {
   participant_id: string;
   display_name: string;
+  display_name_event_seq?: number;
   client: PresenceUpdate;
 }
 
@@ -68,6 +69,10 @@ export class PresenceRoster {
     string,
     { entry: PresenceEntry; observedAt: number }
   >();
+  private readonly names = new Map<
+    string,
+    { display_name: string; display_name_event_seq: number; expiresAt: number }
+  >();
   private readonly accepted = new Map<number, ChangeDesc>();
 
   constructor(
@@ -76,7 +81,33 @@ export class PresenceRoster {
     private readonly retainedRevisions: number,
   ) {}
 
+  rename(
+    participantID: string,
+    name: string,
+    eventSeq: number,
+    now: number,
+  ): void {
+    const current = this.names.get(participantID);
+    if (current && eventSeq <= current.display_name_event_seq) return;
+    this.names.set(participantID, {
+      display_name: name,
+      display_name_event_seq: eventSeq,
+      expiresAt: now + this.ttlMs,
+    });
+  }
+
+  private observeName(entry: PresenceEntry, now: number): void {
+    if (entry.display_name_event_seq !== undefined)
+      this.rename(
+        entry.participant_id,
+        entry.display_name,
+        entry.display_name_event_seq,
+        now,
+      );
+  }
+
   receive(entry: PresenceEntry, now: number): void {
+    this.observeName(entry, now);
     const id = entry.client.client_id;
     const existing = this.peers.get(id);
     if (
@@ -91,6 +122,7 @@ export class PresenceRoster {
     const ids = new Set(entries.map(({ client }) => client.client_id));
     for (const id of this.peers.keys()) if (!ids.has(id)) this.peers.delete(id);
     for (const entry of entries) {
+      this.observeName(entry, now);
       const id = entry.client.client_id;
       const current = this.peers.get(id);
       if (
@@ -167,10 +199,26 @@ export class PresenceRoster {
 
   private active(now: number): PresenceEntry[] {
     const members: PresenceEntry[] = [];
+    const participants = new Set<string>();
     for (const [id, { entry, observedAt }] of this.peers) {
-      if (now - observedAt >= this.ttlMs) this.peers.delete(id);
-      else members.push(entry);
+      if (now - observedAt >= this.ttlMs) {
+        this.peers.delete(id);
+        continue;
+      }
+      participants.add(entry.participant_id);
+      const name = this.names.get(entry.participant_id);
+      members.push(
+        name
+          ? {
+              ...entry,
+              display_name: name.display_name,
+              display_name_event_seq: name.display_name_event_seq,
+            }
+          : entry,
+      );
     }
+    for (const [id, { expiresAt }] of this.names)
+      if (!participants.has(id) && now >= expiresAt) this.names.delete(id);
     return members;
   }
 }

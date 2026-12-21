@@ -76,7 +76,8 @@ For local acceptance, start the frontend and a compatible backend as described
 under Development. Use a disposable instance with a fresh SQLite database,
 public room creation, custom aliases, and a one-time token configured via
 `[admin].token_file` for River. Align `[server].public_url` with `BASE_URL`.
-Every browser target requires `BASE_URL`. Only River receives the admin token.
+Set `BASE_URL` for the matrix and individual suites. Only River receives the
+admin token.
 Run the targets serially on a given instance. River changes instance settings
 and permanently deletes test rooms. Discard the database after testing.
 
@@ -87,7 +88,8 @@ and permanently deletes test rooms. Discard the database after testing.
 | `e2e-execution`     | Execution over WS and SSE                       |             |
 | `e2e-http`          | Polling presence and execution over HTTP        |             |
 | `e2e-public`        | Smoke, collaboration and execution              | Required    |
-| `e2e`               | All four suites plus historical authorship      | Required    |
+| `e2e`               | All four suites plus authorship and rename      | Required    |
+| `e2e-capacity`      | Editing admission at limits 1 and 2             |             |
 
 The authorship scenarios cover WS, SSE, HTTP and a WS reviewer observing an HTTP
 author. They verify the name after the last author tab closes and the name saved
@@ -96,6 +98,17 @@ with each run when an author renames between runs on the same revision.
 ```sh
 BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" \
   make e2e PYTHON=/path/to/venv/bin/python
+```
+
+Local acceptance also requires `make e2e-capacity`. Start two disposable
+instances of the compatible pair, each with a fresh SQLite database and its own
+origin. Set `[room_defaults].max_participants` to 1 on the first instance and 2
+on the second. The scenarios check the server's reported limit and exercise
+WS, SSE and HTTP.
+
+```sh
+CAPACITY_LIMIT_1_URL=http://localhost:5174 CAPACITY_LIMIT_2_URL=http://localhost:5175 \
+  make e2e-capacity PYTHON=/path/to/venv/bin/python
 ```
 
 GitHub and GitLab run `npm ci` and `make check`. GitHub submits LCOV to
@@ -114,7 +127,8 @@ When a backend revision with HTTP polling presence and server-side authorship
 is publicly downloadable, update `backend_sha` in `scripts/ci-backend.sh`.
 Verify the Go probe and the full Chromium run against the new pin, then change
 both CI jobs' `ci-e2e.py e2e-public` argument to `e2e`. Until then,
-HTTP and authorship are required in local acceptance on the compatible pair.
+HTTP, authorship, rename and capacity are required in local acceptance on the
+compatible pair.
 
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)
 here. For deployment, protocol or storage issues, use the

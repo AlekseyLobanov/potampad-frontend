@@ -48,6 +48,7 @@ interface ControllerOptions {
   onStatus(status: SyncStatus): void;
   onEvent?(event: DurableEvent, transactions: readonly Transaction[]): void;
   onPresence?(notice: PresenceNotice): void;
+  presenceRenameEpoch?(): number;
   onPresenceSnapshot?(clients: PresenceEntry[]): void;
   onOwnAccepted?(origin: Transaction, revision: number): void;
   describeUpdate?(origin: Transaction): Omit<WireEdit, 'changes'>;
@@ -429,6 +430,7 @@ export class SyncController {
         onPresence: (notice) => {
           if (!signal.aborted) this.options.onPresence?.(notice);
         },
+        presenceRenameEpoch: this.options.presenceRenameEpoch,
         onPresenceSnapshot: this.options.onPresenceSnapshot,
       });
       const admission = !signal.aborted && (await connection.admit?.(signal));

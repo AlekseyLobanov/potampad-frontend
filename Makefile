@@ -3,11 +3,11 @@ SHELL := /bin/sh
 NPM ?= npm
 PYTHON ?= python3
 e2e_targets := e2e-smoke e2e-collaboration e2e-execution e2e-http e2e-public e2e
-ifneq ($(filter $(e2e_targets),$(MAKECMDGOALS)),)
+ifneq ($(filter $(e2e_targets) e2e-capacity,$(MAKECMDGOALS)),)
 .NOTPARALLEL:
 endif
 
-.PHONY: help bootstrap doctor dev format format-check typecheck check-fast check test coverage test-compat $(e2e_targets) build clean
+.PHONY: help bootstrap doctor dev format format-check typecheck check-fast check test coverage test-compat $(e2e_targets) e2e-capacity build clean
 help:
 	@printf '%s\n' \
 		'bootstrap     Install locked dependencies' \
@@ -26,7 +26,8 @@ help:
 		'e2e-execution     Execution over WS and SSE' \
 		'e2e-http          Polling presence and execution over HTTP' \
 		'e2e-public        Smoke, collaboration and execution (admin token required)' \
-		'e2e               Full matrix including HTTP and authorship (admin token required)' \
+		'e2e               Full matrix including HTTP, authorship and rename (admin token required)' \
+		'e2e-capacity      Capacity on separate instances with limits 1 and 2' \
 		'build         Build the production bundle' \
 		'clean         Remove the bundle and coverage reports'
 bootstrap:
@@ -67,7 +68,7 @@ e2e-collaboration: scenarios = $(e2e_collaboration)
 e2e-execution: scenarios = $(e2e_execution)
 e2e-http: scenarios = $(e2e_http)
 e2e-public: scenarios = $(e2e_public)
-e2e: scenarios = $(e2e_public) $(e2e_http) $(e2e_authors)
+e2e: scenarios = $(e2e_public) $(e2e_http) $(e2e_authors) rename
 
 $(e2e_targets):
 	@test -n "$$BASE_URL" || { printf '%s\n' 'Set BASE_URL for a disposable instance. Tests create and delete rooms.' >&2; exit 1; }; \
@@ -90,6 +91,11 @@ $(e2e_targets):
 		fi; \
 	done; \
 	exit $$failed
+
+e2e-capacity:
+	@test -n "$$CAPACITY_LIMIT_1_URL" && test -n "$$CAPACITY_LIMIT_2_URL" && test "$$CAPACITY_LIMIT_1_URL" != "$$CAPACITY_LIMIT_2_URL" || { printf '%s\n' 'Set CAPACITY_LIMIT_1_URL and CAPACITY_LIMIT_2_URL to two disposable instances.' >&2; exit 1; }
+	BASE_URL="$$CAPACITY_LIMIT_1_URL" PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/e2e/capacity.py --limit 1
+	BASE_URL="$$CAPACITY_LIMIT_2_URL" PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/e2e/capacity.py --limit 2
 
 build:
 	$(NPM) run build
