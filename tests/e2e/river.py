@@ -86,7 +86,7 @@ def run_review(browser, base, mode):
     owner.reload()
     expect(owner.get_by_role("button", name="Dark theme")).to_have_attribute("aria-pressed", "true")
     owner.get_by_label("Display name").fill("Alex")
-    owner.get_by_label("New alias (optional)").fill(alias)
+    owner.get_by_label("Room alias", exact=True).fill(alias)
     owner.get_by_role("button", name="Create room").click()
     invite = owner.get_by_role("dialog", name="Room created")
     expect(invite.get_by_label("Participant link", exact=True)).to_have_value(path)
@@ -207,7 +207,7 @@ def run_regressions(browser, base, mode):
     endpoint = f"{base}/api/v1/rooms/{alias}"
     owner.goto(base)
     owner.get_by_label("Display name").fill("Alex")
-    owner.get_by_label("New alias (optional)").fill(alias)
+    owner.get_by_label("Room alias", exact=True).fill(alias)
     owner.get_by_role("button", name="Create room").click()
     invite = owner.get_by_role("dialog", name="Room created")
     fragment = urlsplit(invite.get_by_label("Reviewer link", exact=True).input_value()).fragment

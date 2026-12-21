@@ -33,11 +33,21 @@
     caps?.room_operations_available === true &&
       caps.public_creation_enabled === true,
   );
+  const roomAlias = $derived(
+    caps?.alias.allow_custom ? normalizeAlias(customAlias) : '',
+  );
+  const canSubmit = $derived(
+    canCreate &&
+      !creating &&
+      Boolean(displayName.trim()) &&
+      (!caps?.alias.allow_custom || Boolean(roomAlias)),
+  );
 
   onMount(() => {
     void getCapabilities(lifetime.signal)
       .then((value) => {
         caps = value;
+        customAlias = value.suggested_room_alias ?? '';
       })
       .catch(() => {
         if (!lifetime.signal.aborted)
@@ -68,14 +78,12 @@
 
   async function create(event: SubmitEvent) {
     event.preventDefault();
-    const name = displayName.trim();
-    if (!canCreate || !caps || creating || !name) return;
-    const alias = caps.alias.allow_custom ? normalizeAlias(customAlias) : '';
+    if (!canSubmit || !caps) return;
     if (
-      alias &&
-      (!roomPath(alias) ||
-        alias.length < caps.alias.min_length ||
-        alias.length > caps.alias.max_length)
+      roomAlias &&
+      (!roomPath(roomAlias) ||
+        roomAlias.length < caps.alias.min_length ||
+        roomAlias.length > caps.alias.max_length)
     ) {
       createError = `Use ${caps.alias.min_length}–${caps.alias.max_length} characters: letters, numbers and single hyphens.`;
       return;
@@ -83,12 +91,18 @@
     creating = true;
     createError = '';
     try {
-      const room = await createRoom(alias, name, lifetime.signal);
+      const room = await createRoom(
+        roomAlias,
+        displayName.trim(),
+        lifetime.signal,
+      );
       if (!lifetime.signal.aborted) onCreated(room);
     } catch (error) {
       if (lifetime.signal.aborted) return;
       if (error instanceof ApiError && error.code === 'alias_taken')
-        createError = 'This room alias is already in use.';
+        createError = caps.alias.allow_custom
+          ? 'This room alias is already in use. Choose another alias.'
+          : 'A room alias could not be generated. Try again.';
       else if (error instanceof ApiError && error.status === 403) {
         createError = 'Public room creation is disabled.';
         caps = { ...caps, public_creation_enabled: false };
@@ -148,10 +162,11 @@
               id="custom"
               class="field"
               bind:value={customAlias}
-              placeholder="Generated automatically"
-              disabled={!canCreate}
+              class:suggested={customAlias === caps.suggested_room_alias}
+              disabled={!canCreate || creating}
               autocomplete="off"
               aria-describedby="alias-hint"
+              required
             />
             <svg
               class="icon"
@@ -168,10 +183,7 @@
             Type to choose your own alias.
           </p>
         {/if}
-        <button
-          class="wide"
-          type="submit"
-          disabled={!canCreate || creating || !displayName.trim()}
+        <button class="wide" type="submit" disabled={!canSubmit}
           >{creating ? 'Creating…' : 'Create room'}
           <span aria-hidden="true">→</span></button
         >
@@ -202,6 +214,9 @@
   }
   .alias-field input {
     padding-inline-end: 36px;
+  }
+  .alias-field .suggested {
+    color: var(--muted);
   }
   .alias-field .icon {
     position: absolute;

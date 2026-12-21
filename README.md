@@ -61,9 +61,10 @@ SYNC_PROBE="$PWD/../potampad/bin/syncprobe" npm test
 
 To exercise live collaboration, install Python Playwright and its Chromium
 browser. Run the following against a disposable instance with public room
-creation enabled. The tests create rooms and edit their contents.
+creation and custom aliases enabled. The tests create rooms and edit their contents.
 
 ```sh
+BASE_URL=http://localhost:5173 python3 tests/e2e/editor.py
 BASE_URL=http://localhost:5173 python3 tests/e2e/river.py
 BASE_URL=http://localhost:5173 POTAMPAD_E2E_TRANSPORT=sse python3 tests/e2e/river.py
 ```

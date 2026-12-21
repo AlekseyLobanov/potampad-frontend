@@ -55,6 +55,7 @@ export interface Capabilities {
   room_operations_available: boolean;
   public_creation_enabled: boolean;
   alias: AliasRules;
+  suggested_room_alias?: string;
   languages: string[];
 }
 
