@@ -45,28 +45,32 @@ to change the upstream. Keep the public origin aligned with the browser URL.
 
 ## Checks and builds
 
-- `make check` runs Svelte diagnostics, Vitest and the production build.
-- `npm run coverage` measures TypeScript and Svelte sources with V8. CI sends
-  `coverage/lcov.info` to Coveralls. The browser suite runs separately.
-- `npm run build` writes the assets to `dist/`. Embed them in the Go server
-  using the quick start above.
+- `make doctor` verifies Node.js 22.12+, npm and the Go version required by
+  `runtime/yaegi/go.mod`. `make bootstrap` installs the tracked npm lockfile.
+- `make check-fast` runs Prettier, Svelte diagnostics and Vitest.
+- `make check` runs Prettier and Svelte diagnostics, runs Vitest once with
+  coverage gates, and builds `dist/`.
+- `make coverage` covers TypeScript and Svelte sources with V8. The global
+  minima are 38% lines, 34% branches, 39% functions and 36% statements.
+  The report is written to `coverage/lcov.info`. Chromium tests run separately.
 
-To include the Go and CodeMirror compatibility test, build the probe from
-the adjacent server checkout and pass its location to Vitest.
+For Go and CodeMirror compatibility, build the probe from the adjacent
+server checkout and pass its absolute path to `make test-compat`.
 
 ```sh
-(cd ../potampad && go build -o bin/syncprobe ./cmd/syncprobe)
-SYNC_PROBE="$PWD/../potampad/bin/syncprobe" npm test
+(cd ../potampad && go build -mod=readonly -o bin/syncprobe ./cmd/syncprobe)
+make test-compat SYNC_PROBE="$(cd ../potampad && pwd)/bin/syncprobe"
 ```
 
-To exercise live collaboration, install Python Playwright and its Chromium
-browser. Run the following against a disposable instance with public room
-creation and custom aliases enabled. The tests create rooms and edit their contents.
+The browser matrix requires Python Playwright and its matching Chromium.
+Use a disposable PotamPad instance with a fresh SQLite database, public room
+creation, custom aliases and an admin token generated for that instance.
+The tests create rooms and edit their contents. River exercises admin
+operations including permanent deletion. Stop the instance and discard its
+database afterwards to remove rooms left by the other scenarios.
 
 ```sh
-BASE_URL=http://localhost:5173 python3 tests/e2e/editor.py
-BASE_URL=http://localhost:5173 python3 tests/e2e/river.py
-BASE_URL=http://localhost:5173 POTAMPAD_E2E_TRANSPORT=sse python3 tests/e2e/river.py
+BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" make e2e
 ```
 
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)

@@ -1,8 +1,15 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
   plugins: [svelte()],
+  test: {
+    coverage: {
+      include: ['src/**/*.ts', 'src/**/*.svelte'],
+      reporter: ['text-summary', 'lcov'],
+      thresholds: { lines: 38, branches: 34, functions: 39, statements: 36 },
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: 5173,
