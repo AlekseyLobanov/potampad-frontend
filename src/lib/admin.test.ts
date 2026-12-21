@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AdminRoomList,
   deleteRoom,
+  listRooms,
   login,
   logout,
   patchSettings,
   type RoomPage,
+  type RoomSort,
   type RoomSummary,
 } from './admin';
 
@@ -92,6 +94,40 @@ describe('administration flow', () => {
     deliver({ rooms: [sample], next_cursor: null });
     await refresh;
     expect(fetch.mock.calls[0][0]).toBe('/api/v1/admin/rooms/room-1');
+    expect(change).toHaveBeenLastCalledWith({ rooms: [], next_cursor: null });
+    list.dispose();
+  });
+
+  it('continues pages using the same filter and sort, then resets the cursor on a new sort', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ rooms: [sample], next_cursor: 'first' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          rooms: [{ ...sample, id: 'room-2' }],
+          next_cursor: 'second',
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ rooms: [], next_cursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const change = vi.fn();
+    const list = new AdminRoomList(listRooms, deleteRoom, change);
+    const ascending: RoomSort = { field: 'alias', direction: 'asc' };
+    const descending: RoomSort = { field: 'alias', direction: 'desc' };
+    await list.load('blue', false, ascending);
+    await list.load('blue', true, descending);
+    await list.load('blue', true, ascending);
+    expect(
+      change.mock.lastCall?.[0].rooms.map(({ id }: RoomSummary) => id),
+    ).toEqual(['room-1', 'room-2']);
+    await list.load('blue', false, descending);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/admin/rooms?alias=blue&sort=alias&order=asc',
+      '/api/v1/admin/rooms?alias=blue&cursor=first&sort=alias&order=asc',
+      '/api/v1/admin/rooms?alias=blue&sort=alias&order=desc',
+    ]);
     expect(change).toHaveBeenLastCalledWith({ rooms: [], next_cursor: null });
     list.dispose();
   });

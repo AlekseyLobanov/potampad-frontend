@@ -16,13 +16,22 @@ export interface RoomPage {
   rooms: RoomSummary[];
   next_cursor: string | null;
 }
+export type RoomSortField = 'alias' | 'created_at' | 'last_activity_at';
+export interface RoomSort {
+  field: RoomSortField;
+  direction: 'asc' | 'desc';
+}
+
 export type SettingValue = boolean | number | string | string[];
 export type Overrides = Record<string, SettingValue | null>;
+export type BaseSource = 'default' | 'environment' | 'toml';
 
 export interface Settings {
   version: number;
   values: Record<string, SettingValue>;
-  sources: Record<string, 'default' | 'environment' | 'toml' | 'admin'>;
+  sources: Record<string, BaseSource | 'admin'>;
+  base_values: Record<string, SettingValue>;
+  base_sources: Record<string, BaseSource>;
 }
 
 export interface AdminSession {
@@ -70,10 +79,15 @@ export function listRooms(
   alias: string,
   cursor?: string,
   signal?: AbortSignal,
+  sort?: RoomSort,
 ): Promise<RoomPage> {
   const query = new URLSearchParams();
   if (alias) query.set('alias', alias);
   if (cursor) query.set('cursor', cursor);
+  if (sort) {
+    query.set('sort', sort.field);
+    query.set('order', sort.direction);
+  }
   return request(`${admin}/rooms?${query}`, { signal });
 }
 
@@ -109,7 +123,8 @@ export function deleteRoom(id: string, signal?: AbortSignal): Promise<void> {
 export class AdminRoomList {
   private readonly removed = new Set<string>();
   private page: RoomPage = { rooms: [], next_cursor: null };
-  private query = '';
+  private query?: string;
+  private sort?: RoomSort;
   private refresh?: AbortController;
   private readonly lifetime = new AbortController();
 
@@ -119,18 +134,25 @@ export class AdminRoomList {
     private readonly change: (page: RoomPage) => void,
   ) {}
 
-  async load(alias: string, more = false): Promise<void> {
+  async load(alias: string, more = false, sort?: RoomSort): Promise<void> {
     if (this.lifetime.signal.aborted) return;
-    if (more && (alias !== this.query || !this.page.next_cursor)) return;
+    if (
+      more &&
+      (alias !== this.query ||
+        sort?.field !== this.sort?.field ||
+        sort?.direction !== this.sort?.direction ||
+        !this.page.next_cursor)
+    )
+      return;
     this.refresh?.abort();
     const refresh = new AbortController();
     this.refresh = refresh;
-    this.query = alias;
     try {
       const page = await this.fetchPage(
         alias,
         more ? (this.page.next_cursor ?? undefined) : undefined,
         refresh.signal,
+        sort,
       );
       if (refresh.signal.aborted) return;
       const rooms = more ? [...this.page.rooms, ...page.rooms] : page.rooms;
@@ -140,6 +162,8 @@ export class AdminRoomList {
           .map((room) => [room.id, room]),
       );
       this.page = { ...page, rooms: [...visible.values()] };
+      this.query = alias;
+      this.sort = sort;
       this.change(this.page);
     } catch (error) {
       if (!refresh.signal.aborted) throw error;

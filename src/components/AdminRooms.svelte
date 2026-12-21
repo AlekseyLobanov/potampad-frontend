@@ -8,6 +8,8 @@
     listRooms,
     reviewRoom,
     type RoomPage,
+    type RoomSort,
+    type RoomSortField,
     type RoomSummary,
   } from '../lib/admin';
   import { ApiError } from '../lib/api';
@@ -30,6 +32,7 @@
   });
   let filter = $state('');
   let activeFilter = $state('');
+  let sort = $state.raw<RoomSort | null>(null);
   let loading = $state(false);
   let error = $state('');
   let create = $state(false);
@@ -60,19 +63,32 @@
     if (failure instanceof ApiError && failure.status === 401) onExpired();
   }
 
-  async function load(more = false) {
+  async function load(
+    more = false,
+    query = more ? activeFilter : normalizeAlias(filter),
+    nextSort = sort,
+  ) {
     if (loading) return;
     loading = true;
     error = '';
-    if (!more) activeFilter = normalizeAlias(filter);
     try {
-      await model.load(activeFilter, more);
+      await model.load(query, more, nextSort ?? undefined);
+      activeFilter = query;
+      sort = nextSort;
     } catch (failure) {
       failed(failure);
       error = 'Rooms could not be loaded.';
     } finally {
       loading = false;
     }
+  }
+
+  function changeSort(field: RoomSortField) {
+    if (sort?.field !== field)
+      void load(false, activeFilter, { field, direction: 'asc' });
+    else if (sort.direction === 'asc')
+      void load(false, activeFilter, { field, direction: 'desc' });
+    else void load(false, activeFilter, null);
   }
 
   async function review(room: RoomSummary) {
@@ -180,13 +196,15 @@
   </form>
   <div class="table-scroll">
     <table>
-      <thead
-        ><tr
-          ><th>Alias</th><th>Status</th><th>Created</th><th>Duration</th><th
-            >Online</th
-          ><th>Revisions</th><th>Actions</th></tr
-        ></thead
-      >
+      <thead>
+        <tr>
+          {@render sortHeading('alias', 'Alias')}
+          <th>Status</th>
+          {@render sortHeading('created_at', 'Created')}
+          {@render sortHeading('last_activity_at', 'Last activity')}
+          <th>Duration</th><th>Online</th><th>Revisions</th><th>Actions</th>
+        </tr>
+      </thead>
       <tbody>
         {#each page.rooms as room (room.id)}
           <tr>
@@ -196,6 +214,11 @@
             <td
               ><time datetime={room.created_at}
                 >{stamp.format(new Date(room.created_at))}</time
+              ></td
+            >
+            <td
+              ><time datetime={room.last_activity_at}
+                >{stamp.format(new Date(room.last_activity_at))}</time
               ></td
             >
             <td>{duration(room.duration_ms)}</td><td>{room.online ?? '—'}</td
@@ -233,6 +256,30 @@
       onclick={() => void load(true)}>Load more</button
     >{/if}
 </section>
+
+{#snippet sortHeading(field: RoomSortField, label: string)}
+  {@const direction = sort?.field === field ? sort.direction : undefined}
+  <th
+    scope="col"
+    aria-sort={direction === 'asc'
+      ? 'ascending'
+      : direction === 'desc'
+        ? 'descending'
+        : undefined}
+  >
+    <button
+      type="button"
+      class="sort-heading"
+      disabled={loading}
+      onclick={() => changeSort(field)}
+    >
+      {label}
+      <span aria-hidden="true"
+        >{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span
+      >
+    </button>
+  </th>
+{/snippet}
 
 {#if create}
   <Dialog title="Create room" onClose={() => (create = false)}>
@@ -292,6 +339,17 @@
 {/if}
 
 <style>
+  .sort-heading {
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    min-height: 0;
+  }
+  th[aria-sort] .sort-heading {
+    color: var(--accent);
+  }
   .rooms-search {
     padding: 10px 15px;
     display: flex;

@@ -18,6 +18,8 @@
   let submitting = $state(false);
   let token = $state('');
   let error = $state('');
+  let section = $state<'rooms' | 'settings'>('rooms');
+  let settingsOpened = $state(false);
   const lifetime = new AbortController();
 
   onMount(() => {
@@ -62,6 +64,8 @@
 
   function expire() {
     authenticated = false;
+    section = 'rooms';
+    settingsOpened = false;
     error = 'Sign in again to continue.';
   }
 
@@ -71,7 +75,11 @@
     error = '';
     try {
       await logout(lifetime.signal);
-      if (!lifetime.signal.aborted) authenticated = false;
+      if (!lifetime.signal.aborted) {
+        authenticated = false;
+        section = 'rooms';
+        settingsOpened = false;
+      }
     } catch (failure) {
       if (!lifetime.signal.aborted) {
         if (failure instanceof ApiError && failure.status === 401) expire();
@@ -120,9 +128,30 @@
       >
     </div>
     {#if error}<p role="alert">{error}</p>{/if}
-    <div class="admin-grid">
+    <nav class="admin-tabs" aria-label="Administration">
+      <button
+        type="button"
+        aria-current={section === 'rooms' ? 'page' : undefined}
+        aria-controls="admin-rooms"
+        onclick={() => (section = 'rooms')}>Rooms</button
+      >
+      <button
+        type="button"
+        aria-current={section === 'settings' ? 'page' : undefined}
+        aria-controls="admin-settings"
+        onclick={() => {
+          settingsOpened = true;
+          section = 'settings';
+        }}>Settings</button
+      >
+    </nav>
+    <div id="admin-rooms" hidden={section !== 'rooms'}>
       <AdminRooms {onNavigate} {onCreated} onExpired={expire} />
-      <AdminSettings onExpired={expire} />
+    </div>
+    <div id="admin-settings" hidden={section !== 'settings'}>
+      {#if settingsOpened}
+        <AdminSettings onExpired={expire} />
+      {/if}
     </div>
   </main>
 {/if}
@@ -155,16 +184,25 @@
     font-size: 29px;
     letter-spacing: -1px;
   }
-  .admin-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 285px;
-    gap: 17px;
-    align-items: start;
+  .admin-tabs {
+    display: flex;
+    gap: 20px;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .admin-tabs button {
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+  }
+  .admin-tabs button[aria-current] {
+    color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 650;
   }
   @media (max-width: 980px) {
-    .admin-grid {
-      grid-template-columns: 1fr;
-    }
     .admin-layout {
       padding: 24px;
     }

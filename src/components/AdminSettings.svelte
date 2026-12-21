@@ -1,80 +1,110 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { ApiError } from '../lib/api';
   import {
     getSettings,
     patchSettings,
     type Overrides,
     type Settings,
+    type SettingValue,
   } from '../lib/admin';
+  import {
+    pendingSetting,
+    reconcileDraft,
+    sameSetting,
+    savedSettings,
+    settingFields,
+    settingsGroups,
+  } from '../lib/admin-settings';
   import { languageIDs, languageLabel } from '../lib/editor/languages';
+  import Dialog from './Dialog.svelte';
 
   let { onExpired }: { onExpired: () => void } = $props();
   const lifetime = new AbortController();
-  let settings = $state.raw<Settings>();
-  let draft = $state<Overrides>({});
-  let busy = $state(false);
-  let error = $state('');
-  let saved = $state(false);
-  const fields = [
-    ['creation.public_creation_enabled', 'Public room creation'],
-    ['room_defaults.policy_id', 'Policy ID'],
-    ['room_defaults.default_language', 'Default language'],
-    ['room_defaults.allowed_languages', 'Allowed languages'],
-    ['room_defaults.ttl', 'Room retention (ms)'],
-    ['reviewer.secret_length', 'Reviewer secret length'],
-    ['room_defaults.max_document_bytes', 'Document limit (bytes)'],
-    ['room_defaults.max_participants', 'Participant limit'],
-    ['room_defaults.max_selections_per_client', 'Selections per client'],
-    ['room_defaults.sync.batch_interval', 'Edit push interval (ms)'],
-    ['room_defaults.sync.max_batch_updates', 'Updates per push'],
-    ['room_defaults.sync.max_batch_bytes', 'Push limit (bytes)'],
-    ['room_defaults.sync.pending_warning', 'Pending warning (ms)'],
-    [
-      'room_defaults.history.snapshot_every_revisions',
-      'Snapshot interval (revisions)',
-    ],
-    ['room_defaults.history.group_pause', 'History group pause X (ms)'],
-    ['room_defaults.history.group_max_age', 'History group maximum Y (ms)'],
-    ['room_defaults.presence.update_interval', 'Presence update interval (ms)'],
-    ['room_defaults.presence.heartbeat_interval', 'Presence heartbeat (ms)'],
-    ['room_defaults.presence.ttl', 'Presence lifetime (ms)'],
-    ['room_defaults.analytics.version', 'Analytics version'],
-    [
-      'room_defaults.analytics.large_addition_chars',
-      'Large addition (characters)',
-    ],
-    ['room_defaults.analytics.large_paste_chars', 'Large paste (characters)'],
-    ['room_defaults.analytics.rapid_input_chars', 'Rapid input (characters)'],
-    ['room_defaults.analytics.rapid_input_window', 'Rapid input window (ms)'],
-    ['room_defaults.analytics.large_deletion_ratio', 'Large deletion ratio'],
-    ['room_defaults.analytics.inactivity', 'Inactivity window (ms)'],
-  ] as const;
   const sources = {
-    admin: 'Admin override',
+    admin: 'Database',
     toml: 'TOML',
     environment: 'Environment',
     default: 'Built-in default',
   };
+  let settings = $state.raw<Settings>();
+  let draft = $state<Overrides>({});
+  let group = $state('room_defaults');
+  let busy = $state(false);
+  let conflict = $state(false);
+  let error = $state('');
+  let saved = $state(false);
+  let toastTimer: ReturnType<typeof setTimeout>;
+  let summary = $state<'saved' | 'pending'>();
+  let includeEqual = $state(false);
+  const visible = $derived(
+    settingFields.filter((field) => field.group === group),
+  );
+  const pending = $derived(
+    settingFields.filter(({ key }) => draft[key] !== undefined),
+  );
+  const differences = $derived(settings ? savedSettings(settings) : []);
+  const overrides = $derived(
+    settings && includeEqual ? savedSettings(settings, true) : differences,
+  );
+  const summaryRows = $derived(summary === 'pending' ? pending : overrides);
   const invalid = $derived(
-    Object.values(draft).some(
-      (value) => typeof value === 'number' && !Number.isFinite(value),
-    ),
+    pending.some(({ key }) => invalidNumber(key, draft[key])),
   );
 
   onMount(() => {
     void reload();
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+      clearTimeout(toastTimer);
+    };
   });
+
+  function invalidNumber(key: string, value: SettingValue | null) {
+    return (
+      typeof value === 'number' &&
+      (!Number.isFinite(value) ||
+        (!key.endsWith('_ratio') && !Number.isSafeInteger(value)))
+    );
+  }
+
+  function formatValue(value: SettingValue) {
+    if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
+    if (Array.isArray(value)) return value.join(', ') || 'Empty list';
+    return String(value);
+  }
+
+  function edit(key: string, value: SettingValue | null) {
+    if (!settings) return;
+    const change = pendingSetting(settings, key, value);
+    if (change === undefined) delete draft[key];
+    else draft[key] = change;
+  }
+
+  function editLanguages(
+    key: string,
+    current: string[],
+    input: HTMLSelectElement,
+  ) {
+    const selection = new Set(
+      Array.from(input.selectedOptions, ({ value }) => value),
+    );
+    edit(key, [
+      ...current.filter((language) => selection.delete(language)),
+      ...selection,
+    ]);
+  }
 
   async function reload() {
     if (busy) return;
     busy = true;
     error = '';
-    saved = false;
     try {
-      settings = await getSettings(lifetime.signal);
-      draft = {};
+      const current = await getSettings(lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      settings = current;
+      draft = reconcileDraft(current, draft);
+      conflict = false;
     } catch (failure) {
       if (!lifetime.signal.aborted) {
         if (failure instanceof ApiError && failure.status === 401) onExpired();
@@ -87,145 +117,399 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!settings || busy || invalid || !Object.keys(draft).length) return;
+    if (!settings || busy || invalid || conflict || !pending.length) return;
     busy = true;
     error = '';
     saved = false;
+    clearTimeout(toastTimer);
     try {
-      settings = await patchSettings(
+      const result = await patchSettings(
         settings.version,
         { ...draft },
         lifetime.signal,
       );
+      if (lifetime.signal.aborted) return;
+      settings = result;
       draft = {};
       saved = true;
+      toastTimer = setTimeout(() => (saved = false), 3000);
     } catch (failure) {
       if (!lifetime.signal.aborted) {
         if (failure instanceof ApiError && failure.status === 401) onExpired();
-        error =
-          failure instanceof ApiError && failure.status === 409
-            ? 'Settings changed elsewhere. Reload the current values before saving.'
-            : 'Settings could not be saved.';
+        conflict = failure instanceof ApiError && failure.status === 409;
+        error = conflict
+          ? 'Settings changed elsewhere. Reload the current values to review your edits.'
+          : 'Settings could not be saved.';
       }
     } finally {
       busy = false;
     }
   }
+
+  async function focusField(fieldGroup: string, key: string) {
+    summary = undefined;
+    group = fieldGroup;
+    await tick();
+    document.getElementById(key)?.focus();
+  }
 </script>
 
-<section class="admin-card" aria-label="Instance settings">
-  <div class="admin-card-head"><h2>Settings</h2></div>
-  <p class="admin-note">
-    Room defaults apply to new rooms. Existing rooms keep their saved settings.
-  </p>
+<section aria-labelledby="settings-heading">
+  <div class="settings-head">
+    <div>
+      <h2 id="settings-heading">Settings</h2>
+      <p>
+        Room defaults apply to new rooms. Existing rooms keep their saved
+        settings.
+      </p>
+    </div>
+    {#if settings}
+      <button type="button" disabled={busy} onclick={() => (summary = 'saved')}>
+        Differences from configuration <span class="count"
+          >{differences.length}</span
+        >
+      </button>
+    {/if}
+  </div>
   {#if settings}
-    <form onsubmit={(event) => void save(event)}>
-      <fieldset disabled={busy}>
-        {#each fields as [key, label] (key)}
-          {@const current = settings.values[key]}
-          {@const value = draft[key] ?? current}
-          {#if current !== undefined}
-            <div class="setting">
-              <label for={key}>{label}</label>
-              {#if typeof current === 'boolean'}
-                <input
-                  id={key}
-                  type="checkbox"
-                  checked={value === true}
-                  onchange={(event) => {
-                    draft[key] = event.currentTarget.checked;
-                  }}
-                />
-              {:else if typeof current === 'number'}
-                <input
-                  id={key}
-                  class="field"
-                  type="number"
-                  step={key.endsWith('_ratio') ? 'any' : 1}
-                  value={String(value)}
-                  oninput={(event) => {
-                    draft[key] = event.currentTarget.valueAsNumber;
-                  }}
-                />
-              {:else if key === 'room_defaults.default_language'}
-                <select
-                  id={key}
-                  class="field"
-                  value={String(value)}
-                  onchange={(event) => {
-                    draft[key] = event.currentTarget.value;
-                  }}
-                >
-                  {#each languageIDs as id (id)}<option value={id}
-                      >{languageLabel(id)}</option
-                    >{/each}
-                </select>
-              {:else if Array.isArray(current)}
-                <select
-                  id={key}
-                  class="field"
-                  multiple
-                  size="5"
-                  value={Array.isArray(value) ? value : []}
-                  onchange={(event) => {
-                    draft[key] = Array.from(
-                      event.currentTarget.selectedOptions,
-                      ({ value }) => value,
-                    );
-                  }}
-                >
-                  {#each languageIDs as id (id)}<option value={id}
-                      >{languageLabel(id)}</option
-                    >{/each}
-                </select>
-              {:else}
-                <input
-                  id={key}
-                  class="field"
-                  value={String(value)}
-                  oninput={(event) => {
-                    draft[key] = event.currentTarget.value;
-                  }}
-                />
-              {/if}
-              <div class="setting-source">
-                <small
-                  >{draft[key] === null
-                    ? 'Inherit on save'
-                    : sources[settings.sources[key]]}</small
-                >
-                <button
-                  class="ghost"
-                  type="button"
-                  disabled={settings.sources[key] !== 'admin' &&
-                    !Object.prototype.hasOwnProperty.call(draft, key)}
-                  onclick={() => {
-                    draft[key] = null;
-                  }}>Reset</button
-                >
+    <div class="settings-layout">
+      <nav class="groups" aria-label="Settings sections">
+        {#each settingsGroups as section (section.key)}
+          {@const count = pending.filter(
+            (field) => field.group === section.key,
+          ).length}
+          {#if section.key === 'room_defaults'}<p>New room defaults</p>{/if}
+          <button
+            type="button"
+            aria-current={section.key === group ? 'true' : undefined}
+            onclick={() => (group = section.key)}
+          >
+            {section.label}
+            {#if count}<span class="draft-count" aria-label={`${count} pending`}
+                >{count}</span
+              >{/if}
+          </button>
+        {/each}
+      </nav>
+      <form onsubmit={(event) => void save(event)}>
+        <div class="admin-card">
+          <div class="admin-card-head group-title">
+            <h3>{settingsGroups.find(({ key }) => key === group)?.label}</h3>
+            <code>[{group}]</code>
+          </div>
+          <fieldset disabled={busy}>
+            {#each visible as { key, label } (key)}
+              {@const current = settings.values[key]}
+              {@const baseline = settings.base_values[key]}
+              {@const stored = settings.sources[key] === 'admin'}
+              {@const dirty = draft[key] !== undefined}
+              {@const reset = draft[key] === null}
+              {@const value = reset ? baseline : (draft[key] ?? current)}
+              <div class="setting" class:dirty>
+                <div class="setting-head">
+                  <label for={key}>{label}</label>
+                  <span class="tag" class:stored
+                    >{stored
+                      ? sameSetting(current, baseline)
+                        ? 'Set in database · same value'
+                        : 'Set in database'
+                      : 'From configuration'}</span
+                  >
+                  {#if dirty}<span class="tag changed">Pending change</span
+                    >{/if}
+                </div>
+                <div class="setting-body">
+                  <div>
+                    {#if typeof current === 'boolean'}
+                      <input
+                        id={key}
+                        type="checkbox"
+                        checked={value === true}
+                        onchange={(event) =>
+                          edit(key, event.currentTarget.checked)}
+                      />
+                    {:else if typeof current === 'number'}
+                      <input
+                        id={key}
+                        class="field"
+                        type="number"
+                        step={key.endsWith('_ratio') ? 'any' : 1}
+                        value={typeof value === 'number' &&
+                        Number.isFinite(value)
+                          ? String(value)
+                          : ''}
+                        oninput={(event) =>
+                          edit(key, event.currentTarget.valueAsNumber)}
+                      />
+                    {:else if key === 'room_defaults.default_language'}
+                      <select
+                        id={key}
+                        class="field"
+                        value={String(value)}
+                        onchange={(event) =>
+                          edit(key, event.currentTarget.value)}
+                      >
+                        {#each languageIDs as id (id)}<option value={id}
+                            >{languageLabel(id)}</option
+                          >{/each}
+                      </select>
+                    {:else if Array.isArray(current)}
+                      <select
+                        id={key}
+                        class="field"
+                        multiple
+                        size="5"
+                        value={Array.isArray(value) ? value : []}
+                        onchange={(event) =>
+                          editLanguages(key, current, event.currentTarget)}
+                      >
+                        {#each languageIDs as id (id)}<option value={id}
+                            >{languageLabel(id)}</option
+                          >{/each}
+                      </select>
+                    {:else}
+                      <input
+                        id={key}
+                        class="field"
+                        value={String(value)}
+                        oninput={(event) =>
+                          edit(key, event.currentTarget.value)}
+                      />
+                    {/if}
+                  </div>
+                  <div class="comparison">
+                    <div>
+                      Configuration <strong>{formatValue(baseline)}</strong>
+                      <small>· {sources[settings.base_sources[key]]}</small>
+                    </div>
+                    {#if stored}<div>
+                        Database <strong>{formatValue(current)}</strong>
+                      </div>{/if}
+                    {#if dirty}
+                      <div class="pending-value">
+                        {#if invalidNumber(key, value)}Enter a valid number.
+                        {:else if reset}Will inherit <strong
+                            >{formatValue(baseline)}</strong
+                          >
+                        {:else}Will save <strong>{formatValue(value)}</strong
+                          >{/if}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+                {#if dirty || stored}
+                  <div class="field-actions">
+                    {#if !reset}<button
+                        class="link"
+                        type="button"
+                        onclick={() => edit(key, null)}
+                        >Use configuration</button
+                      >{/if}
+                    {#if dirty}<button
+                        class="link"
+                        type="button"
+                        onclick={() => delete draft[key]}>Undo edit</button
+                      >{/if}
+                  </div>
+                {/if}
               </div>
+            {/each}
+          </fieldset>
+        </div>
+        {#if error}<p class="danger" role="alert">{error}</p>{/if}
+        <div class="settings-actions">
+          {#if pending.length}
+            <div class="unsaved">
+              Unsaved changes
+              <button
+                type="button"
+                class="info"
+                aria-label="Show unsaved changes"
+                aria-haspopup="dialog"
+                disabled={busy}
+                onclick={() => (summary = 'pending')}>i</button
+              >
             </div>
           {/if}
-        {/each}
-      </fieldset>
-      <div class="settings-actions">
-        <button type="button" disabled={busy} onclick={() => void reload()}
-          >Reload settings</button
-        >
-        <button
-          type="submit"
-          class="primary"
-          disabled={busy || invalid || !Object.keys(draft).length}
-          >Save settings</button
-        >
-      </div>
-    </form>
+          {#if conflict}<button
+              type="button"
+              disabled={busy}
+              onclick={() => void reload()}>Reload settings</button
+            >{/if}
+          <button
+            type="button"
+            class="discard"
+            disabled={busy || !pending.length}
+            onclick={() => (draft = {})}>Discard edits</button
+          >
+          <button
+            type="submit"
+            class="primary"
+            disabled={busy || invalid || conflict || !pending.length}
+          >
+            {pending.length
+              ? `Save changes (${pending.length})`
+              : 'Save settings'}
+          </button>
+        </div>
+      </form>
+    </div>
+  {:else if error}
+    <p class="danger" role="alert">{error}</p>
+    <button type="button" disabled={busy} onclick={() => void reload()}
+      >Reload settings</button
+    >
+  {:else}
+    <p role="status">Loading settings…</p>
   {/if}
-  {#if error}<p class="admin-note danger" role="alert">{error}</p>{/if}
-  {#if saved}<p class="admin-note" role="status">Settings saved.</p>{/if}
 </section>
 
+<div role="status" aria-atomic="true" class="toast">
+  {#if saved}<span>Changes saved</span>{/if}
+</div>
+
+{#if summary && settings}
+  <Dialog
+    wide
+    title={summary === 'saved'
+      ? 'Differences from configuration'
+      : `Unsaved changes (${pending.length})`}
+    onClose={() => (summary = undefined)}
+  >
+    {#if summary === 'saved'}
+      <label class="show-all"
+        ><input type="checkbox" bind:checked={includeEqual} /> Show all database
+        overrides</label
+      >
+    {/if}
+    {#if summaryRows.length}
+      <div class="summary-scroll">
+        <table>
+          <thead
+            ><tr
+              ><th>Setting</th><th
+                >{summary === 'saved' ? 'Configuration' : 'Current'}</th
+              ><th>{summary === 'saved' ? 'Database' : 'After saving'}</th></tr
+            ></thead
+          >
+          <tbody>
+            {#each summaryRows as { group: fieldGroup, key, label } (key)}
+              {@const current = settings.values[key]}
+              {@const baseline = settings.base_values[key]}
+              {@const value = draft[key]}
+              <tr>
+                <th scope="row"
+                  ><button
+                    type="button"
+                    class="link"
+                    onclick={() => void focusField(fieldGroup, key)}
+                    >{label}</button
+                  ><br /><code>{key}</code></th
+                >
+                {#if summary === 'saved'}
+                  <td
+                    >{formatValue(baseline)}<br /><small
+                      >{sources[settings.base_sources[key]]}</small
+                    ></td
+                  >
+                  <td
+                    >{formatValue(
+                      current,
+                    )}{#if sameSetting(current, baseline)}<br /><small
+                        >Same value</small
+                      >{/if}</td
+                  >
+                {:else}
+                  <td
+                    >{formatValue(current)}<br /><small
+                      >{sources[settings.sources[key]]}</small
+                    ></td
+                  >
+                  <td>
+                    {#if value === null}{formatValue(baseline)}<br /><small
+                        >Inherit configuration · remove database override</small
+                      >
+                    {:else if invalidNumber(key, value)}Enter a valid number.
+                    {:else}{formatValue(value)}<br /><small
+                        >Set in database</small
+                      >{/if}
+                  </td>
+                {/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {:else}
+      <p>{includeEqual ? 'No database overrides.' : 'No saved differences.'}</p>
+    {/if}
+    <div class="dialog-actions">
+      <button type="button" onclick={() => (summary = undefined)}>Close</button>
+    </div>
+  </Dialog>
+{/if}
+
 <style>
+  .settings-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 20px;
+  }
+  .settings-head h2,
+  .settings-head p,
+  .group-title h3 {
+    margin: 0;
+  }
+  .settings-head p {
+    margin-top: 5px;
+    color: var(--muted);
+  }
+  .settings-layout {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  .groups {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .groups p {
+    margin: 12px 10px 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .groups button {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    background: transparent;
+    border-color: transparent;
+  }
+  .groups button[aria-current] {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--border);
+    font-weight: 650;
+  }
+  .group-title {
+    display: block;
+  }
+  .group-title code,
+  small,
+  code {
+    color: var(--muted);
+  }
+  .group-title code,
+  .summary-scroll code {
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
   fieldset {
     border: 0;
     margin: 0;
@@ -233,41 +517,168 @@
     padding: 0;
   }
   .setting {
-    border-block-start: 1px solid var(--border);
-    padding: 10px 14px;
+    border-block-end: 1px solid var(--border);
+    padding: 14px 16px;
   }
-  .setting label {
-    display: block;
-    font-size: 12px;
-    font-weight: 650;
-    margin-bottom: 5px;
+  .setting:last-child {
+    border-block-end: 0;
   }
-  .setting .field {
-    font: 12px var(--font);
-    min-height: 31px;
-    padding: 6px;
+  .setting.dirty {
+    background: var(--warn-soft);
+    box-shadow: inset 3px 0 var(--warn);
   }
-  .setting-source {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    color: var(--muted);
-  }
-  .setting-source button {
-    font-size: 11px;
-    min-height: 23px;
-    padding: 3px 6px;
-  }
-  .settings-actions {
+  .setting-head,
+  .field-actions {
     display: flex;
     flex-wrap: wrap;
-    padding: 12px;
-    gap: 7px;
+    gap: 6px 12px;
+    align-items: center;
   }
-  .settings-actions button {
+  .setting-head {
+    margin-bottom: 8px;
+  }
+  .setting label {
+    font-weight: 650;
+  }
+  .tag,
+  .count {
+    background: var(--soft);
+    border-radius: 999px;
+    padding: 2px 8px;
     font-size: 12px;
+  }
+  .tag.stored,
+  .count {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tag.changed {
+    background: var(--surface);
+    color: var(--warn);
+  }
+  .count {
+    font-weight: 700;
+  }
+  .setting-body {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) minmax(0, 1.4fr);
+    align-items: start;
+    gap: 8px 18px;
+  }
+  .setting-body .field {
+    font-family: var(--font);
+  }
+  .comparison {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+  .pending-value,
+  .draft-count {
+    color: var(--warn);
+  }
+  .field-actions {
+    margin-top: 6px;
+  }
+  .link {
+    min-height: 0;
+    padding: 1px 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .settings-actions {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    margin-top: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .discard {
+    margin-left: auto;
+  }
+  .unsaved {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    color: var(--muted);
+  }
+  .info {
+    width: 27px;
+    height: 27px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--accent);
+    font-weight: 700;
   }
   .danger {
     color: var(--danger);
+  }
+  .toast {
+    position: fixed;
+    z-index: 3;
+    bottom: 18px;
+    right: 18px;
+    pointer-events: none;
+  }
+  .toast span {
+    display: block;
+    padding: 10px 15px;
+    border: 1px solid var(--live);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--live) 12%, var(--surface));
+    color: var(--live);
+    box-shadow: var(--shadow);
+    font-weight: 650;
+  }
+  .show-all {
+    display: block;
+    margin-bottom: 12px;
+  }
+  .summary-scroll {
+    overflow: auto;
+  }
+  .summary-scroll table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  .summary-scroll th,
+  .summary-scroll td {
+    border-bottom: 1px solid var(--border);
+    padding: 8px 10px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .summary-scroll thead {
+    background: var(--panel);
+  }
+  @media (max-width: 700px) {
+    .settings-layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+    .groups {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+    .groups p {
+      flex-basis: 100%;
+    }
+  }
+  @media (max-width: 440px) {
+    .setting-body {
+      grid-template-columns: 1fr;
+    }
   }
 </style>
