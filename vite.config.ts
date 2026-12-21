@@ -8,8 +8,13 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '/api': { target: process.env.POTAMPAD_BACKEND_URL || 'http://127.0.0.1:8080', ws: true },
-      '/healthz': { target: process.env.POTAMPAD_BACKEND_URL || 'http://127.0.0.1:8080' },
+      '/api': {
+        target: process.env.POTAMPAD_BACKEND_URL || 'http://127.0.0.1:8080',
+        ws: true,
+      },
+      '/healthz': {
+        target: process.env.POTAMPAD_BACKEND_URL || 'http://127.0.0.1:8080',
+      },
     },
   },
 });

@@ -6,18 +6,38 @@ import { makeVectors } from './vectors';
 const fixture = new URL('../../../tests/fixtures/cm.json', import.meta.url);
 
 const expected = [
-  ['lf', 'x = 1\n', 'x = 2\n', [{from: 4, to: 5, insert: '2'}], 1, 1],
-  ['cyrillic', 'кот\n', 'кит\n', [{from: 1, to: 2, insert: 'и'}], 1, 1],
-  ['emoji', 'a😀b\n', 'a🌊b\n', [{from: 1, to: 3, insert: '🌊'}], 1, 1],
-  ['combining-mark', 'e\u0301\n', 'e\n', [{from: 1, to: 2, insert: ''}], 0, 1],
-  ['multi-selection', 'ab\ncd\n', 'Zb\nZd\n', [
-    {from: 0, to: 1, insert: 'Z'}, {from: 3, to: 4, insert: 'Z'},
-  ], 2, 2],
-  ['multiline-insert', 'first\n', 'first\nnext\nlast\n', [
-    {from: 6, to: 6, insert: 'next\nlast\n'},
-  ], 10, 0],
-  ['undo', 'x = 2\n', 'x = 1\n', [{from: 4, to: 5, insert: '1'}], 1, 1],
-  ['redo', 'x = 1\n', 'x = 2\n', [{from: 4, to: 5, insert: '2'}], 1, 1],
+  ['lf', 'x = 1\n', 'x = 2\n', [{ from: 4, to: 5, insert: '2' }], 1, 1],
+  ['cyrillic', 'кот\n', 'кит\n', [{ from: 1, to: 2, insert: 'и' }], 1, 1],
+  ['emoji', 'a😀b\n', 'a🌊b\n', [{ from: 1, to: 3, insert: '🌊' }], 1, 1],
+  [
+    'combining-mark',
+    'e\u0301\n',
+    'e\n',
+    [{ from: 1, to: 2, insert: '' }],
+    0,
+    1,
+  ],
+  [
+    'multi-selection',
+    'ab\ncd\n',
+    'Zb\nZd\n',
+    [
+      { from: 0, to: 1, insert: 'Z' },
+      { from: 3, to: 4, insert: 'Z' },
+    ],
+    2,
+    2,
+  ],
+  [
+    'multiline-insert',
+    'first\n',
+    'first\nnext\nlast\n',
+    [{ from: 6, to: 6, insert: 'next\nlast\n' }],
+    10,
+    0,
+  ],
+  ['undo', 'x = 2\n', 'x = 1\n', [{ from: 4, to: 5, insert: '1' }], 1, 1],
+  ['redo', 'x = 1\n', 'x = 2\n', [{ from: 4, to: 5, insert: '2' }], 1, 1],
   ['empty-rebase', 'ab', 'ab', [], 0, 0],
 ] as const;
 
@@ -30,17 +50,35 @@ describe('CodeMirror compatibility vectors', () => {
 
   it('round-trips edits and checks portable UTF-16 ranges and code point counts', () => {
     const vectors = makeVectors();
-    expect(vectors.map(({name}) => name)).toEqual(expected.map(([name]) => name));
-    for (const [index, [name, before, after, portable, added, deleted]] of expected.entries()) {
+    expect(vectors.map(({ name }) => name)).toEqual(
+      expected.map(([name]) => name),
+    );
+    for (const [
+      index,
+      [name, before, after, portable, added, deleted],
+    ] of expected.entries()) {
       const vector = vectors[index];
       const changes = ChangeSet.fromJSON(vector.changes);
       expect(changes.toJSON(), name).toEqual(vector.changes);
-      expect(changes.apply(Text.of(before.split('\n'))).toString(), name).toBe(after);
-      expect(vector, name).toMatchObject({name, before, after, portable, added, deleted});
-      const replay = vector.portable.slice().reverse().reduce<string>(
-        (text, {from, to, insert}) => text.slice(0, from) + insert + text.slice(to),
-        before,
+      expect(changes.apply(Text.of(before.split('\n'))).toString(), name).toBe(
+        after,
       );
+      expect(vector, name).toMatchObject({
+        name,
+        before,
+        after,
+        portable,
+        added,
+        deleted,
+      });
+      const replay = vector.portable
+        .slice()
+        .reverse()
+        .reduce<string>(
+          (text, { from, to, insert }) =>
+            text.slice(0, from) + insert + text.slice(to),
+          before,
+        );
       expect(replay, name).toBe(after);
     }
   });

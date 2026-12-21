@@ -2,14 +2,7 @@
   {
     "name": "lf",
     "before": "x = 1\n",
-    "changes": [
-      4,
-      [
-        1,
-        "2"
-      ],
-      1
-    ],
+    "changes": [4, [1, "2"], 1],
     "after": "x = 2\n",
     "added": 1,
     "deleted": 1,
@@ -25,14 +18,7 @@
   {
     "name": "cyrillic",
     "before": "кот\n",
-    "changes": [
-      1,
-      [
-        1,
-        "и"
-      ],
-      2
-    ],
+    "changes": [1, [1, "и"], 2],
     "after": "кит\n",
     "added": 1,
     "deleted": 1,
@@ -48,14 +34,7 @@
   {
     "name": "emoji",
     "before": "a😀b\n",
-    "changes": [
-      1,
-      [
-        2,
-        "🌊"
-      ],
-      2
-    ],
+    "changes": [1, [2, "🌊"], 2],
     "after": "a🌊b\n",
     "added": 1,
     "deleted": 1,
@@ -71,13 +50,7 @@
   {
     "name": "combining-mark",
     "before": "é\n",
-    "changes": [
-      1,
-      [
-        1
-      ],
-      1
-    ],
+    "changes": [1, [1], 1],
     "after": "e\n",
     "added": 0,
     "deleted": 1,
@@ -93,18 +66,7 @@
   {
     "name": "multi-selection",
     "before": "ab\ncd\n",
-    "changes": [
-      [
-        1,
-        "Z"
-      ],
-      2,
-      [
-        1,
-        "Z"
-      ],
-      2
-    ],
+    "changes": [[1, "Z"], 2, [1, "Z"], 2],
     "after": "Zb\nZd\n",
     "added": 2,
     "deleted": 2,
@@ -125,15 +87,7 @@
   {
     "name": "multiline-insert",
     "before": "first\n",
-    "changes": [
-      6,
-      [
-        0,
-        "next",
-        "last",
-        ""
-      ]
-    ],
+    "changes": [6, [0, "next", "last", ""]],
     "after": "first\nnext\nlast\n",
     "added": 10,
     "deleted": 0,
@@ -149,14 +103,7 @@
   {
     "name": "undo",
     "before": "x = 2\n",
-    "changes": [
-      4,
-      [
-        1,
-        "1"
-      ],
-      1
-    ],
+    "changes": [4, [1, "1"], 1],
     "after": "x = 1\n",
     "added": 1,
     "deleted": 1,
@@ -172,14 +119,7 @@
   {
     "name": "redo",
     "before": "x = 1\n",
-    "changes": [
-      4,
-      [
-        1,
-        "2"
-      ],
-      1
-    ],
+    "changes": [4, [1, "2"], 1],
     "after": "x = 2\n",
     "added": 1,
     "deleted": 1,
@@ -195,9 +135,7 @@
   {
     "name": "empty-rebase",
     "before": "ab",
-    "changes": [
-      2
-    ],
+    "changes": [2],
     "after": "ab",
     "added": 0,
     "deleted": 0,

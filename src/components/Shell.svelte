@@ -84,7 +84,9 @@
       class="ghost icon-button"
       type="button"
       aria-label="Dark theme"
-      title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+      title={theme === 'dark'
+        ? 'Switch to light theme'
+        : 'Switch to dark theme'}
       aria-pressed={theme === 'dark'}
       onclick={toggleTheme}
     >

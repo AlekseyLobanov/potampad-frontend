@@ -1,4 +1,10 @@
-import { collab, getSyncedVersion, receiveUpdates, sendableUpdates, type Update } from '@codemirror/collab';
+import {
+  collab,
+  getSyncedVersion,
+  receiveUpdates,
+  sendableUpdates,
+  type Update,
+} from '@codemirror/collab';
 import { EditorState, Text, type Transaction } from '@codemirror/state';
 import type { Authority, Mode } from './oracle';
 
@@ -6,11 +12,16 @@ export interface Profile {
   seed: number;
   durationMs: number;
   drainMs: number;
-  clients: readonly {rttMs: number; phaseMs: number}[];
+  clients: readonly { rttMs: number; phaseMs: number }[];
   mode?: Mode;
   jitter?: number;
   sharedPosition?: boolean;
-  fault?: {client: number; disconnectAtMs: number; reconnectAtMs: number; dropFirstAck?: boolean};
+  fault?: {
+    client: number;
+    disconnectAtMs: number;
+    reconnectAtMs: number;
+    dropFirstAck?: boolean;
+  };
 }
 
 interface Batch {
@@ -56,7 +67,13 @@ export interface RunReport {
   duplicates: number;
   revision: number;
   eventSeq: number;
-  firstDivergence?: {revision: number; client: number; atMs: number; expected: string; actual: string};
+  firstDivergence?: {
+    revision: number;
+    client: number;
+    atMs: number;
+    expected: string;
+    actual: string;
+  };
   clients: Array<{
     rttMs: number;
     created: number;
@@ -83,17 +100,34 @@ const inputMs = 200;
 const pushMs = 250;
 const batchLimit = 64;
 
-export function receiveCanonical(state: EditorState, updates: readonly Update[]): EditorState {
+export function receiveCanonical(
+  state: EditorState,
+  updates: readonly Update[],
+): EditorState {
   return receiveUpdates(state, updates).state;
 }
 
 export function simulate(profile: Profile, accept: Authority): RunReport {
-  const clients: Client[] = profile.clients.map(({rttMs, phaseMs}, index) => ({
-    index, rttMs, phaseMs,
-    state: EditorState.create({extensions: collab({clientID: `peer-${index}`})}),
-    generation: 0, online: true, origins: new Map(), inbox: new Map(),
-    created: 0, acceptedDuringInput: 0, stale: 0, staleDuringInput: 0, latencies: [], maxPendingAgeMs: 0,
-  }));
+  const clients: Client[] = profile.clients.map(
+    ({ rttMs, phaseMs }, index) => ({
+      index,
+      rttMs,
+      phaseMs,
+      state: EditorState.create({
+        extensions: collab({ clientID: `peer-${index}` }),
+      }),
+      generation: 0,
+      online: true,
+      origins: new Map(),
+      inbox: new Map(),
+      created: 0,
+      acceptedDuringInput: 0,
+      stale: 0,
+      staleDuringInput: 0,
+      latencies: [],
+      maxPendingAgeMs: 0,
+    }),
+  );
   const work: Work[] = [];
   const log: Update[] = [];
   const events: Event[] = [];
@@ -113,35 +147,47 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
     let index = work.length;
     while (index > 0) {
       const previous = work[index - 1];
-      if (previous.at < at || (previous.at === at && previous.priority <= priority)) break;
+      if (
+        previous.at < at ||
+        (previous.at === at && previous.priority <= priority)
+      )
+        break;
       index--;
     }
-    work.splice(index, 0, {at, priority, run});
+    work.splice(index, 0, { at, priority, run });
   }
 
   function latency(client: Client) {
     const halfRTT = client.rttMs / 2;
     if (!profile.jitter) return halfRTT;
     random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
-    return Math.max(1, Math.round(halfRTT * (1 + profile.jitter * (2 * random / 2 ** 32 - 1))));
+    return Math.max(
+      1,
+      Math.round(halfRTT * (1 + profile.jitter * ((2 * random) / 2 ** 32 - 1))),
+    );
   }
 
   function edit(client: Client) {
     const inputIndex = now / inputMs;
     const first = client.state.sliceDoc(0, 2).codePointAt(0);
-    const replace = profile.sharedPosition && inputIndex % 4 === 3 && first !== undefined;
+    const replace =
+      profile.sharedPosition && inputIndex % 4 === 3 && first !== undefined;
     const from = profile.sharedPosition ? 0 : client.state.doc.length;
     const to = replace ? (first > 0xffff ? 2 : 1) : from;
     const insert = profile.sharedPosition
       ? ['😀', 'я', 'e\u0301', '', '\n'][(client.index + inputIndex) % 5]
       : String(client.index);
-    const transaction = client.state.update({changes: {from, to, insert}, selection: {anchor: from + insert.length}});
+    const transaction = client.state.update({
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+    });
     client.state = transaction.state;
     if (transaction.docChanged) {
-      client.origins.set(transaction, {id: nextID++, createdAt: now});
+      client.origins.set(transaction, { id: nextID++, createdAt: now });
       client.created++;
     }
-    if (now + inputMs < profile.durationMs) schedule(now + inputMs, 1, () => edit(client));
+    if (now + inputMs < profile.durationMs)
+      schedule(now + inputMs, 1, () => edit(client));
   }
 
   function deliver(client: Client, event: Event) {
@@ -153,11 +199,15 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
       client.inbox.delete(next.firstRevision);
       // CodeMirror keeps the originating transaction identity when rebasing pending edits.
       const pending = sendableUpdates(client.state);
-      client.state = profile.mode === 'rebase_revisions'
-        ? next.updates.reduce((state, update) => receiveCanonical(state, [update]), client.state)
-        : receiveCanonical(client.state, next.updates);
+      client.state =
+        profile.mode === 'rebase_revisions'
+          ? next.updates.reduce(
+              (state, update) => receiveCanonical(state, [update]),
+              client.state,
+            )
+          : receiveCanonical(client.state, next.updates);
       const accepted = new Set(next.ids);
-      for (const {origin} of pending) {
+      for (const { origin } of pending) {
         const edit = client.origins.get(origin)!;
         if (accepted.has(edit.id)) {
           client.latencies.push(now - edit.createdAt);
@@ -168,19 +218,37 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
         client.inFlight = undefined;
       }
       if (!firstDivergence) {
-        const expected = sendableUpdates(client.state).reduce((doc, update) => update.changes.apply(doc), next.document);
+        const expected = sendableUpdates(client.state).reduce(
+          (doc, update) => update.changes.apply(doc),
+          next.document,
+        );
         if (!expected.eq(client.state.doc)) {
-          firstDivergence = {revision: next.lastRevision, client: client.index, atMs: now,
-            expected: expected.toString(), actual: client.state.doc.toString()};
+          firstDivergence = {
+            revision: next.lastRevision,
+            client: client.index,
+            atMs: now,
+            expected: expected.toString(),
+            actual: client.state.doc.toString(),
+          };
         }
       }
       next = client.inbox.get(next.lastRevision + 1);
     }
   }
 
-  function acknowledge(client: Client, batch: Batch, generation: number, status: 'accepted' | 'stale') {
+  function acknowledge(
+    client: Client,
+    batch: Batch,
+    generation: number,
+    status: 'accepted' | 'stale',
+  ) {
     schedule(now + latency(client), 0, () => {
-      if (!client.online || client.generation !== generation || client.inFlight !== batch) return;
+      if (
+        !client.online ||
+        client.generation !== generation ||
+        client.inFlight !== batch
+      )
+        return;
       if (status === 'stale') {
         client.inFlight = undefined;
         client.stale++;
@@ -198,8 +266,11 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
         return;
       }
       const result = accept({
-        mode: profile.mode ?? 'rebase', baseRevision: batch.baseRevision,
-        head, since: log.slice(batch.baseRevision), updates: batch.updates,
+        mode: profile.mode ?? 'rebase',
+        baseRevision: batch.baseRevision,
+        head,
+        since: log.slice(batch.baseRevision),
+        updates: batch.updates,
       });
       if ('error' in result) {
         if (now <= profile.durationMs) client.staleDuringInput++;
@@ -209,8 +280,13 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
       receipts.add(batch);
       const ids = batch.ids.slice(batch.ids.length - result.updates.length);
       const firstRevision = log.length + 1;
-      if (result.lastRevision !== log.length + result.updates.length || ids.length !== result.updates.length) {
-        throw new Error(`Invalid authority result at revision ${firstRevision}`);
+      if (
+        result.lastRevision !== log.length + result.updates.length ||
+        ids.length !== result.updates.length
+      ) {
+        throw new Error(
+          `Invalid authority result at revision ${firstRevision}`,
+        );
       }
       for (const [index, update] of result.updates.entries()) {
         head = update.changes.apply(head);
@@ -221,16 +297,27 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
         if (now <= profile.durationMs) client.acceptedDuringInput++;
       }
       if (result.updates.length) {
-        const event = {firstRevision, lastRevision: result.lastRevision, updates: result.updates, ids, document: head};
+        const event = {
+          firstRevision,
+          lastRevision: result.lastRevision,
+          updates: result.updates,
+          ids,
+          document: head,
+        };
         events.push(event);
         for (const peer of clients) {
           const peerGeneration = peer.generation;
           schedule(now + latency(peer), 0, () => {
-            if (peer.online && peer.generation === peerGeneration) deliver(peer, event);
+            if (peer.online && peer.generation === peerGeneration)
+              deliver(peer, event);
           });
         }
       }
-      if (profile.fault?.client === client.index && profile.fault.dropFirstAck && !ackDropped) {
+      if (
+        profile.fault?.client === client.index &&
+        profile.fault.dropFirstAck &&
+        !ackDropped
+      ) {
         ackDropped = true;
       } else {
         acknowledge(client, batch, generation, 'accepted');
@@ -242,8 +329,12 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
     if (client.online && !client.inFlight) {
       const updates = sendableUpdates(client.state).slice(0, batchLimit);
       if (updates.length) {
-        const ids = updates.map(({origin}) => client.origins.get(origin)!.id);
-        const batch = {baseRevision: getSyncedVersion(client.state), updates, ids};
+        const ids = updates.map(({ origin }) => client.origins.get(origin)!.id);
+        const batch = {
+          baseRevision: getSyncedVersion(client.state),
+          updates,
+          ids,
+        };
         client.inFlight = batch;
         send(client, batch);
       }
@@ -256,7 +347,7 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
     schedule(client.phaseMs, 2, () => push(client));
   }
   if (profile.fault) {
-    const {client: index, disconnectAtMs, reconnectAtMs} = profile.fault;
+    const { client: index, disconnectAtMs, reconnectAtMs } = profile.fault;
     const client = clients[index];
     schedule(disconnectAtMs, 0, () => {
       client.generation++;
@@ -275,27 +366,59 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
     now = next.at;
     for (const client of clients) {
       const oldest = client.origins.values().next().value;
-      if (oldest) client.maxPendingAgeMs = Math.max(client.maxPendingAgeMs, now - oldest.createdAt);
+      if (oldest)
+        client.maxPendingAgeMs = Math.max(
+          client.maxPendingAgeMs,
+          now - oldest.createdAt,
+        );
     }
     next.run();
   }
 
   return {
     seed: profile.seed,
-    converged: clients.every(({state, origins}) => state.doc.eq(head) && getSyncedVersion(state) === log.length && !origins.size),
+    converged: clients.every(
+      ({ state, origins }) =>
+        state.doc.eq(head) &&
+        getSyncedVersion(state) === log.length &&
+        !origins.size,
+    ),
     duplicates,
     revision: log.length,
     eventSeq: events.length,
     firstDivergence,
-    clients: clients.map(({rttMs, created, acceptedDuringInput, origins, stale, staleDuringInput, latencies, maxPendingAgeMs}) => {
-      const sorted = latencies.sort((a, b) => a - b);
-      const percentile = (fraction: number) => sorted[Math.ceil(sorted.length * fraction) - 1] ?? 0;
-      const oldest = origins.values().next().value;
-      return {
-        rttMs, created, acceptedDuringInput, confirmed: sorted.length, pending: origins.size, stale, staleDuringInput,
-        p50Ms: percentile(.5), p95Ms: percentile(.95), p99Ms: percentile(.99), maxMs: sorted.at(-1) ?? 0,
-        maxPendingAgeMs: oldest ? Math.max(maxPendingAgeMs, end - oldest.createdAt) : maxPendingAgeMs,
-      };
-    }),
+    clients: clients.map(
+      ({
+        rttMs,
+        created,
+        acceptedDuringInput,
+        origins,
+        stale,
+        staleDuringInput,
+        latencies,
+        maxPendingAgeMs,
+      }) => {
+        const sorted = latencies.sort((a, b) => a - b);
+        const percentile = (fraction: number) =>
+          sorted[Math.ceil(sorted.length * fraction) - 1] ?? 0;
+        const oldest = origins.values().next().value;
+        return {
+          rttMs,
+          created,
+          acceptedDuringInput,
+          confirmed: sorted.length,
+          pending: origins.size,
+          stale,
+          staleDuringInput,
+          p50Ms: percentile(0.5),
+          p95Ms: percentile(0.95),
+          p99Ms: percentile(0.99),
+          maxMs: sorted.at(-1) ?? 0,
+          maxPendingAgeMs: oldest
+            ? Math.max(maxPendingAgeMs, end - oldest.createdAt)
+            : maxPendingAgeMs,
+        };
+      },
+    ),
   };
 }

@@ -1,14 +1,18 @@
 export type Route =
-  | {kind: 'home'}
-  | {kind: 'room'; alias: string}
-  | {kind: 'admin'}
-  | {kind: 'notFound'};
+  | { kind: 'home' }
+  | { kind: 'room'; alias: string }
+  | { kind: 'admin' }
+  | { kind: 'notFound' };
 
 export function parseRoute(pathname: string): Route {
-  if (pathname === '/') return {kind: 'home'};
-  if (pathname === '/admin') return {kind: 'admin'};
-  const match = /^\/(?:r|room)\/([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\/?$/.exec(pathname);
-  return match ? {kind: 'room', alias: normalizeAlias(match[1])} : {kind: 'notFound'};
+  if (pathname === '/') return { kind: 'home' };
+  if (pathname === '/admin') return { kind: 'admin' };
+  const match = /^\/(?:r|room)\/([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\/?$/.exec(
+    pathname,
+  );
+  return match
+    ? { kind: 'room', alias: normalizeAlias(match[1]) }
+    : { kind: 'notFound' };
 }
 
 export function readRoom(pathname: string): string | null {
