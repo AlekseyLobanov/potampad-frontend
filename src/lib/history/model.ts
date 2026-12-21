@@ -15,6 +15,7 @@ interface Group {
   first_revision: number;
   last_revision: number;
   author: string;
+  author_display_name?: string;
   type: string;
   started_at: string;
   added: number;
@@ -45,6 +46,7 @@ export interface HistoryRun {
   revision: number;
   language: string;
   participant_id: string;
+  author_display_name?: string;
   started_at: string;
   finished_at: string | null;
   result: RecordedRun | null;
@@ -58,6 +60,24 @@ export interface FeedPage {
   items: FeedItem[];
   next: { revision: number; event_seq: number };
   has_more: boolean;
+}
+
+export function authorLabel(
+  id: string,
+  eventName?: string,
+  currentName?: string,
+): string {
+  return eventName || currentName || `Participant ${id.slice(-4)}`;
+}
+
+export function feedAuthor(
+  item: FeedItem,
+): { id: string; name?: string } | undefined {
+  if (item.kind === 'run') {
+    return { id: item.run.participant_id, name: item.run.author_display_name };
+  }
+  const group = item.group ?? item.pending_group;
+  return group && { id: group.author, name: group.author_display_name };
 }
 
 export function historyFeed(

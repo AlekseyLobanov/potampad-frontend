@@ -31,6 +31,7 @@
     saveEditorSettings,
   } from '../lib/editor/live';
   import {
+    authorLabel,
     HistoryModel,
     historyServices,
     type HistoryView,
@@ -569,11 +570,12 @@
     }
   }
 
-  function runAuthor(id: string) {
-    return id === participantID
-      ? displayName
-      : (peers.find((entry) => entry.participant_id === id)?.display_name ??
-          'Participant ' + id.slice(-4));
+  function runAuthor(id: string, eventName = '') {
+    const currentName =
+      id === participantID
+        ? displayName
+        : peers.find((entry) => entry.participant_id === id)?.display_name;
+    return authorLabel(id, eventName, currentName);
   }
 
   async function copyReviewerLink(close: () => void) {
@@ -983,10 +985,14 @@
               ? {
                   ...selectedReviewRun.result,
                   participant_id: selectedReviewRun.participant_id,
+                  author_display_name: selectedReviewRun.author_display_name,
                   recorded_at: selectedReviewRun.finished_at,
                 }
               : undefined}
-            author={runAuthor(selectedReviewRun.participant_id)}
+            author={runAuthor(
+              selectedReviewRun.participant_id,
+              selectedReviewRun.author_display_name,
+            )}
             participantID={selectedReviewRun.participant_id}
             runKey={selectedReviewRun.run_id}
           />
@@ -996,7 +1002,13 @@
             preparing={preparingRun}
             running={Boolean(visibleRun)}
             result={execution.output}
-            author={runParticipantID ? runAuthor(runParticipantID) : ''}
+            author={runParticipantID
+              ? runAuthor(
+                  runParticipantID,
+                  visibleRun?.author_display_name ??
+                    execution.output?.author_display_name,
+                )
+              : ''}
             participantID={runParticipantID}
             diagnostic={runDiagnostic}
             runKey={execution.active?.run_id ?? execution.output?.run_id ?? ''}

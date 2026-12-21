@@ -41,6 +41,30 @@ describe('recorded execution state', () => {
     expect(starting.output).toBeUndefined();
     expect(reduceExecution(starting, result).output?.stdout).toBe('ok');
   });
+  it('preserves the start author through a rename and finish', () => {
+    const started = { ...active, author_display_name: 'Sam <猫>' };
+    let state = reduceExecution(
+      initialExecution({ enabled: true, active_run: null }),
+      event('execution.started', started, 2),
+    );
+    state = reduceExecution(
+      state,
+      event(
+        'participant.renamed',
+        { participant_id: 'author', display_name: 'Casey' },
+        3,
+      ),
+    );
+    expect(reduceExecution(state, result).output?.author_display_name).toBe(
+      'Sam <猫>',
+    );
+    expect(
+      reduceExecution(
+        initialExecution({ enabled: true, active_run: started }),
+        result,
+      ).output?.author_display_name,
+    ).toBe('Sam <猫>');
+  });
   it('does not show a late output after changing language away and back', () => {
     let state = initialExecution({ enabled: true, active_run: active });
     state = reduceExecution(
