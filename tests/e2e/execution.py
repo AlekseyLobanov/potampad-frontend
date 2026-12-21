@@ -80,11 +80,12 @@ def test_river_execution(base, mode):
     with sync_playwright() as playwright:
         reviewer_browser = playwright.chromium.launch()
         participant_browser = playwright.chromium.launch()
-        reviewer = reviewer_browser.new_page(viewport={"width": 1360, "height": 900}, color_scheme="dark")
-        participant = participant_browser.new_page(viewport={"width": 390, "height": 780}, color_scheme="light")
+        reviewer_context = reviewer_browser.new_context(viewport={"width": 1360, "height": 900}, color_scheme="dark")
+        reviewer = reviewer_context.new_page()
+        participant_context = participant_browser.new_context(viewport={"width": 390, "height": 780}, color_scheme="light")
+        participant = participant_context.new_page()
         observed = (set(), set(), set())
         reviewer_assets = []
-        reviewer.on("request", lambda request: reviewer_assets.append(request.url) if "/runtime/" in request.url else None)
         configure(reviewer, mode, observed[0])
         configure(participant, mode, observed[1])
 
@@ -104,6 +105,20 @@ def test_river_execution(base, mode):
         expect(execution).to_be_checked()
         expect(execution).to_be_visible()
         execution.press("Escape")
+        reviewer.route("**/runtime/manifest.json", lambda route: route.abort())
+        reviewer.get_by_role("button", name="Run", exact=True).click()
+        expect(reviewer.get_by_text("Run unavailable", exact=True)).to_be_visible()
+        reviewer.unroute("**/runtime/manifest.json")
+        reviewer.on("request", lambda request: reviewer_assets.append(request.url) if "/runtime/" in request.url else None)
+
+        contender = reviewer_context.new_page()
+        held_manifest = []
+        contender.route("**/runtime/manifest.json", held_manifest.append)
+        contender.goto(f"{base}/r/{alias}")
+        expect(contender.get_by_text("Synced", exact=True)).to_be_visible()
+        with contender.expect_request("**/runtime/manifest.json"):
+            contender.get_by_role("button", name="Run", exact=True).click()
+
         run = participant.get_by_role("button", name="Run", exact=True)
         expect(run).to_be_enabled(timeout=15000)
         editor = participant.get_by_label("Code editor")
@@ -112,6 +127,18 @@ def test_river_execution(base, mode):
         run.click()
         for page in (reviewer, participant):
             expect(page.get_by_label("Standard output")).to_have_text("collaborative hello", timeout=25000)
+        expect(reviewer.locator(".run-author")).to_have_text("Sam")
+        expect(reviewer.get_by_text("Run unavailable", exact=True)).to_have_count(0)
+        expect(contender.get_by_label("Standard output")).to_have_text("collaborative hello", timeout=25000)
+        expect(contender.get_by_text("Preparing runtime for your run", exact=True)).to_be_visible()
+        assert len(held_manifest) == 1
+        held_manifest[0].abort()
+        expect(contender.get_by_text("Your run:", exact=False)).to_be_visible()
+        expect(contender.locator(".run-author")).to_have_text("Sam")
+        expect(contender.locator(".run-status")).to_have_text("Completed")
+        contender.locator(".run-summary").click()
+        expect(contender.locator(".first-line")).to_have_text("collaborative hello")
+        contender.close()
         expect(reviewer.get_by_role("button", name="Run", exact=True)).to_be_enabled()
         expect(participant.get_by_label("Output", exact=True)).to_be_visible()
 
@@ -121,7 +148,7 @@ def test_river_execution(base, mode):
         sleep(1.1)
         run.click()
         expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=20000)
-        late = participant_browser.new_page()
+        late = participant_context.new_page()
         late_mode = "http" if mode != "http" else "sse"
         configure(late, late_mode, observed[2])
         late.goto(f"{base}/r/{alias}")

@@ -74,6 +74,7 @@ def run_review(browser, base, mode):
         return page
 
     owner = tab(reviewer)
+    owner.emulate_media(color_scheme="dark")
     owner.goto(base)
     source = owner.get_by_role("link", name="PotamPad source on GitHub")
     expect(source).to_be_visible()
@@ -82,9 +83,15 @@ def run_review(browser, base, mode):
     assert owner.locator("html").get_attribute("lang") == "en"
     owner.keyboard.press("Tab")
     expect(owner.get_by_role("link", name="PotamPad home")).to_be_focused()
-    owner.get_by_role("button", name="Dark theme").click()
+    theme = owner.get_by_role("button", name="Dark theme")
+    expect(theme).to_have_attribute("aria-pressed", "true")
+    theme.click()
     owner.reload()
-    expect(owner.get_by_role("button", name="Dark theme")).to_have_attribute("aria-pressed", "true")
+    expect(theme).to_have_attribute("aria-pressed", "false")
+    theme.click()
+    owner.emulate_media(color_scheme="light")
+    owner.reload()
+    expect(theme).to_have_attribute("aria-pressed", "true")
     owner.get_by_label("Display name").fill("Alex")
     owner.get_by_label("Room alias", exact=True).fill(alias)
     owner.get_by_role("button", name="Create room").click()

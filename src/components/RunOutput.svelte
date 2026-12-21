@@ -29,6 +29,15 @@
   const stdout = $derived((result?.stdout ?? '').replace(control, ''));
   const stderr = $derived((result?.stderr ?? '').replace(control, ''));
   const firstLine = $derived((stdout || stderr).split('\n', 1)[0]);
+  const sharedRun = $derived(running || Boolean(result));
+  const localNotice = $derived(
+    preparing
+      ? 'Preparing runtime for your run'
+      : diagnostic
+        ? `Your run: ${diagnostic}`
+        : '',
+  );
+  const preview = $derived(sharedRun ? firstLine : diagnostic || firstLine);
   const labels = {
     completed: 'Completed',
     error: 'Error',
@@ -40,10 +49,10 @@
   const status = $derived(
     running
       ? 'Running'
-      : preparing
-        ? 'Preparing runtime'
-        : result
-          ? labels[result.status]
+      : result
+        ? labels[result.status]
+        : preparing
+          ? 'Preparing runtime'
           : diagnostic
             ? 'Run unavailable'
             : '',
@@ -54,11 +63,11 @@
       : '',
   );
   const tone = $derived(
-    running || preparing
+    running
       ? 'warn'
       : result?.status === 'completed'
         ? 'live'
-        : result?.status === 'error' || (!result && diagnostic)
+        : result?.status === 'error' || (!result && !preparing && diagnostic)
           ? 'danger'
           : 'warn',
   );
@@ -89,16 +98,19 @@
             : undefined}>{author}</span
         >
       {/if}
-      {#if !expanded && (diagnostic || firstLine)}<span class="first-line"
-          >{diagnostic || firstLine}</span
-        >{/if}
+      {#if !expanded && preview}<span class="first-line">{preview}</span>{/if}
       <span class="run-details">
         {#if metadata}<span class="run-time">{metadata}</span>{/if}
         <span class="run-chevron" class:expanded aria-hidden="true"></span>
       </span>
     </button>
+    {#if sharedRun && localNotice}
+      <p class="local-notice" class:error={diagnostic} role="status">
+        {localNotice}
+      </p>
+    {/if}
     {#if expanded}
-      {#if diagnostic}<p class="error">{diagnostic}</p>{/if}
+      {#if !sharedRun && diagnostic}<p class="error">{diagnostic}</p>{/if}
       {#if stdout}<pre aria-label="Standard output">{stdout}</pre>{/if}
       {#if stderr}<pre
           class="error"
@@ -196,5 +208,8 @@
   }
   .error {
     color: var(--danger);
+  }
+  .local-notice {
+    font-size: 12px;
   }
 </style>

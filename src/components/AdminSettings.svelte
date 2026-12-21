@@ -331,11 +331,9 @@
               >
             </div>
           {/if}
-          {#if conflict}<button
-              type="button"
-              disabled={busy}
-              onclick={() => void reload()}>Reload settings</button
-            >{/if}
+          <button type="button" disabled={busy} onclick={() => void reload()}>
+            Reload settings
+          </button>
           <button
             type="button"
             class="discard"
