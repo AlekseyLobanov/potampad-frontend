@@ -1,19 +1,22 @@
 <script lang="ts">
   import type { RunOutput } from '../lib/execution/model';
+  import { participantColor } from '../lib/editor/presence';
 
   let {
     preparing = false,
-    running = '',
+    running = false,
     diagnostic = '',
     result,
     author = '',
+    participantID = '',
     runKey = '',
   }: {
     preparing?: boolean;
-    running?: string;
+    running?: boolean;
     diagnostic?: string;
     result?: RunOutput;
     author?: string;
+    participantID?: string;
     runKey?: string;
   } = $props();
 
@@ -50,6 +53,15 @@
       ? `${result.duration_ms === null ? '—' : `${result.duration_ms} ms`} · ${new Date(result.recorded_at).toLocaleTimeString()}`
       : '',
   );
+  const tone = $derived(
+    running || preparing
+      ? 'warn'
+      : result?.status === 'completed'
+        ? 'live'
+        : result?.status === 'error' || (!result && diagnostic)
+          ? 'danger'
+          : 'warn',
+  );
 </script>
 
 {#if status}
@@ -61,15 +73,29 @@
       onclick={() => (expanded = !expanded)}
     >
       <strong>Output</strong>
-      <span class:error={result?.status === 'error' || diagnostic} role="status"
-        >{status}</span
+      <span
+        class="run-status"
+        role="status"
+        style:--run-color={`var(--${tone})`}
       >
-      {#if running || author}<span>{running || author}</span>{/if}
+        <span class="status-dot" aria-hidden="true"></span>
+        {status}
+      </span>
+      {#if author}
+        <span
+          class="run-author"
+          style:--peer-color={participantID
+            ? participantColor(participantID)
+            : undefined}>{author}</span
+        >
+      {/if}
       {#if !expanded && (diagnostic || firstLine)}<span class="first-line"
           >{diagnostic || firstLine}</span
         >{/if}
-      {#if metadata}<span class="run-time">{metadata}</span>{/if}
-      <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+      <span class="run-details">
+        {#if metadata}<span class="run-time">{metadata}</span>{/if}
+        <span class="run-chevron" class:expanded aria-hidden="true"></span>
+      </span>
     </button>
     {#if expanded}
       {#if diagnostic}<p class="error">{diagnostic}</p>{/if}
@@ -94,12 +120,35 @@
     background: transparent;
     border: 0;
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    justify-content: flex-start;
     flex-wrap: wrap;
     gap: 4px 12px;
     padding: 8px 12px;
     text-align: left;
     cursor: pointer;
+  }
+  .run-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--run-color);
+  }
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .run-author {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid var(--peer-color, var(--border));
+    border-radius: 5px;
+    padding: 2px 6px;
   }
   .first-line {
     min-width: 0;
@@ -108,8 +157,35 @@
     text-overflow: ellipsis;
     flex: 1;
   }
-  .run-time {
+  .run-details {
     margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+  }
+  .run-time {
+    font-size: 12px;
+  }
+  .run-chevron {
+    width: 7px;
+    height: 7px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+  }
+  .run-chevron.expanded {
+    transform: rotate(45deg);
+    margin-top: -3px;
+  }
+  @media (max-width: 480px) {
+    .run-summary {
+      column-gap: 6px;
+      padding-inline: 10px;
+    }
+    .run-time {
+      font-size: 11px;
+    }
   }
   .run-output pre,
   .run-output p {

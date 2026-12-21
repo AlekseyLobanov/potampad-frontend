@@ -101,7 +101,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .editor-head { height: var(--editor-header-height); padding: 0 16px; display: flex; align-items: center; flex-shrink: 0; gap: 7px; background: var(--panel); border-bottom: 1px solid var(--border); font: 600 12px var(--mono); }
 .editor-host { min-width: 0; min-height: 0; flex: 1; }
 .editor-host .cm-editor { height: 100%; color: var(--text); }
-.editor-host .cm-scroller { overflow: auto; font: var(--editor-font-size, 14px)/var(--editor-line-height) var(--mono); }
+.editor-host .cm-scroller { overflow: auto; font: var(--editor-font-size, 14px)/var(--editor-line-height) var(--editor-font-family, var(--mono)); }
 .editor-host .cm-gutters { background: var(--surface); color: var(--faint); border: 0; }
 .editor-host .cm-lineNumbers .cm-gutterElement { min-width: 53px; padding-right: 13px; font-size: 12px; }
 .editor-host .cm-content { padding: 17px 0 40px; caret-color: var(--text); }

@@ -355,4 +355,5 @@
   class="editor-host"
   bind:this={host}
   style:--editor-font-size={`${preferences.fontSize}px`}
+  style:--editor-font-family={`"${preferences.fontFamily}", var(--mono)`}
 ></div>

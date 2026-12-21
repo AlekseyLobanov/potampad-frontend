@@ -4,12 +4,14 @@
   let {
     label,
     onHome,
+    afterLabel,
     beforeTheme,
     actions,
     children,
   }: {
     label?: string;
     onHome: () => void;
+    afterLabel?: Snippet;
     beforeTheme?: Snippet;
     actions?: Snippet;
     children: Snippet;
@@ -71,6 +73,7 @@
       <span class="crumb" aria-hidden="true">/</span>
       <span class="roomname" title={label}>{label}</span>
     {/if}
+    {@render afterLabel?.()}
     <span class="spacer"></span>
     {@render beforeTheme?.()}
     <button

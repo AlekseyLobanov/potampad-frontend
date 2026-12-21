@@ -25,7 +25,11 @@
     Session,
   } from '../lib/contracts';
   import { languageFilename, languageLabel } from '../lib/editor/languages';
-  import { loadEditorSettings, saveEditorSettings } from '../lib/editor/live';
+  import {
+    editorFonts,
+    loadEditorSettings,
+    saveEditorSettings,
+  } from '../lib/editor/live';
   import {
     HistoryModel,
     historyServices,
@@ -35,7 +39,7 @@
   import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
   import { bootstrap, enterRoom, takeReviewerFragment } from '../lib/session';
-  import type { PresenceEntry } from '../lib/editor/presence';
+  import { participantColor, type PresenceEntry } from '../lib/editor/presence';
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
 
@@ -54,10 +58,12 @@
   let preferences = $state.raw(initialPreferences);
   let draftPreferences = $state({ ...initialPreferences });
   let displayName = $state('');
+  let participantID = $state('');
   let draftName = $state('');
   let showSettings = $state(false);
-  let settingsError = $state('');
-  let savingSettings = $state(false);
+  let showRename = $state(false);
+  let renameError = $state('');
+  let savingName = $state(false);
   let room = $state.raw<Bootstrap>();
   let role = $state<Session['role']>();
   let languagePending = $state(false);
@@ -69,6 +75,18 @@
   let savingExecution = $state(false);
   let preparingRun = $state(false);
   let runDiagnostic = $state('');
+  const visibleRun = $derived(
+    execution.showActive ? execution.active : undefined,
+  );
+  const visibleOutput = $derived(
+    preparingRun || runDiagnostic ? undefined : execution.output,
+  );
+  const runParticipantID = $derived(
+    visibleRun?.participant_id ??
+      (preparingRun || runDiagnostic
+        ? participantID
+        : visibleOutput?.participant_id),
+  );
   const runtimeLanguage = $derived.by(() => {
     const language = room?.document.language;
     return (language === 'go' || language === 'python') &&
@@ -94,7 +112,6 @@
   let share = $state<{ title: string; value: string; multiline?: boolean }>();
   let showAccess = $state(false);
   let issuing = $state(false);
-  let participantID = $state('');
   let syncStatus = $state<SyncStatus>('Reconnecting');
   let syncStarted = $state(false);
   let eventCursor = $state(0);
@@ -574,10 +591,14 @@
   }
 
   function openSettings() {
-    settingsError = '';
-    draftName = displayName;
     draftPreferences = { ...preferences };
     showSettings = true;
+  }
+
+  function openRename() {
+    draftName = displayName;
+    renameError = '';
+    showRename = true;
   }
 
   function updateDocumentMetadata(
@@ -638,49 +659,89 @@
     }
   }
 
-  async function saveSettings(event: SubmitEvent) {
+  function saveSettings(event: SubmitEvent) {
     event.preventDefault();
-    if (savingSettings) return;
-    savingSettings = true;
-    settingsError = '';
+    preferences = { ...draftPreferences };
+    saveEditorSettings(preferences);
+    showSettings = false;
+  }
+
+  async function saveName(event: SubmitEvent) {
+    event.preventDefault();
+    const name = draftName.trim();
+    if (savingName || !room?.rights.can_edit || !name || name === displayName)
+      return;
+    savingName = true;
+    renameError = '';
     const { signal } = lifetime;
     try {
-      if (room?.rights.can_edit && draftName.trim() !== displayName) {
-        const result = await request<{
-          display_name: string;
-          event_seq: number;
-        }>(`${roomEndpoint(alias)}/participant`, {
-          method: 'PATCH',
-          signal,
-          ...jsonBody({ display_name: draftName.trim() }),
+      const result = await request<{
+        display_name: string;
+        event_seq: number;
+      }>(`${roomEndpoint(alias)}/participant`, {
+        method: 'PATCH',
+        signal,
+        ...jsonBody({ display_name: name }),
+      });
+      if (signal.aborted) return;
+      if (!syncStarted) {
+        displayName = result.display_name;
+        eventCursor = result.event_seq;
+        updateDocumentMetadata({
+          language: room.document.language,
+          event_seq: result.event_seq,
         });
-        if (signal.aborted) return;
-        if (!syncStarted) {
-          displayName = result.display_name;
-          eventCursor = result.event_seq;
-          updateDocumentMetadata({
-            language: room.document.language,
-            event_seq: result.event_seq,
-          });
-        }
       }
-      preferences = { ...draftPreferences };
-      saveEditorSettings(preferences);
-      showSettings = false;
+      showRename = false;
     } catch {
-      if (!signal.aborted) settingsError = 'Display name could not be changed.';
+      if (!signal.aborted) renameError = 'Display name could not be changed.';
     } finally {
-      savingSettings = false;
+      savingName = false;
     }
   }
 </script>
 
 <Shell label={alias} {onHome}>
+  {#snippet afterLabel()}
+    {#if room && displayName}
+      {#if room.rights.can_edit}
+        <button
+          type="button"
+          class="display-name"
+          style:--peer-color={participantColor(participantID)}
+          aria-label={`Change display name: ${displayName}`}
+          title={`Change display name: ${displayName}`}
+          onclick={openRename}
+        >
+          <span>{displayName}</span>
+          <svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            ><path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15z" /></svg
+          >
+        </button>
+      {:else}
+        <span
+          class="display-name"
+          title={displayName}
+          style:--peer-color={participantColor(participantID)}
+          ><span>{displayName}</span></span
+        >
+      {/if}
+    {/if}
+  {/snippet}
   {#snippet beforeTheme()}
     {#if room}
       <button
         type="button"
         class="ghost editor-settings-button"
+        aria-label="Editor"
+        title="Editor settings"
         onclick={openSettings}
       >
         <svg
@@ -697,7 +758,7 @@
           />
           <circle cx="12" cy="12.5" r="3" />
         </svg>
-        Editor
+        <span>Editor</span>
       </button>
     {/if}
     <Participants entries={peers} />
@@ -917,9 +978,7 @@
         {/if}
         {#if selectedReviewRun && review.kind === 'revision'}
           <RunOutput
-            running={selectedReviewRun.result
-              ? ''
-              : runAuthor(selectedReviewRun.participant_id)}
+            running={!selectedReviewRun.result}
             result={selectedReviewRun.result && selectedReviewRun.finished_at
               ? {
                   ...selectedReviewRun.result,
@@ -928,19 +987,17 @@
                 }
               : undefined}
             author={runAuthor(selectedReviewRun.participant_id)}
+            participantID={selectedReviewRun.participant_id}
             runKey={selectedReviewRun.run_id}
           />
         {/if}
         {#if room.room.status === 'open' && execution.enabled && review.kind === 'live'}
           <RunOutput
             preparing={preparingRun}
-            running={execution.active && execution.showActive
-              ? runAuthor(execution.active.participant_id)
-              : ''}
-            result={execution.output}
-            author={execution.output
-              ? runAuthor(execution.output.participant_id)
-              : ''}
+            running={Boolean(visibleRun)}
+            result={visibleOutput}
+            author={runParticipantID ? runAuthor(runParticipantID) : ''}
+            participantID={runParticipantID}
             diagnostic={runDiagnostic}
             runKey={execution.active?.run_id ?? execution.output?.run_id ?? ''}
           />
@@ -1133,16 +1190,53 @@
       </form>
     </Dialog>
   {/if}
+  {#if showRename}
+    <Dialog title="Change display name" onClose={() => (showRename = false)}>
+      <form class="editor-settings" onsubmit={(event) => void saveName(event)}>
+        <label for="display-name">Display name</label>
+        <input
+          class="field"
+          id="display-name"
+          bind:value={draftName}
+          autocomplete="nickname"
+          required
+        />
+        {#if renameError}<p class="error" role="alert">{renameError}</p>{/if}
+        <div class="dialog-actions">
+          <button type="button" onclick={() => (showRename = false)}
+            >Cancel</button
+          >
+          <button
+            type="submit"
+            class="primary"
+            disabled={savingName ||
+              !room?.rights.can_edit ||
+              !draftName.trim() ||
+              draftName.trim() === displayName}>Save</button
+          >
+        </div>
+      </form>
+    </Dialog>
+  {/if}
   {#if showSettings}
     <Dialog title="Editor settings" onClose={() => (showSettings = false)}>
-      <form
-        class="editor-settings"
-        onsubmit={(event) => void saveSettings(event)}
-      >
-        {#if room?.rights.can_edit}
-          <label for="display-name">Display name</label>
-          <input class="field" id="display-name" bind:value={draftName} />
-        {/if}
+      <form class="editor-settings" onsubmit={saveSettings}>
+        <label for="font-family">Font</label>
+        <select
+          id="font-family"
+          class="field"
+          bind:value={draftPreferences.fontFamily}
+        >
+          {#each editorFonts as font (font)}
+            <option value={font}>{font}</option>
+          {/each}
+        </select>
+        <code
+          class="font-preview"
+          style:font-family={`"${draftPreferences.fontFamily}", var(--mono)`}
+          style:font-size={`${draftPreferences.fontSize}px`}
+          >// Aa Яя 0O 1l =&gt;</code
+        >
         <label for="font-size">Font size</label>
         <select
           id="font-size"
@@ -1158,24 +1252,23 @@
           id="tab-size"
           class="field"
           bind:value={draftPreferences.tabSize}
+          aria-describedby="tab-hint"
         >
           {#each [2, 4, 8] as size (size)}<option value={size}
               >{size} spaces</option
             >{/each}
         </select>
+        <p id="tab-hint" class="tab-hint">
+          Press Esc, then Tab to move focus out of the editor.
+        </p>
         <label class="wrap-option"
           ><input type="checkbox" bind:checked={draftPreferences.wrap} /> Word wrap</label
         >
-        {#if settingsError}<p class="error" role="alert">
-            {settingsError}
-          </p>{/if}
         <div class="dialog-actions">
           <button type="button" onclick={() => (showSettings = false)}
             >Cancel</button
           >
-          <button type="submit" class="primary" disabled={savingSettings}
-            >Save</button
-          >
+          <button type="submit" class="primary">Save</button>
         </div>
       </form>
     </Dialog>
@@ -1248,6 +1341,42 @@
   .editor-settings-button {
     flex-shrink: 0;
   }
+  .display-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    max-width: clamp(70px, 22vw, 180px);
+    min-height: 28px;
+    padding: 3px 7px;
+    border: 1px solid var(--peer-color);
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .display-name span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .display-name .icon {
+    width: 13px;
+    height: 13px;
+    color: var(--peer-color);
+  }
+  @media (max-width: 480px) {
+    .display-name {
+      flex-shrink: 0;
+      max-width: 25vw;
+    }
+    .editor-settings-button {
+      width: 34px;
+      padding: 6px;
+    }
+    .editor-settings-button span {
+      display: none;
+    }
+  }
   .execution-toggle[aria-disabled='true'] {
     cursor: wait;
   }
@@ -1288,6 +1417,18 @@
     margin: 12px 0 7px;
     font-size: 12px;
     font-weight: 650;
+  }
+  .font-preview {
+    display: block;
+    margin-top: 6px;
+    padding: 8px 11px;
+    border-radius: var(--radius);
+    background: var(--panel);
+  }
+  .tab-hint {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 12px;
   }
   .editor-settings .wrap-option {
     display: flex;

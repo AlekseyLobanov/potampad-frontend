@@ -5,7 +5,11 @@
   import { basicSetup } from 'codemirror';
   import type { RoomDocument } from '../lib/contracts';
   import { loadLanguage, riverHighlighting } from '../lib/editor/languages';
-  import type { LocalEditorSettings } from '../lib/editor/live';
+  import {
+    documentSelection,
+    editorDisplay,
+    type LocalEditorSettings,
+  } from '../lib/editor/live';
 
   let {
     document,
@@ -23,12 +27,16 @@
         doc: document.text,
         extensions: [
           basicSetup,
+          documentSelection,
           riverHighlighting,
           language.of([]),
           display.of([]),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
-          EditorView.contentAttributes.of({ 'aria-label': 'Historical code' }),
+          EditorView.contentAttributes.of({
+            'aria-label': 'Historical code',
+            tabindex: '0',
+          }),
         ],
       }),
     });
@@ -48,10 +56,7 @@
 
   $effect(() => {
     editor?.dispatch({
-      effects: display.reconfigure([
-        EditorState.tabSize.of(preferences.tabSize),
-        preferences.wrap ? EditorView.lineWrapping : [],
-      ]),
+      effects: display.reconfigure(editorDisplay(preferences)),
     });
   });
 </script>
@@ -60,4 +65,5 @@
   class="editor-host"
   bind:this={host}
   style:--editor-font-size={`${preferences.fontSize}px`}
+  style:--editor-font-family={`"${preferences.fontFamily}", var(--mono)`}
 ></div>

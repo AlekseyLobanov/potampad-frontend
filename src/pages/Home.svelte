@@ -128,7 +128,9 @@
       </form>
       <hr />
       <h2>Create a room</h2>
-      <p>Use a generated alias or choose your own.</p>
+      {#if caps?.alias.allow_custom === false}
+        <p>A room alias will be generated automatically.</p>
+      {/if}
       <form onsubmit={(event) => void create(event)}>
         <label for="creator-name">Display name</label>
         <input
@@ -140,14 +142,31 @@
           required
         />
         {#if caps?.alias.allow_custom}
-          <label for="custom">New alias (optional)</label>
-          <input
-            id="custom"
-            class="field"
-            bind:value={customAlias}
-            disabled={!canCreate}
-            autocomplete="off"
-          />
+          <label class="alias-label" for="custom">Room alias</label>
+          <div class="alias-field">
+            <input
+              id="custom"
+              class="field"
+              bind:value={customAlias}
+              placeholder="Generated automatically"
+              disabled={!canCreate}
+              autocomplete="off"
+              aria-describedby="alias-hint"
+            />
+            <svg
+              class="icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              ><path d="m15 5 4 4M4 20l5-1L21 7l-4-4L5 15z" /></svg
+            >
+          </div>
+          <p class="alias-hint" id="alias-hint">
+            Type to choose your own alias.
+          </p>
         {/if}
         <button
           class="wide"
@@ -170,3 +189,30 @@
   </div>
   <footer class="home-footer">PotamPad · {frontendHash}-{backendHash}</footer>
 </main>
+
+<style>
+  h2 + form {
+    margin-top: 16px;
+  }
+  .alias-label {
+    margin-top: 12px;
+  }
+  .alias-field {
+    position: relative;
+  }
+  .alias-field input {
+    padding-inline-end: 36px;
+  }
+  .alias-field .icon {
+    position: absolute;
+    inset-inline-end: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .entry .alias-hint {
+    margin: 5px 0 0;
+    font-size: 12px;
+  }
+</style>

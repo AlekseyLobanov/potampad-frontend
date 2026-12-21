@@ -1,13 +1,16 @@
 import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
 import { EditorState, Facet, type Extension } from '@codemirror/state';
 import { undo } from '@codemirror/commands';
-import { describe, expect, it } from 'vitest';
+import { getIndentUnit } from '@codemirror/language';
+import { describe, expect, it, vi } from 'vitest';
 import { languageIDs, loadLanguage } from './languages';
 import {
   createLive,
   editorSummary,
   languageSelector,
+  loadEditorSettings,
   preferencesEffect,
+  saveEditorSettings,
 } from './live';
 
 const live = {
@@ -61,6 +64,7 @@ describe('live editor state', () => {
       effects: preferencesEffect({ tabSize: 8, wrap: true }),
     }).state;
     expect(state.facet(EditorState.tabSize)).toBe(8);
+    expect(getIndentUnit(state)).toBe(8);
     expect(state.selection.main.anchor).toBe(1);
     expect(
       undo({
@@ -100,4 +104,28 @@ describe('live editor state', () => {
     expect(state.selection.main.anchor).toBe(4);
     expect(sendableUpdates(state)).toHaveLength(1);
   });
+});
+
+it('preserves older editor settings and shares a saved font across room loads', () => {
+  const storage = new Map([
+    ['potampad-editor', '{"tabSize":2,"wrap":false,"fontSize":18}'],
+  ]);
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  });
+  try {
+    expect(loadEditorSettings()).toEqual({
+      tabSize: 2,
+      wrap: false,
+      fontSize: 18,
+      fontFamily: 'JetBrains Mono',
+    });
+    saveEditorSettings({ ...loadEditorSettings(), fontFamily: 'Fira Code' });
+    expect(loadEditorSettings().fontFamily).toBe('Fira Code');
+    storage.set('potampad-editor', '{"fontFamily":"Unknown font"}');
+    expect(loadEditorSettings().fontFamily).toBe('JetBrains Mono');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
