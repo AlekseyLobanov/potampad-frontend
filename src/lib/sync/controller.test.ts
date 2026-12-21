@@ -20,7 +20,7 @@ function echo(
 ): DurableEvent {
   return {
     type: 'edit.accepted',
-    protocol_version: 1,
+    protocol_version: batch.protocol_version,
     event_seq: eventSeq,
     recorded_at: '2026-12-19T10:00:00Z',
     payload: {
@@ -39,8 +39,12 @@ function rig(
     maxBatchBytes?: number;
     maxDocumentBytes?: number;
     metrics?: boolean;
+    protocolVersion?: number;
+    batchInterval?: number;
+    kind?: Connection['kind'];
   } = {},
 ) {
+  const { kind } = options;
   let state = EditorState.create({
     doc: 'x',
     extensions: collab({ clientID: 'client' }),
@@ -61,7 +65,11 @@ function rig(
     .fn<SyncTransport['connect']>()
     .mockImplementation(async (options) => {
       receivers.push(options);
-      return { push, close: vi.fn(), kind: options.forceSSE ? 'sse' : 'ws' };
+      return {
+        push,
+        close: vi.fn(),
+        kind: kind ?? (options.forceSSE ? 'sse' : 'ws'),
+      };
     });
   const catchUp = vi
     .fn<SyncTransport['catchUp']>()
@@ -75,11 +83,12 @@ function rig(
   let id = 0;
   const controller = new SyncController({
     clientID: 'client',
-    protocolVersion: 1,
+    protocolVersion: options.protocolVersion ?? 1,
     initialCursor: 1,
     maxDocumentBytes: options.maxDocumentBytes,
     policy: {
       ...policy,
+      batch_interval_ms: options.batchInterval ?? policy.batch_interval_ms,
       max_batch_bytes: options.maxBatchBytes ?? policy.max_batch_bytes,
     },
     transport: {
@@ -113,6 +122,7 @@ function rig(
     push,
     receipt,
     catchUp,
+    connect,
     receivers,
     reportMetrics,
     reject,
@@ -121,8 +131,14 @@ function rig(
   };
 }
 
-beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('ordered sync delivery', () => {
   it('stops at a terminal access notice without discarding local edits', async () => {
@@ -149,7 +165,10 @@ describe('ordered sync delivery', () => {
       event_seq: 2,
     }));
     test.edit('!');
-    await vi.advanceTimersByTimeAsync(80);
+    // Ten milliseconds to send, forty for the missing echo, then 750 of backoff.
+    await vi.advanceTimersByTimeAsync(799);
+    expect(test.receivers).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(test.receivers).toHaveLength(2);
     expect(test.push).toHaveBeenCalledTimes(1);
     expect(sendableUpdates(test.state())).toHaveLength(1);
@@ -195,9 +214,11 @@ describe('ordered sync delivery', () => {
       event_seq: 2,
     }));
     test.edit('!');
+    await vi.advanceTimersByTimeAsync(759);
+    expect(test.receipt).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.receipt).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(10);
-    await vi.advanceTimersByTimeAsync(40);
-    expect(test.receipt).toHaveBeenCalled();
     expect(test.push).toHaveBeenCalledTimes(2);
     const [first] = test.push.mock.calls[0];
     expect(test.push.mock.calls[1][0]).toBe(first);
@@ -419,6 +440,242 @@ describe('ordered sync delivery', () => {
     expect(test.push).toHaveBeenCalledTimes(2);
     test.controller.consume(echo(test.push.mock.calls[1][0], 3));
     expect(test.statuses.at(-1)).toBe('Synced');
+    test.controller.dispose();
+  });
+});
+
+describe('durable protocol v2', () => {
+  it('applies a canonical v2 echo and retires the batch', async () => {
+    const test = rig({ protocolVersion: 2 });
+    await test.controller.reconnect();
+    test.push.mockImplementation(() => new Promise(() => {}));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(10);
+    const [batch] = test.push.mock.calls[0];
+    expect(batch.protocol_version).toBe(2);
+    test.receivers[0].onEvent(echo(batch, 2));
+    expect(test.controller.confirmedDocument()).toEqual({
+      source: 'x!',
+      revision: 1,
+      eventSeq: 2,
+    });
+    test.controller.dispose();
+  });
+
+  it('stops on an incompatible durable version', async () => {
+    const test = rig({ protocolVersion: 2 });
+    await test.controller.reconnect();
+    test.receivers[0].onEvent({
+      type: 'execution.changed',
+      protocol_version: 1,
+      event_seq: 2,
+      recorded_at: '2026-12-19T10:00:00Z',
+      payload: {},
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(test.statuses.at(-1)).toBe('Sync error');
+    expect(test.catchUp).toHaveBeenCalledOnce();
+  });
+});
+
+describe('recovery backoff', () => {
+  it('limits persistent catch-up 429s independently of the edit interval', async () => {
+    const test = rig({ batchInterval: 250 });
+    test.catchUp.mockRejectedValue(new ApiError(429, 'rate_limited', 'busy'));
+    await test.controller.reconnect();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.catchUp).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(test.catchUp.mock.calls.map(([cursor]) => cursor)).toEqual([
+      1, 1, 1,
+    ]);
+    test.controller.dispose();
+  });
+
+  it('reconnects once when an outstanding push and its stream fail together', async () => {
+    const test = rig();
+    await test.controller.reconnect();
+    let failPush!: (reason: Error) => void;
+    test.push.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failPush = reject;
+        }),
+    );
+    test.push.mockImplementation(() => new Promise(() => {}));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(10);
+    failPush(new Error('socket disconnected'));
+    test.receivers[0].onClose();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    expect(test.connect).toHaveBeenCalledTimes(2);
+    expect(test.receipt).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(test.push.mock.calls[1][0]).toBe(test.push.mock.calls[0][0]);
+    test.controller.dispose();
+  });
+
+  it('caps recovery backoff at the last jittered step', async () => {
+    const test = rig();
+    test.catchUp.mockRejectedValue(new Error('offline'));
+    await test.controller.reconnect();
+    for (const [step, delay] of [
+      750, 1500, 3000, 6000, 12000, 22500, 22500,
+    ].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(test.catchUp).toHaveBeenCalledTimes(step + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(test.catchUp).toHaveBeenCalledTimes(step + 2);
+    }
+    test.controller.dispose();
+  });
+
+  it('keeps the Retry-After deadline across manual reconnect and offline toggles', async () => {
+    const test = rig();
+    test.catchUp.mockRejectedValueOnce(
+      new ApiError(429, 'rate_limited', 'busy', 5000),
+    );
+    await test.controller.reconnect();
+    test.push.mockImplementation(() => new Promise(() => {}));
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(1000);
+    test.controller.setOnline(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    test.controller.setOnline(true);
+    await test.controller.reconnect();
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    test.controller.dispose();
+  });
+
+  it('chunks Retry-After above the maximum browser timer delay', async () => {
+    const test = rig();
+    const delay = 2 ** 31 + 1000;
+    test.catchUp.mockRejectedValueOnce(
+      new ApiError(503, 'unavailable', 'busy', delay),
+    );
+    await test.controller.reconnect();
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    test.controller.dispose();
+  });
+
+  it('cancels a scheduled reconnect on disposal', async () => {
+    const test = rig();
+    test.catchUp.mockRejectedValue(new Error('offline'));
+    await test.controller.reconnect();
+    test.controller.dispose();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+  });
+
+  it('preserves backoff across short streams and resets after a stable connection', async () => {
+    const test = rig({ kind: 'http' });
+    await test.controller.reconnect();
+    const failure = new ApiError(503, 'unavailable', 'busy');
+    test.receivers[0].onClose(failure);
+    test.receivers[0].onClose(failure);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(test.connect).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.connect).toHaveBeenCalledTimes(2);
+    test.receivers[1].onClose(failure);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(test.connect).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.connect).toHaveBeenCalledTimes(3);
+    test.receivers[2].onPollSuccess?.();
+    await vi.advanceTimersByTimeAsync(30_000);
+    test.receivers[2].onClose(failure);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(test.connect).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.connect).toHaveBeenCalledTimes(4);
+    test.receivers[3].onPollSuccess?.();
+    await vi.advanceTimersByTimeAsync(30_000);
+    test.receivers[3].onPollSuccess?.();
+    test.receivers[3].onClose(failure);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(test.connect).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(test.connect).toHaveBeenCalledTimes(5);
+    test.controller.dispose();
+  });
+
+  it.each([
+    ['invalid_cursor', 400, 'Sync error'],
+    ['invalid_request', 400, 'Sync error'],
+    ['client_upgrade_required', 426, 'Update required'],
+    ['room_closed', 410, 'Closed'],
+  ])('stops polling recovery on %s', async (code, status, expected) => {
+    const test = rig({ kind: 'http' });
+    await test.controller.reconnect();
+    test.receivers[0].onClose(new ApiError(status, code, code));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(test.statuses.at(-1)).toBe(expected);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+  });
+
+  it('honors receipt throttling and keeps the original unconfirmed batch', async () => {
+    const test = rig({ protocolVersion: 2 });
+    await test.controller.reconnect();
+    test.push.mockRejectedValueOnce(new Error('lost response'));
+    test.push.mockImplementation(() => new Promise(() => {}));
+    test.receipt.mockRejectedValueOnce(
+      new ApiError(429, 'rate_limited', 'busy', 5000),
+    );
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(760);
+    expect(test.receipt).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(test.receipt).toHaveBeenCalledOnce();
+    expect(test.push).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(11);
+    expect(test.receipt).toHaveBeenCalledTimes(2);
+    const [first, second] = test.push.mock.calls;
+    expect(second[0]).toBe(first[0]);
+    test.receivers.at(-1)?.onEvent(echo(first[0], 2));
+    expect(sendableUpdates(test.state())).toHaveLength(0);
+    test.controller.dispose();
+  });
+
+  it('lets the catch-up echo retire a batch whose push failed with 429', async () => {
+    const test = rig({ protocolVersion: 2 });
+    await test.controller.reconnect();
+    test.push.mockRejectedValueOnce(
+      new ApiError(429, 'rate_limited', 'busy', 5000),
+    );
+    test.edit('!');
+    await vi.advanceTimersByTimeAsync(10);
+    const [batch] = test.push.mock.calls[0];
+    test.catchUp.mockResolvedValueOnce({
+      events: [echo(batch, 2)],
+      next_event_seq: 2,
+      has_more: false,
+      head_event_seq: 2,
+      head_revision: 1,
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(test.catchUp).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(test.catchUp).toHaveBeenCalledTimes(2);
+    expect(test.receipt).not.toHaveBeenCalled();
+    expect(test.push).toHaveBeenCalledOnce();
+    expect(test.controller.confirmedDocument()?.source).toBe('x!');
     test.controller.dispose();
   });
 });

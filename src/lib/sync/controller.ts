@@ -10,7 +10,12 @@ import {
   type Receipt,
   type WireEdit,
 } from './consumer';
-import type { Connection, PresenceNotice, SyncTransport } from './transport';
+import {
+  SyncProtocolError,
+  type Connection,
+  type PresenceNotice,
+  type SyncTransport,
+} from './transport';
 import { SyncMeasurements } from './measurements';
 
 export type SyncStatus =
@@ -48,7 +53,9 @@ interface ControllerOptions {
   batchID?(): string;
 }
 
-class SyncProtocolError extends Error {}
+const retrySteps: readonly number[] = [1000, 2000, 4000, 8000, 16_000, 30_000];
+const stableConnectionMs = 30_000;
+const maxTimerDelay = 2 ** 31 - 1;
 
 export class SyncController {
   private cursor: number;
@@ -58,6 +65,10 @@ export class SyncController {
   private acknowledged?: Receipt;
   private timer?: ReturnType<typeof setTimeout>;
   private recovery?: Promise<void>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryAt = 0;
+  private retryStep = 0;
+  private healthySince?: number;
   private stopped = false;
   private offline = false;
   private useSSE = false;
@@ -144,6 +155,11 @@ export class SyncController {
 
   reconnect(): Promise<void> {
     if (this.stopped || this.offline) return Promise.resolve();
+    const remaining = this.retryAt - performance.now();
+    if (remaining > 0) {
+      this.scheduleRecovery(remaining);
+      return Promise.resolve();
+    }
     if (this.recovery) return this.recovery;
     this.recovery = Promise.resolve()
       .then(() => this.recover())
@@ -356,8 +372,14 @@ export class SyncController {
         onEvent: (event) => {
           if (!signal.aborted) this.consume(event);
         },
-        onClose: () => {
-          if (!signal.aborted) this.retry();
+        onClose: (error) => {
+          if (!signal.aborted) this.retry(error);
+        },
+        onPollSuccess: () => {
+          if (signal.aborted) return;
+          const now = performance.now();
+          this.healthySince ??= now;
+          if (now - this.healthySince >= stableConnectionMs) this.retryStep = 0;
         },
         onAccessClosed: () => {
           if (!signal.aborted) this.stop('Closed');
@@ -371,22 +393,14 @@ export class SyncController {
         return;
       }
       this.connection = connection;
+      if (connection.kind !== 'http') this.healthySince = performance.now();
       if (this.triedWebSocket && connection.kind === 'sse')
         this.measurements?.fallback();
       this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
       if (this.pending() || this.boundaryRevision !== undefined)
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
     } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof ApiError && error.code === 'client_upgrade_required')
-        this.stop('Update required');
-      else if (error instanceof SyncProtocolError) this.stop('Sync error');
-      else if (
-        error instanceof ApiError &&
-        [401, 403, 404, 410, 501].includes(error.status)
-      ) {
-        this.stop(error.code === 'room_closed' ? 'Closed' : 'Sync error');
-      } else this.retry();
+      if (!signal.aborted) this.retry(error);
     }
   }
 
@@ -547,21 +561,8 @@ export class SyncController {
           this.staleBase = batch.base_revision;
           this.inFlight = undefined;
           void this.reconnect();
-        } else if (
-          failure instanceof SyncProtocolError ||
-          (failure instanceof ApiError &&
-            ([401, 403, 404, 410, 413, 501].includes(failure.status) ||
-              ['idempotency_conflict', 'invalid_changeset'].includes(
-                failure.code,
-              )))
-        ) {
-          this.stop(
-            failure instanceof ApiError && failure.code === 'room_closed'
-              ? 'Closed'
-              : 'Sync error',
-          );
         } else {
-          this.retry();
+          this.retry(failure);
         }
       });
   }
@@ -580,13 +581,63 @@ export class SyncController {
     }
   }
 
-  private retry(): void {
+  private retry(error?: unknown): void {
+    if (error instanceof SyncProtocolError) {
+      this.stop('Sync error');
+      return;
+    }
+    let retryAfterMs = 0;
+    if (error instanceof ApiError) {
+      if (error.code === 'room_closed') {
+        this.stop('Closed');
+        return;
+      }
+      if (error.code === 'client_upgrade_required') {
+        this.stop('Update required');
+        return;
+      }
+      if (
+        [401, 403, 404, 410, 413, 501].includes(error.status) ||
+        [
+          'invalid_cursor',
+          'invalid_request',
+          'idempotency_conflict',
+          'invalid_changeset',
+        ].includes(error.code)
+      ) {
+        this.stop('Sync error');
+        return;
+      }
+      retryAfterMs = error.retryAfterMs ?? 0;
+    }
+
+    const now = performance.now();
+    if (
+      this.connection?.kind !== 'http' &&
+      this.healthySince !== undefined &&
+      now - this.healthySince >= stableConnectionMs
+    )
+      this.retryStep = 0;
+    const delay = Math.max(
+      retrySteps[this.retryStep] * (0.5 + Math.random() * 0.5),
+      retryAfterMs,
+    );
+    this.retryStep = Math.min(this.retryStep + 1, retrySteps.length - 1);
+    this.retryAt = now + delay;
     this.useSSE = true;
     this.disconnect();
     this.options.onStatus('Reconnecting');
-    this.schedule(
-      this.options.policy.batch_interval_ms,
-      () => void this.reconnect(),
+    void this.reconnect();
+  }
+
+  private scheduleRecovery(remaining: number): void {
+    if (this.retryTimer !== undefined) return;
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = undefined;
+        void this.reconnect();
+      },
+      Math.min(Math.ceil(remaining), maxTimerDelay),
     );
   }
 
@@ -605,6 +656,9 @@ export class SyncController {
 
   private disconnect(): void {
     this.clearTimer();
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.healthySince = undefined;
     this.lifetime?.abort();
     this.connection?.close();
     this.connection = undefined;

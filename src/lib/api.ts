@@ -10,10 +10,32 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+function retryAfterMs(header: string | null): number | undefined {
+  const value = header?.trim();
+  if (!value) return;
+  if (/^\d+$/.test(value))
+    return Math.min(Number(value) * 1000, Number.MAX_SAFE_INTEGER);
+
+  // The legacy asctime HTTP-date omits the timezone, which is always GMT.
+  const asctime =
+    /^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/.test(value);
+  const gmtDate =
+    /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    ) ||
+    /^[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    );
+  if (!asctime && !gmtDate) return;
+  const delay = Date.parse(asctime ? `${value} GMT` : value) - Date.now();
+  if (delay >= 0) return delay;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -54,7 +76,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       typeof body?.error?.message === 'string'
         ? body.error.message
         : `Request failed (${response.status})`;
-    throw new ApiError(response.status, code, message);
+    throw new ApiError(
+      response.status,
+      code,
+      message,
+      retryAfterMs(response.headers.get('Retry-After')),
+    );
   }
   return response.status === 204
     ? (undefined as T)

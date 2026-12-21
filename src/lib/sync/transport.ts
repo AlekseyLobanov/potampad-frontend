@@ -14,10 +14,13 @@ export interface StreamOptions {
   signal: AbortSignal;
   forceSSE: boolean;
   onEvent(event: DurableEvent): void;
-  onClose(): void;
+  onClose(error?: unknown): void;
+  onPollSuccess?(): void;
   onAccessClosed(): void;
   onPresence?(notice: PresenceNotice): void;
 }
+
+export class SyncProtocolError extends Error {}
 
 export type PresenceNotice =
   | { type: 'presence.updated' | 'presence.joined'; payload: PresenceEntry }
@@ -88,16 +91,20 @@ export function browserTransport(
         return;
       }
       const source = new EventSource(`/api/v1${cursorPath(cursor, 'events')}`);
+      const listeners = new AbortController();
       let opened = false;
       function finish() {
-        source.close();
+        if (listeners.signal.aborted) return false;
+        listeners.abort();
         signal.removeEventListener('abort', finish);
+        source.onopen = source.onerror = source.onmessage = null;
+        source.close();
         if (!opened)
           reject(signal.reason ?? new Error('Event stream is unavailable'));
+        return true;
       }
       function failure() {
-        finish();
-        if (opened && !signal.aborted) onClose();
+        if (finish() && opened && !signal.aborted) onClose();
       }
       function consume(message: MessageEvent<string>) {
         if (signal.aborted) return;
@@ -122,7 +129,8 @@ export function browserTransport(
       };
       source.onerror = failure;
       source.onmessage = consume;
-      for (const type of durableTypes) source.addEventListener(type, consume);
+      for (const type of durableTypes)
+        source.addEventListener(type, consume, { signal: listeners.signal });
       source.addEventListener(
         'access.closed',
         (event: MessageEvent<string>) => {
@@ -132,26 +140,33 @@ export function browserTransport(
             if (
               notice?.protocol_version === 1 &&
               notice.type === 'access.closed'
-            )
+            ) {
+              finish();
               options.onAccessClosed();
+            }
           } catch {
             /* An incomplete terminal notice is followed by normal recovery. */
           }
         },
+        { signal: listeners.signal },
       );
       for (const type of presenceTypes)
-        source.addEventListener(type, (event: MessageEvent<string>) => {
-          if (signal.aborted) return;
-          try {
-            const parsed = JSON.parse(event.data);
-            options.onPresence?.({
-              type,
-              payload: parsed.payload ?? parsed,
-            } as PresenceNotice);
-          } catch {
-            /* Ephemeral frames do not affect the durable cursor. */
-          }
-        });
+        source.addEventListener(
+          type,
+          (event: MessageEvent<string>) => {
+            if (signal.aborted) return;
+            try {
+              const parsed = JSON.parse(event.data);
+              options.onPresence?.({
+                type,
+                payload: parsed.payload ?? parsed,
+              } as PresenceNotice);
+            } catch {
+              /* Ephemeral frames do not affect the durable cursor. */
+            }
+          },
+          { signal: listeners.signal },
+        );
     });
   }
 
@@ -179,20 +194,33 @@ export function browserTransport(
       >();
 
       function finish() {
-        if (closed) return;
+        if (closed) return false;
         closed = true;
         signal.removeEventListener('abort', finish);
+        socket.onopen =
+          socket.onerror =
+          socket.onclose =
+          socket.onmessage =
+            null;
         socket.close();
         const error = signal.reason ?? new Error('WebSocket disconnected');
         for (const command of pending.values()) command.reject(error);
         pending.clear();
         if (!opened) reject(error);
-        else if (!signal.aborted) onClose();
+        return true;
+      }
+
+      function failure() {
+        if (finish() && opened && !signal.aborted) onClose();
       }
 
       const push: Connection['push'] = (batch, commandSignal) =>
         new Promise((resolveReceipt, rejectReceipt) => {
-          if (commandSignal.aborted || socket.readyState !== WebSocket.OPEN) {
+          if (
+            closed ||
+            commandSignal.aborted ||
+            socket.readyState !== WebSocket.OPEN
+          ) {
             rejectReceipt(
               commandSignal.reason ?? new Error('WebSocket is not open'),
             );
@@ -220,7 +248,11 @@ export function browserTransport(
         update,
         commandSignal,
       ) => {
-        if (commandSignal.aborted || socket.readyState !== WebSocket.OPEN)
+        if (
+          closed ||
+          commandSignal.aborted ||
+          socket.readyState !== WebSocket.OPEN
+        )
           return;
         socket.send(
           JSON.stringify({
@@ -235,19 +267,19 @@ export function browserTransport(
         opened = true;
         resolve({ kind: 'ws', push, close: finish, presence });
       };
-      socket.onerror = finish;
-      socket.onclose = finish;
+      socket.onerror = failure;
+      socket.onclose = failure;
       socket.onmessage = (frame) => {
         if (signal.aborted) return;
         let message;
         try {
           message = JSON.parse(frame.data);
         } catch {
-          finish();
+          failure();
           return;
         }
         if (!message || typeof message !== 'object') {
-          finish();
+          failure();
           return;
         }
         if (durableTypes.some((type) => type === message.type)) {
@@ -262,6 +294,7 @@ export function browserTransport(
           message.protocol_version === 1 &&
           message.type === 'access.closed'
         ) {
+          finish();
           options.onAccessClosed();
           return;
         }
@@ -299,6 +332,7 @@ export function browserTransport(
     let cursor = options.cursor;
     let timer: ReturnType<typeof setTimeout>;
     function close() {
+      options.signal.removeEventListener('abort', close);
       stop.abort();
       clearTimeout(timer);
     }
@@ -309,15 +343,29 @@ export function browserTransport(
           signal,
         });
         if (signal.aborted) return;
+        const before = cursor;
         for (const event of page.events) {
+          if (event.event_seq !== cursor + 1)
+            throw new SyncProtocolError(
+              'Polling returned an event across a gap',
+            );
           options.onEvent(event);
           if (signal.aborted) return;
+          cursor = event.event_seq;
         }
-        cursor = page.next_event_seq;
+        if (
+          page.next_event_seq !== cursor ||
+          (page.has_more && cursor === before)
+        )
+          throw new SyncProtocolError(
+            'Polling did not advance to its reported cursor',
+          );
+        options.onPollSuccess?.();
         timer = setTimeout(poll, page.has_more ? 0 : 250);
-      } catch {
-        if (!signal.aborted) options.onClose();
+      } catch (error) {
+        if (signal.aborted) return;
         close();
+        options.onClose(error);
       }
     }
     options.signal.addEventListener('abort', close, { once: true });
