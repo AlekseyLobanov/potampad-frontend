@@ -20,10 +20,14 @@
   const themeKey = 'potampad-theme';
   function readTheme(): 'light' | 'dark' {
     try {
-      return localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light';
+      const saved = localStorage.getItem(themeKey);
+      if (saved === 'light' || saved === 'dark') return saved;
     } catch {
-      return 'light';
+      /* Fall back to the system preference when storage is disabled. */
     }
+    return window.matchMedia('(prefers-color-scheme: dark)').matches
+      ? 'dark'
+      : 'light';
   }
   let theme = $state(readTheme());
 
@@ -80,6 +84,7 @@
       class="ghost icon-button"
       type="button"
       aria-label="Dark theme"
+      title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
       aria-pressed={theme === 'dark'}
       onclick={toggleTheme}
     >

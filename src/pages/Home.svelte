@@ -119,11 +119,10 @@
   <div class="home-inner">
     <section class="hero">
       <h1>A shared space for code.</h1>
-      <p>Open a room, send a link, and write together.</p>
+      <p>Share a room link to edit code together in real time.</p>
     </section>
     <section class="entry">
       <h2>Join a room</h2>
-      <p>Enter a room alias or a link to open the shared editor.</p>
       <form onsubmit={join}>
         <label for="join">Room alias or link</label>
         <input
@@ -180,7 +179,8 @@
             >
           </div>
           <p class="alias-hint" id="alias-hint">
-            Type to choose your own alias.
+            The alias is part of the room link.
+            {#if !caps.suggested_room_alias}Leave it blank to generate one.{/if}
           </p>
         {/if}
         <button class="wide" type="submit" disabled={!canSubmit}
@@ -191,7 +191,7 @@
       {#if createError}
         <p class="error" role="alert">{createError}</p>
       {:else if loading}
-        <p class="notice" role="status">Loading server capabilities…</p>
+        <p class="notice" role="status">Checking if you can create a room…</p>
       {:else if caps?.public_creation_enabled === false}
         <p class="notice">Public room creation is disabled.</p>
       {:else if !canCreate}
@@ -199,7 +199,11 @@
       {/if}
     </section>
   </div>
-  <footer class="home-footer">PotamPad · {frontendHash}-{backendHash}</footer>
+  <footer class="home-footer">
+    PotamPad
+    {#if frontendHash !== 'unknown'}· Web {frontendHash}{/if}
+    {#if backendHash !== 'unknown'}· Server {backendHash}{/if}
+  </footer>
 </main>
 
 <style>
