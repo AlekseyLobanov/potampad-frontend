@@ -18,6 +18,7 @@ export interface StreamOptions {
   onPollSuccess?(): void;
   onAccessClosed(): void;
   onPresence?(notice: PresenceNotice): void;
+  presenceRenameEpoch?(): number;
   onPresenceSnapshot?(clients: PresenceEntry[]): void;
 }
 
@@ -462,13 +463,17 @@ export function browserTransport(
         rosterTimer = setTimeout(pollRoster, Math.min(wait, maxTimerDelayMs));
         return;
       }
+      const renameEpoch = options.presenceRenameEpoch?.();
       try {
         const result = await request<{ clients: PresenceEntry[] }>(
           `${room}/presence`,
           { signal },
         );
         if (signal.aborted) return;
-        if (Array.isArray(result.clients))
+        if (
+          renameEpoch === options.presenceRenameEpoch?.() &&
+          Array.isArray(result.clients)
+        )
           options.onPresenceSnapshot?.(result.clients);
         rosterDelay = rosterIntervalMs;
       } catch (error) {

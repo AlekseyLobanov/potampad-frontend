@@ -96,6 +96,7 @@
     let snapshotRequest: Promise<void> | undefined;
     let authorRetry: ReturnType<typeof setTimeout> | undefined;
     let presenceEpoch = 0;
+    let renameEpoch = 0;
     let connected = false;
 
     function renderPeers() {
@@ -308,6 +309,19 @@
                 ChangeSet.fromJSON(edit.changes),
               );
           } else if (
+            event.type === 'participant.renamed' &&
+            typeof event.payload.participant_id === 'string' &&
+            typeof event.payload.display_name === 'string'
+          ) {
+            renameEpoch++;
+            presenceEpoch++;
+            roster.rename(
+              event.payload.participant_id,
+              event.payload.display_name,
+              event.event_seq,
+              performance.now(),
+            );
+          } else if (
             event.type === 'execution.started' &&
             typeof event.payload.participant_id === 'string'
           ) {
@@ -316,6 +330,7 @@
           renderPeers();
           onDurableEvent(event);
         },
+        presenceRenameEpoch: () => renameEpoch,
         onPresenceSnapshot: (clients) => {
           roster.replace(clients, performance.now());
           renderPeers();

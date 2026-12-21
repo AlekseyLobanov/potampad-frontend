@@ -122,3 +122,49 @@ describe('input boundaries', () => {
     ).toBe('none');
   });
 });
+
+describe('presence names', () => {
+  it('renames two tabs with the same participant ID and preserves cursor state and TTL', () => {
+    const roster = new PresenceRoster(0, 100, 4);
+    const tabs = [
+      { ...member('a', 0, 1, 'target'), display_name: 'Sam' },
+      { ...member('b', 0, 2, 'target'), display_name: 'Sam' },
+      { ...member('c', 0, 3, 'namesake'), display_name: 'Sam' },
+    ];
+    tabs.forEach((tab) => roster.receive(tab, 0));
+    roster.rename('target', 'Casey', 9, 80);
+    roster.rename('target', 'Old', 8, 90);
+    expect(roster.visible([], 99)).toEqual([
+      { ...tabs[0], display_name: 'Casey', display_name_event_seq: 9 },
+      { ...tabs[1], display_name: 'Casey', display_name_event_seq: 9 },
+      tabs[2],
+    ]);
+    expect(roster.online(99)).toBe(2);
+    expect(roster.visible([], 100)).toEqual([]);
+  });
+
+  it('keeps the name across a late snapshot, a heartbeat and tab removal', () => {
+    const roster = new PresenceRoster(0, 100, 4);
+    const a = {
+      ...member('a', 0, 1),
+      display_name: 'Sam',
+      display_name_event_seq: 3,
+    };
+    const b = { ...a, client: { ...a.client, client_id: 'b' } };
+    roster.replace([a, b], 0);
+    roster.rename('one', 'Casey', 7, 10);
+    roster.replace([a, b], 20);
+    roster.remove('b');
+    roster.receive({ ...a, client: { ...a.client, presence_seq: 2 } }, 30);
+    expect(
+      roster
+        .visible([], 30)
+        .map(({ client, display_name }) => [
+          client.client_id,
+          client.presence_seq,
+          display_name,
+        ]),
+    ).toEqual([['a', 2, 'Casey']]);
+    expect(roster.online(130)).toBe(0);
+  });
+});
