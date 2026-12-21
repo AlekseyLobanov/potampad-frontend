@@ -26,7 +26,7 @@ help:
 		'e2e-execution     Execution over WS and SSE' \
 		'e2e-http          Polling presence and execution over HTTP' \
 		'e2e-public        Smoke, collaboration and execution (admin token required)' \
-		'e2e               Full matrix including HTTP (admin token required)' \
+		'e2e               Full matrix including HTTP and authorship (admin token required)' \
 		'build         Build the production bundle' \
 		'clean         Remove the bundle and coverage reports'
 bootstrap:
@@ -59,6 +59,7 @@ e2e_smoke := editor history_run
 e2e_collaboration := river:ws-fallback river:sse
 e2e_execution := execution:ws execution:sse
 e2e_http := polling execution:http
+e2e_authors := authors:ws authors:sse authors:http authors:ws-http
 e2e_public := $(e2e_smoke) $(e2e_collaboration) $(e2e_execution)
 
 e2e-smoke: scenarios = $(e2e_smoke)
@@ -66,7 +67,7 @@ e2e-collaboration: scenarios = $(e2e_collaboration)
 e2e-execution: scenarios = $(e2e_execution)
 e2e-http: scenarios = $(e2e_http)
 e2e-public: scenarios = $(e2e_public)
-e2e: scenarios = $(e2e_public) $(e2e_http)
+e2e: scenarios = $(e2e_public) $(e2e_http) $(e2e_authors)
 
 $(e2e_targets):
 	@test -n "$$BASE_URL" || { printf '%s\n' 'Set BASE_URL for a disposable instance. Tests create and delete rooms.' >&2; exit 1; }; \
@@ -81,7 +82,7 @@ $(e2e_targets):
 		printf '%s\n' "$$scenario"; \
 		case "$$scenario" in \
 		river:*) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" POTAMPAD_E2E_TRANSPORT="$${scenario#*:}" $(PYTHON) tests/e2e/river.py || status=$$? ;; \
-		execution:*) TRANSPORT="$${scenario#*:}" $(PYTHON) tests/e2e/execution.py || status=$$? ;; \
+		execution:*|authors:*) TRANSPORT="$${scenario#*:}" $(PYTHON) "tests/e2e/$${scenario%:*}.py" || status=$$? ;; \
 		*) $(PYTHON) "tests/e2e/$$scenario.py" || status=$$? ;; \
 		esac; \
 		if test "$$status" -ne 0; then \

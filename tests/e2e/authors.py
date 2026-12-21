@@ -7,20 +7,25 @@ from uuid import uuid4
 from execution import configure, observed_delivery
 from history_run import open_room
 from playwright.sync_api import expect, sync_playwright
+from polling import roster
 
 
 class TransportBrowser:
-    def __init__(self, browser, mode):
+    def __init__(self, browser, reviewer_mode, author_mode):
         self.browser = browser
-        self.mode = mode
+        self.reviewer_mode = reviewer_mode
+        self.initial_modes = iter((reviewer_mode, author_mode))
+        self.modes = {}
         self.observed = {}
 
     def new_context(self, **options):
         context = self.browser.new_context(**options)
+        mode = next(self.initial_modes, self.reviewer_mode)
 
         def setup(page):
+            self.modes[page] = mode
             self.observed[page] = set()
-            configure(page, self.mode, self.observed[page])
+            configure(page, mode, self.observed[page])
 
         context.on("page", setup)
         return context
@@ -59,10 +64,19 @@ def test_departure(browser, base):
         live_author = reviewer.locator(".run-author")
         expect(live_author).to_have_text("Sam")
         expect(participant.locator(".run-author")).to_have_text("Sam")
+        for page in (reviewer, participant):
+            observed_delivery(page, browser.modes[page], browser.observed[page])
         online = reviewer.get_by_label("Online participants").locator('[title="Sam"]')
         expect(online).to_have_count(1)
+        roster(reviewer, endpoint, ["Alex", "Sam"], 2)
+        timeout = 30000
+        if browser.modes[participant] == "http":
+            settings = reviewer.request.get(endpoint + "/settings")
+            assert settings.ok
+            timeout = settings.json()["presence"]["ttl_ms"] + 5000
         participant.context.close()
-        expect(online).to_have_count(0, timeout=30000)
+        expect(online).to_have_count(0, timeout=timeout)
+        roster(reviewer, endpoint, ["Alex"], 1)
         expect(live_author).to_have_text("Sam")
         check_history(reviewer)
         reviewer.reload()
@@ -142,10 +156,11 @@ def test_same_revision(browser, base):
         for page in (reviewer, participant):
             expect(page.get_by_label("Standard output")).to_have_text("first")
             expect(page.locator(".run-author")).to_have_text("Sam")
-            observed_delivery(page, browser.mode, browser.observed[page])
+            observed_delivery(page, browser.modes[page], browser.observed[page])
 
         sleep(1.05)  # Existing room policy enforces a one-second interval.
         second = start_run(participant, endpoint, headers, 0)
+        assert first[1]["run_id"] != second[1]["run_id"]
         finish_run(participant, endpoint, headers, second, "second")
         expect(reviewer.get_by_label("Standard output")).to_have_text("second")
         expect(reviewer.locator(".run-author")).to_have_text(new_name)
@@ -202,10 +217,13 @@ def test_same_revision(browser, base):
 if __name__ == "__main__":
     base = os.environ["BASE_URL"].rstrip("/")
     mode = os.environ.get("TRANSPORT", "ws")
+    reviewer_mode, _, author_mode = mode.partition("-")
     with sync_playwright() as playwright:
-        browser = TransportBrowser(playwright.chromium.launch(), mode)
-        if mode == "ws":
+        chromium = playwright.chromium.launch()
+        if mode in ("ws", "http"):
+            browser = TransportBrowser(chromium, reviewer_mode, author_mode or reviewer_mode)
             test_departure(browser, base)
-            print("authors OK: WS departure, reload, late reviewer and closed room", flush=True)
+            print(f"authors OK: {mode} departure, reload, late reviewer and closed room", flush=True)
+        browser = TransportBrowser(chromium, reviewer_mode, author_mode or reviewer_mode)
         test_same_revision(browser, base)
         print(f"authors OK: {mode} active bootstrap, same revision, rename, ID filter, playback and Final", flush=True)

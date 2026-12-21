@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
-from execution import configure
+from execution import configure, observed_delivery
 
 
 def create_room(page, base):
@@ -193,6 +193,7 @@ def test_polling_observer(browser, base):
     )
     expect(reviewer.get_by_label("Code editor")).to_have_text("print('polling observer')")
     expect(reviewer.locator(".run-author")).to_have_text("Sam")
+    observed_delivery(reviewer, "http", set())
     assert "ws" in observed
     assert_posts(trace)
     roster(reviewer, endpoint, ["Alex", "Sam"], 2)

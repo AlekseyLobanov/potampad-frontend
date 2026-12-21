@@ -87,7 +87,11 @@ and permanently deletes test rooms. Discard the database after testing.
 | `e2e-execution`     | Execution over WS and SSE                       |             |
 | `e2e-http`          | Polling presence and execution over HTTP        |             |
 | `e2e-public`        | Smoke, collaboration and execution              | Required    |
-| `e2e`               | All four suites, including HTTP                 | Required    |
+| `e2e`               | All four suites plus historical authorship      | Required    |
+
+The authorship scenarios cover WS, SSE, HTTP and a WS reviewer observing an HTTP
+author. They verify the name after the last author tab closes and the name saved
+with each run when an author renames between runs on the same revision.
 
 ```sh
 BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" \
@@ -108,9 +112,8 @@ browser artifacts. To reproduce it after `npm ci`:
 
 When a backend revision with HTTP polling presence and server-side authorship
 is publicly downloadable, update `backend_sha` in `scripts/ci-backend.sh`.
-Ensure the full `e2e` target includes the authorship scenario as part of
-integration. Verify the Go probe and the full Chromium run against the new pin,
-then change both CI jobs' `ci-e2e.py e2e-public` argument to `e2e`. Until then,
+Verify the Go probe and the full Chromium run against the new pin, then change
+both CI jobs' `ci-e2e.py e2e-public` argument to `e2e`. Until then,
 HTTP and authorship are required in local acceptance on the compatible pair.
 
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)
