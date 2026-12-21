@@ -17,6 +17,7 @@
     alias,
     closed,
     revision,
+    selectedRunID,
     reviewReset,
     authors,
     select,
@@ -28,6 +29,7 @@
     alias: string;
     closed: boolean;
     revision?: number;
+    selectedRunID?: string;
     reviewReset: number;
     authors: ReadonlyMap<string, string>;
     select: (revision: number) => Promise<boolean>;
@@ -40,7 +42,6 @@
   let page = $state.raw<FeedPage>();
   let items = $state.raw<FeedPage['items']>([]);
   let runsOnly = $state(false);
-  let selectedRun = $state('');
   const groups = $derived(
     items.flatMap((item) =>
       item.kind === 'edit' && item.group ? [item.group] : [],
@@ -128,21 +129,18 @@
   }
 
   function selectManually(revision: number) {
-    selectedRun = '';
     resetKey++;
     void select(revision);
   }
 
-  async function chooseRun(run: HistoryRun) {
+  function chooseRun(run: HistoryRun) {
     selected = undefined;
     showDiff = false;
     resetKey++;
-    selectedRun = run.run_id;
-    if (!(await selectRun(run)) && selectedRun === run.run_id) selectedRun = '';
+    void selectRun(run);
   }
 
   function viewLive() {
-    selectedRun = '';
     selected = undefined;
     showDiff = false;
     live();
@@ -237,8 +235,8 @@
         <button
           class="history-event"
           type="button"
-          aria-pressed={selectedRun === item.run.run_id}
-          onclick={() => void chooseRun(item.run)}
+          aria-pressed={selectedRunID === item.run.run_id}
+          onclick={() => chooseRun(item.run)}
         >
           <span
             ><strong>Run · {authorName(item.run.participant_id)}</strong><small
@@ -254,7 +252,7 @@
         <button
           type="button"
           class="history-event"
-          aria-pressed={!selectedRun &&
+          aria-pressed={!selectedRunID &&
             revision !== undefined &&
             revision >= group.first_revision &&
             revision <= group.last_revision}

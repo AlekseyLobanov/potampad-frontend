@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RoomDocument } from '../contracts';
-import { HistoryModel, type ClosedRoom } from './model';
+import { HistoryModel, type ClosedRoom, type HistoryRun } from './model';
 
 const revision = (id: number): RoomDocument => ({
   revision: id,
@@ -16,6 +16,22 @@ const closed: ClosedRoom = {
   final_revision: 10,
   final_event_seq: 12,
 };
+
+const recordedRun = (run_id: string, start_seq: number): HistoryRun => ({
+  run_id,
+  start_seq,
+  revision: 0,
+  language: 'python',
+  participant_id: 'author',
+  started_at: '2026-12-19T10:00:00Z',
+  finished_at: null,
+  result: null,
+});
+
+const runDocument = (run: HistoryRun): RoomDocument => ({
+  ...revision(run.revision),
+  event_seq: run.start_seq,
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -87,6 +103,106 @@ describe('history isolation', () => {
       document: revision(1),
     });
   });
+
+  it('selects runs at revision zero by their distinct start sequences', async () => {
+    const first = recordedRun('first', 2);
+    const second = recordedRun('second', 5);
+    const read = vi.fn(async (id: number, _: AbortSignal, atEvent?: number) =>
+      atEvent === undefined
+        ? revision(id)
+        : { ...revision(id), event_seq: atEvent },
+    );
+    const show = vi.fn();
+    const history = new HistoryModel({ read, close: async () => closed }, show);
+    for (const run of [first, second]) {
+      expect(await history.selectRun(run)).toBe(true);
+      expect(read).toHaveBeenLastCalledWith(
+        0,
+        expect.any(AbortSignal),
+        run.start_seq,
+      );
+      expect(show).toHaveBeenLastCalledWith({
+        kind: 'revision',
+        document: runDocument(run),
+        run,
+      });
+    }
+    expect(await history.selectRevision(0)).toBe(true);
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: revision(0),
+    });
+  });
+
+  it('ignores a late run response after selecting Final', async () => {
+    const run = recordedRun('late', 2);
+    const pending = deferred<RoomDocument>();
+    const read = vi.fn((id: number, _: AbortSignal, atEvent?: number) =>
+      atEvent === undefined ? Promise.resolve(revision(id)) : pending.promise,
+    );
+    const show = vi.fn();
+    const history = new HistoryModel({ read, close: async () => closed }, show);
+
+    const selected = history.selectRun(run);
+    expect(await history.selectRevision(closed.final_revision)).toBe(true);
+    expect(read.mock.calls[0]?.[1].aborted).toBe(true);
+    pending.resolve(runDocument(run));
+    expect(await selected).toBe(false);
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: revision(closed.final_revision),
+    });
+  });
+
+  it('restores the previous run with its document when selection is cancelled', async () => {
+    const run = recordedRun('shown', 2);
+    const pending = deferred<RoomDocument>();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(runDocument(run))
+      .mockReturnValueOnce(pending.promise);
+    const show = vi.fn();
+    const history = new HistoryModel({ read, close: async () => closed }, show);
+
+    expect(await history.selectRun(run)).toBe(true);
+    const selected = history.selectRevision(1);
+    history.cancelSelection();
+    expect(read.mock.calls[1]?.[1].aborted).toBe(true);
+    pending.resolve(revision(1));
+    expect(await selected).toBe(false);
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: runDocument(run),
+      run,
+    });
+  });
+
+  it.each(['read error', 'wrong revision', 'wrong start sequence'])(
+    'does not show the requested run after %s',
+    async (failure) => {
+      const first = recordedRun('shown', 2);
+      const next = recordedRun('unavailable', 5);
+      const read = vi.fn().mockResolvedValueOnce(runDocument(first));
+      if (failure === 'read error')
+        read.mockRejectedValueOnce(new Error('Unavailable'));
+      else if (failure === 'wrong revision')
+        read.mockResolvedValueOnce({ ...runDocument(next), revision: 1 });
+      else read.mockResolvedValueOnce(runDocument(first));
+      const show = vi.fn();
+      const history = new HistoryModel(
+        { read, close: async () => closed },
+        show,
+      );
+
+      expect(await history.selectRun(first)).toBe(true);
+      expect(await history.selectRun(next)).toBe(false);
+      expect(show).toHaveBeenLastCalledWith({
+        kind: 'error',
+        revision: 0,
+        document: runDocument(first),
+      });
+    },
+  );
 
   it('coalesces repeated close and does not change the local draft', async () => {
     const liveDraft = { text: 'not yet acknowledged' };

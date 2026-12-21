@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionController, type RunSnapshot } from './controller';
+import type { ExecutionAPI } from './api';
 import { RuntimePool } from './runtime';
 import type { PreparedRun } from './sandbox';
 import type { ExecutionPolicy } from './model';
@@ -46,7 +47,7 @@ function setup() {
   });
   const dispose = vi.fn();
   const api = {
-    start: vi.fn().mockResolvedValue(permission),
+    start: vi.fn<ExecutionAPI['start']>().mockResolvedValue(permission),
     finish: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
     setEnabled: vi.fn().mockResolvedValue(undefined),
@@ -115,6 +116,32 @@ describe('explicit execution', () => {
     expect(run.execute).not.toHaveBeenCalled();
   });
 
+  it.each([999, 1000, 1300])(
+    'applies the start window to permission received after %i ms',
+    async (elapsed) => {
+      const now = vi.spyOn(performance, 'now').mockReturnValue(2000);
+      try {
+        const run = setup();
+        const reply = deferred<typeof permission>();
+        run.api.start.mockReturnValue(reply.promise);
+        const action = run.controller.run();
+        run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+        await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
+
+        now.mockReturnValue(2000 + elapsed);
+        reply.resolve(permission);
+        await action;
+
+        expect(run.execute).toHaveBeenCalledTimes(elapsed < 1000 ? 1 : 0);
+        expect(run.api.finish).toHaveBeenCalledTimes(elapsed < 1000 ? 1 : 0);
+        expect(run.api.stop).not.toHaveBeenCalled();
+        expect(run.dispose).toHaveBeenCalledOnce();
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
+
   it('honors Stop while the initiating tab is waiting for its permission', async () => {
     const run = setup();
     const reply = deferred<typeof permission>();
@@ -139,6 +166,8 @@ describe('explicit execution', () => {
       permission.finish_token,
     );
     expect(run.execute).not.toHaveBeenCalled();
+    expect(run.api.finish).not.toHaveBeenCalled();
+    expect(run.dispose).toHaveBeenCalledOnce();
   });
 
   it('cancels the local preparation when Stop is clicked during a peer run', async () => {
@@ -172,5 +201,28 @@ describe('explicit execution', () => {
     reply.resolve(permission);
     await action;
     expect(run.execute).not.toHaveBeenCalled();
+    expect(run.api.finish).not.toHaveBeenCalled();
+    expect(run.api.stop).not.toHaveBeenCalled();
+    expect(run.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a permission that arrives after the attempt was cancelled', async () => {
+    const run = setup();
+    const reply = deferred<typeof permission>();
+    run.api.start.mockReturnValue(reply.promise);
+    const action = run.controller.run();
+    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
+
+    run.controller.cancel();
+    const signal = run.api.start.mock.calls[0]?.[1];
+    expect(signal?.aborted).toBe(true);
+    expect(run.dispose).toHaveBeenCalled();
+    reply.resolve(permission);
+    await action;
+
+    expect(run.execute).not.toHaveBeenCalled();
+    expect(run.api.finish).not.toHaveBeenCalled();
+    expect(run.api.stop).not.toHaveBeenCalled();
   });
 });
