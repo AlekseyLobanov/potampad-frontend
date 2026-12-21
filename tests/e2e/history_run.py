@@ -1,0 +1,165 @@
+"""Exercise historical run selection and the start-permission deadline in Chromium."""
+import os
+from datetime import datetime
+from time import sleep
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def open_room(browser, base):
+    alias = "history-run-" + uuid4().hex[:15]
+    endpoint = f"{base}/api/v1/rooms/{alias}"
+    headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
+    reviewer = browser.new_context(viewport={"width": 1360, "height": 900}).new_page()
+    participant = browser.new_context().new_page()
+
+    response = reviewer.request.post(
+        f"{base}/api/v1/rooms", data={"alias": alias, "display_name": "Alex"}, headers=headers
+    )
+    assert response.status == 201, response.status
+    reviewer.goto(f"{base}/r/{alias}")
+    participant.goto(f"{base}/r/{alias}")
+    participant.get_by_label("Display name").fill("Sam")
+    participant.get_by_role("button", name="Join room", exact=True).click()
+    for page in (reviewer, participant):
+        expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
+
+    reviewer.get_by_role("button", name="Room actions").click()
+    execution = reviewer.get_by_role("switch", name="Code execution")
+    expect(execution).not_to_be_checked()
+    execution.press("Space")
+    expect(execution).to_be_checked()
+    execution.press("Escape")
+    return reviewer, participant, endpoint, headers
+
+
+def test_history(browser, base):
+    reviewer, participant, endpoint, headers = open_room(browser, base)
+    try:
+        editor = participant.get_by_label("Code editor")
+        editor.fill("print('first')")
+        participant.get_by_role("button", name="Run", exact=True).click()
+        stdout = reviewer.get_by_label("Standard output")
+        expect(stdout).to_have_text("first", timeout=25000)
+
+        editor.fill("print('final')")
+        expect(reviewer.get_by_label("Code editor")).to_have_text("print('final')")
+        expect(participant.get_by_text("Synced", exact=True)).to_be_visible()
+        expect(stdout).to_have_text("first")
+
+        history = reviewer.get_by_role("complementary", name="Room history")
+        if not history.is_visible():
+            reviewer.get_by_role("button", name="History", exact=True).click()
+        history.get_by_role("button", name="Refresh", exact=True).click()
+        card = history.get_by_role("button", name="Run ·", exact=False)
+        expect(card).to_have_count(1)
+        historical_code = reviewer.get_by_label("Historical code")
+        output = reviewer.get_by_label("Output", exact=True)
+        final = history.get_by_role("button", name="Final", exact=True)
+
+        def select_run():
+            card.click()
+            expect(historical_code).to_have_text("print('first')")
+            expect(stdout).to_have_text("first")
+            expect(card).to_have_attribute("aria-pressed", "true")
+
+        select_run()
+        history.get_by_role("button", name="Play", exact=True).click()
+        expect(output).to_have_count(0)
+        expect(reviewer.get_by_text("· Read-only", exact=False)).to_be_visible()
+        expect(card).to_have_attribute("aria-pressed", "false")
+        select_run()
+
+        assert reviewer.request.post(endpoint + "/close", headers=headers).ok
+        expect(final).to_be_visible()
+        expect(historical_code).to_have_text("print('final')")
+        expect(stdout, "Closing must clear the previously selected run's stdout").to_have_count(0)
+        expect(output).to_have_count(0)
+        expect(card).to_have_attribute("aria-pressed", "false")
+
+        select_run()
+        final.click()
+        expect(historical_code).to_have_text("print('final')")
+        expect(output).to_have_count(0)
+        expect(card).to_have_attribute("aria-pressed", "false")
+        print("history_run OK: close, historical re-selection and Final", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_late_permission(browser, base):
+    reviewer, participant, endpoint, _ = open_room(browser, base)
+    try:
+        # Count actual execute messages sent to the sandbox, including any
+        # execution that might never publish a result to the server.
+        participant.evaluate("""() => {
+          window.runExecutions = 0;
+          const postMessage = MessagePort.prototype.postMessage;
+          MessagePort.prototype.postMessage = function (message, ...args) {
+            if (message?.type === 'execute') window.runExecutions++;
+            return postMessage.call(this, message, ...args);
+          };
+        }""")
+        terminal_posts = []
+
+        def observe_request(request):
+            if (request.method == "POST" and request.url.startswith(endpoint + "/runs/")
+                    and request.url.endswith(("/finish", "/stop"))):
+                terminal_posts.append(request.url.rsplit("/", 1)[-1])
+
+        participant.on("request", observe_request)
+        deadline = None
+        run_id = None
+
+        def delay_permission(route):
+            nonlocal deadline, run_id
+            response = route.fetch()
+            assert response.ok, response.status
+            permission = response.json()
+            run_id = permission["run_id"]
+            deadline = datetime.fromisoformat(permission["deadline"])
+            # Hold the successful response. The final state is awaited via the UI.
+            sleep(1.3)
+            route.fulfill(response=response)
+
+        participant.route(endpoint + "/runs", delay_permission, times=1)
+        participant.get_by_label("Code editor").fill("print('on time')")
+        run = participant.get_by_role("button", name="Run", exact=True)
+        run.click()
+        expect(participant.get_by_text("Your run: Run permission arrived too late.", exact=False)).to_be_visible(timeout=25000)
+        expect(run).to_be_disabled()
+        for page in (reviewer, participant):
+            expect(page.get_by_text("Interrupted", exact=True)).to_be_visible(timeout=12000)
+            expect(page.get_by_label("Standard output")).to_have_count(0)
+        assert participant.evaluate("window.runExecutions") == 0
+        assert terminal_posts == []
+
+        archive = reviewer.request.get(endpoint + "/history/export")
+        assert archive.ok, archive.status
+        finishes = [
+            event for event in archive.json()["events"] if event["type"] == "execution.finished"
+        ]
+        assert len(finishes) == 1
+        finish = finishes[0]
+        assert finish["payload"]["run_id"] == run_id
+        assert finish["payload"]["status"] == "interrupted"
+        assert datetime.fromisoformat(finish["recorded_at"]) >= deadline
+
+        expect(run).to_be_enabled()
+        run.click()
+        expect(reviewer.get_by_label("Standard output")).to_have_text("on time", timeout=25000)
+        assert participant.evaluate("window.runExecutions") == 1
+        print("history_run OK: late permission, server interruption and successful retry", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+if __name__ == "__main__":
+    base = os.environ["BASE_URL"].rstrip("/")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        test_history(browser, base)
+        test_late_permission(browser, base)

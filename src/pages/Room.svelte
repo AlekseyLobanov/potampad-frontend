@@ -33,7 +33,6 @@
   import {
     HistoryModel,
     historyServices,
-    type HistoryRun,
     type HistoryView,
   } from '../lib/history/model';
   import { downloadCode } from '../lib/history/download';
@@ -147,17 +146,16 @@
   let copyStatus = $state('');
   let copyTimer: number | undefined;
   const lifetime = new AbortController();
-  let selectedReviewRun = $state.raw<HistoryRun>();
+  const selectedReviewRun = $derived(
+    review.kind === 'revision' ? review.run : undefined,
+  );
   const historyView = new HistoryModel(
     {
       read: (revision, signal, atEvent) =>
         historyServices(alias).read(revision, signal, atEvent),
       close: (signal) => historyServices(alias).close(signal),
     },
-    (value) => {
-      review = value;
-      if (value.kind === 'live') selectedReviewRun = undefined;
-    },
+    (value) => (review = value),
   );
 
   function roomError(failure: unknown) {
@@ -459,7 +457,10 @@
     if (room.rights.can_review) {
       if (finalRevision !== undefined)
         void historyView.selectRevision(finalRevision);
-      else void reloadSyncedCode();
+      else {
+        historyView.returnToLive();
+        void reloadSyncedCode();
+      }
     }
   }
 
@@ -975,7 +976,7 @@
               />{/key}
           {:else}<span class="spacer"></span>{/if}
         {/if}
-        {#if selectedReviewRun && review.kind === 'revision'}
+        {#if selectedReviewRun}
           <RunOutput
             running={!selectedReviewRun.result}
             result={selectedReviewRun.result && selectedReviewRun.finished_at
@@ -1091,19 +1092,9 @@
               display_name,
             ]),
           )}
-          select={(revision) => {
-            selectedReviewRun = undefined;
-            return historyView.selectRevision(revision);
-          }}
-          selectRun={async (run) => {
-            selectedReviewRun = undefined;
-            const selected = await historyView.selectRevision(
-              run.revision,
-              run.start_seq,
-            );
-            if (selected) selectedReviewRun = run;
-            return selected;
-          }}
+          selectedRunID={selectedReviewRun?.run_id}
+          select={(revision) => historyView.selectRevision(revision)}
+          selectRun={(run) => historyView.selectRun(run)}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}
           hide={() => (reviewOpen = false)}

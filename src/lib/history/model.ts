@@ -76,10 +76,16 @@ export function historyFeed(
   return request(`${roomEndpoint(alias)}/history/feed?${query}`, { signal });
 }
 
+type HistoryRevision = {
+  kind: 'revision';
+  document: RoomDocument;
+  run?: HistoryRun;
+};
+
 export type HistoryView =
   | { kind: 'live' }
   | { kind: 'loading'; revision: number; document?: RoomDocument }
-  | { kind: 'revision'; document: RoomDocument }
+  | HistoryRevision
   | { kind: 'error'; revision: number; document?: RoomDocument };
 
 interface HistoryServices {
@@ -118,7 +124,7 @@ export function historyGroups(
 export class HistoryModel {
   private selection?: AbortController;
   private closing?: Promise<ClosedRoom>;
-  private shown?: RoomDocument;
+  private shown?: HistoryRevision;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -126,7 +132,15 @@ export class HistoryModel {
     private readonly show: (view: HistoryView) => void,
   ) {}
 
-  async selectRevision(revision: number, atEvent?: number): Promise<boolean> {
+  selectRevision(revision: number): Promise<boolean> {
+    return this.select(revision);
+  }
+
+  selectRun(run: HistoryRun): Promise<boolean> {
+    return this.select(run.revision, run);
+  }
+
+  private async select(revision: number, run?: HistoryRun): Promise<boolean> {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
@@ -137,7 +151,8 @@ export class HistoryModel {
     const selection = new AbortController();
     this.selection = selection;
     const { signal } = selection;
-    this.show({ kind: 'loading', revision, document: this.shown });
+    const atEvent = run?.start_seq;
+    this.show({ kind: 'loading', revision, document: this.shown?.document });
     try {
       const document = await (atEvent === undefined
         ? this.services.read(revision, signal)
@@ -148,12 +163,14 @@ export class HistoryModel {
         (atEvent !== undefined && document.event_seq !== atEvent)
       )
         throw new Error('Unexpected history revision');
-      this.shown = document;
-      this.show({ kind: 'revision', document });
+      this.shown = run
+        ? { kind: 'revision', document, run }
+        : { kind: 'revision', document };
+      this.show(this.shown);
       return true;
     } catch {
       if (!signal.aborted)
-        this.show({ kind: 'error', revision, document: this.shown });
+        this.show({ kind: 'error', revision, document: this.shown?.document });
       return false;
     } finally {
       if (this.selection === selection) this.selection = undefined;
@@ -164,11 +181,7 @@ export class HistoryModel {
     if (!this.selection || this.lifetime.signal.aborted) return;
     this.selection.abort();
     this.selection = undefined;
-    this.show(
-      this.shown
-        ? { kind: 'revision', document: this.shown }
-        : { kind: 'live' },
-    );
+    this.show(this.shown ?? { kind: 'live' });
   }
 
   returnToLive(): void {
