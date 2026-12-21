@@ -62,9 +62,13 @@
   let liveController: SyncController | undefined;
   let view = $state.raw<EditorView>();
   const access = new Compartment();
+  const keyboardHelpID = $props.id();
   const editing = (allowed: boolean) => [
     EditorState.readOnly.of(!allowed),
     EditorView.editable.of(allowed),
+    EditorView.contentAttributes.of(
+      allowed ? { 'aria-describedby': keyboardHelpID } : {},
+    ),
   ];
   const selector = languageSelector(
     (effect) => view?.dispatch({ effects: effect }),
@@ -357,3 +361,7 @@
   style:--editor-font-size={`${preferences.fontSize}px`}
   style:--editor-font-family={`"${preferences.fontFamily}", var(--mono)`}
 ></div>
+<span id={keyboardHelpID} hidden>
+  Tab indents. Shift plus Tab removes an indent. Press Escape, then Tab to move
+  focus out of the editor.
+</span>

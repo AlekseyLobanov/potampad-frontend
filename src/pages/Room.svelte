@@ -78,14 +78,10 @@
   const visibleRun = $derived(
     execution.showActive ? execution.active : undefined,
   );
-  const visibleOutput = $derived(
-    preparingRun || runDiagnostic ? undefined : execution.output,
-  );
   const runParticipantID = $derived(
     visibleRun?.participant_id ??
-      (preparingRun || runDiagnostic
-        ? participantID
-        : visibleOutput?.participant_id),
+      execution.output?.participant_id ??
+      (preparingRun || runDiagnostic ? participantID : undefined),
   );
   const runtimeLanguage = $derived.by(() => {
     const language = room?.document.language;
@@ -512,6 +508,9 @@
         executionEventSeq = event.event_seq;
         runDiagnostic = '';
         if (!execution.enabled) executionController?.cancel();
+        return;
+      case 'execution.started':
+        runDiagnostic = '';
         return;
       case 'execution.finished':
         if (typeof event.payload.run_id === 'string')
@@ -995,7 +994,7 @@
           <RunOutput
             preparing={preparingRun}
             running={Boolean(visibleRun)}
-            result={visibleOutput}
+            result={execution.output}
             author={runParticipantID ? runAuthor(runParticipantID) : ''}
             participantID={runParticipantID}
             diagnostic={runDiagnostic}

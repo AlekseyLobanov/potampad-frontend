@@ -40,7 +40,7 @@
     canCreate &&
       !creating &&
       Boolean(displayName.trim()) &&
-      (!caps?.alias.allow_custom || Boolean(roomAlias)),
+      (!caps?.suggested_room_alias || Boolean(roomAlias)),
   );
 
   onMount(() => {
@@ -100,7 +100,7 @@
     } catch (error) {
       if (lifetime.signal.aborted) return;
       if (error instanceof ApiError && error.code === 'alias_taken')
-        createError = caps.alias.allow_custom
+        createError = roomAlias
           ? 'This room alias is already in use. Choose another alias.'
           : 'A room alias could not be generated. Try again.';
       else if (error instanceof ApiError && error.status === 403) {
@@ -166,7 +166,7 @@
               disabled={!canCreate || creating}
               autocomplete="off"
               aria-describedby="alias-hint"
-              required
+              required={Boolean(caps.suggested_room_alias)}
             />
             <svg
               class="icon"
