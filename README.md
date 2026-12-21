@@ -73,6 +73,13 @@ database afterwards to remove rooms left by the other scenarios.
 BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" make e2e
 ```
 
+GitHub and GitLab run `npm ci` and `make check`. GitHub submits LCOV to
+Coveralls. GitLab retains the bundle and LCOV for one week. Each provider
+runs a separate compatibility job with another npm install, a build of
+`syncprobe` from a pinned public server revision, and the targeted Vitest
+run. Chromium runs locally until a public backend supports presence for
+clients using pure HTTP polling and the full matrix passes.
+
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)
 here. For deployment, protocol or storage issues, use the
 [main tracker](https://github.com/AlekseyLobanov/potampad/issues).

@@ -8,9 +8,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -24,11 +29,26 @@ jobs:
           go-version-file: runtime/yaegi/go.mod
           cache-dependency-path: runtime/yaegi/go.sum
       - run: npm ci
-      - run: npm run check
-      - run: npm run coverage
-      - run: npm run build
+      - run: make check
       - name: Send coverage to Coveralls
         uses: coverallsapp/github-action@v2
         with:
           file: coverage/lcov.info
           format: lcov
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: runtime/yaegi/go.mod
+          cache-dependency-path: runtime/yaegi/go.sum
+      - run: npm ci
+      - run: sh scripts/ci-compat.sh
