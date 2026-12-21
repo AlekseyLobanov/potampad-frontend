@@ -337,12 +337,14 @@ def run_admin(browser, base, alias, history_policy, regression_alias, token):
         assert response.ok
         return next((room for room in response.json()["rooms"] if room["alias"] == want), None)
 
+    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_role("button", name="Room creation", exact=True).click()
     public = page.get_by_label("Public room creation")
     expect(public).to_be_checked()
     try:
         public.uncheck()
-        page.get_by_role("button", name="Save settings").click()
-        expect(page.get_by_text("Settings saved.", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Save changes (1)").click()
+        expect(page.get_by_text("Changes saved", exact=True)).to_be_visible()
         visitor = browser.new_page()
         visitor.goto(base)
         expect(visitor.get_by_role("button", name="Create room")).to_be_disabled()
@@ -363,6 +365,7 @@ def run_admin(browser, base, alias, history_policy, regression_alias, token):
         denied = admin.request.patch(f"{expiring_endpoint}/document", headers=headers,
                                      data={"language": "go", "expected_event_seq": 1})
         assert denied.status == 403, f"Delegated edit returned {denied.status}"
+        page.get_by_role("button", name="Rooms", exact=True).click()
         page.get_by_label("Search by alias").fill(alias)
         page.get_by_role("button", name="Search", exact=True).click()
         row = page.get_by_role("row").filter(has=page.get_by_role("rowheader", name=alias, exact=True))
