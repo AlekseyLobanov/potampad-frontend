@@ -543,3 +543,59 @@ it('reads the polling roster independently of durable pages and stops on close',
   await vi.advanceTimersByTimeAsync(5000);
   expect(reads).toBe(1);
 });
+
+it('waits for WS admission and reports room_full without a request_id', async () => {
+  const { connected, options } = open();
+  fetchMock.mockResolvedValue(Response.json({ clients: [] }));
+  const socket = Socket.instances[0];
+  socket.onopen?.();
+  const connection = await connected;
+  const admitted = vi.fn();
+  const admission = connection.admit?.(lifetime.signal).then(admitted);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(admitted).not.toHaveBeenCalled();
+  socket.message(JSON.stringify({ error: { code: 'room_full' } }));
+  await admission?.catch(() => undefined);
+  expect(options.onClose).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: 'room_full', status: 429 }),
+  );
+  expect(Source.instances).toHaveLength(0);
+});
+
+it.each([false, true])(
+  'requires an HTTP registration after failed streams (forceSSE=%s)',
+  async (forceSSE) => {
+    const { connected } = open(forceSSE);
+    Socket.instances[0]?.onerror?.();
+    await Promise.resolve();
+    Source.instances[0].onerror?.();
+    const connection = await connected;
+    fetchMock.mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'room_full' } },
+        { status: 429, headers: { 'Retry-After': '4' } },
+      ),
+    );
+    await expect(connection.admit?.(lifetime.signal)).rejects.toMatchObject({
+      code: 'room_full',
+      retryAfterMs: 4000,
+    });
+    expect(fetchMock.mock.calls[0][0]).toMatch(/presence\/polling$/);
+    connection.close();
+  },
+);
+
+it('keeps polling durable events when the legacy API has no admission route', async () => {
+  const { connection, options } = await openHTTP();
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json({ error: { code: 'not_found' } }, { status: 404 }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ events: [durable], next_event_seq: 5, has_more: false }),
+    );
+  await expect(connection.admit?.(lifetime.signal)).resolves.toBe('read-only');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(options.onEvent).toHaveBeenCalledExactlyOnceWith(durable);
+  expect(options.onClose).not.toHaveBeenCalled();
+});

@@ -441,7 +441,11 @@
   function onSyncStatus(value: SyncStatus) {
     syncStatus = value;
     if (value === 'Synced' || value === 'Saving') syncStarted = true;
-    else executionController?.cancel();
+    else {
+      if (value === 'Room is full' || value === 'Read-only')
+        syncStarted = false;
+      executionController?.cancel();
+    }
     if (value === 'Closed') showClosed(undefined);
   }
 
@@ -845,7 +849,7 @@
               <p class="execution-error error" role="alert">{executionError}</p>
             {/if}
           {/if}
-          {#if syncStatus === 'Sync error' || syncStatus === 'Update required' || syncStatus === 'Offline · pending' || room?.room.status === 'closed'}
+          {#if syncStatus === 'Sync error' || syncStatus === 'Update required' || syncStatus === 'Offline · pending' || syncStatus === 'Room is full' || syncStatus === 'Read-only' || room?.room.status === 'closed'}
             <button
               type="button"
               class="ghost"
@@ -1021,7 +1025,11 @@
               : role === 'delegated_reviewer'
                 ? 'Read-only'
                 : syncStatus}</span
-          >{#if online}<span>{online} online</span>{/if}<span class="spacer"
+          >{#if syncStatus === 'Room is full'}
+            <button type="button" onclick={() => editor?.retryAdmission()}>
+              Retry connection
+            </button>
+          {/if}{#if online}<span>{online} online</span>{/if}<span class="spacer"
           ></span>
           <span class="document-size"
             >{summary.lines}

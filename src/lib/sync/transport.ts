@@ -4,6 +4,7 @@ import type { DurableEvent, Push, Receipt, SyncPage } from './consumer';
 
 export interface Connection {
   kind?: 'ws' | 'sse' | 'http';
+  admit?(signal: AbortSignal): Promise<void | 'read-only'>;
   push(batch: Push, signal: AbortSignal): Promise<Receipt>;
   presence?(update: PresenceUpdate, signal: AbortSignal): Promise<void>;
   close(): void;
@@ -22,6 +23,10 @@ export interface StreamOptions {
 }
 
 export class SyncProtocolError extends Error {}
+
+export function isRoomFull(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === 'room_full';
+}
 
 export type PresenceNotice =
   | { type: 'presence.updated' | 'presence.joined'; payload: PresenceEntry }
@@ -109,6 +114,47 @@ export function browserTransport(
       ...jsonBody(update),
     });
 
+  function streamAdmission() {
+    const ready = new AbortController();
+    const closed = new AbortController();
+    return {
+      confirm(entry: PresenceEntry | undefined) {
+        if (entry?.client?.client_id === clientID) ready.abort();
+      },
+      close: () => closed.abort(),
+      async admit(signal: AbortSignal) {
+        if (ready.signal.aborted) return;
+        // An existing client may reconnect without another joined notice.
+        // The roster is also supported by backends predating polling admission.
+        const check = AbortSignal.any([
+          signal,
+          closed.signal,
+          ready.signal,
+          AbortSignal.timeout(5000),
+        ]);
+        try {
+          const result = await request<{ clients: PresenceEntry[] }>(
+            `${room}/presence`,
+            { signal: check },
+          );
+          if (
+            result.clients.some((entry) => entry.client.client_id === clientID)
+          )
+            return;
+          await new Promise<never>((_, reject) => {
+            if (check.aborted) reject(check.reason);
+            else
+              check.addEventListener('abort', () => reject(check.reason), {
+                once: true,
+              });
+          });
+        } catch (error) {
+          if (!ready.signal.aborted || signal.aborted) throw error;
+        }
+      },
+    };
+  }
+
   function openSSE(options: StreamOptions): Promise<Connection> {
     const { cursor, signal, onClose, onEvent } = options;
     return new Promise((resolve, reject) => {
@@ -118,10 +164,12 @@ export function browserTransport(
       }
       const source = new EventSource(`/api/v1${cursorPath(cursor, 'events')}`);
       const listeners = new AbortController();
+      const admission = streamAdmission();
       let opened = false;
       function finish() {
         if (listeners.signal.aborted) return false;
         listeners.abort();
+        admission.close();
         signal.removeEventListener('abort', finish);
         source.onopen = source.onerror = source.onmessage = null;
         source.close();
@@ -148,9 +196,18 @@ export function browserTransport(
         opened = true;
         resolve({
           kind: 'sse',
+          admit: admission.admit,
           push: httpPush,
           close: finish,
-          presence: httpPresence,
+          presence: async (update, commandSignal) => {
+            try {
+              await httpPresence(update, commandSignal);
+            } catch (error) {
+              if (isRoomFull(error) && finish() && !signal.aborted)
+                onClose(error);
+              throw error;
+            }
+          },
         });
       };
       source.onerror = failure;
@@ -183,6 +240,8 @@ export function browserTransport(
             if (signal.aborted) return;
             try {
               const parsed = JSON.parse(event.data);
+              if (type !== 'presence.left')
+                admission.confirm(parsed.payload ?? parsed);
               options.onPresence?.({
                 type,
                 payload: parsed.payload ?? parsed,
@@ -209,6 +268,7 @@ export function browserTransport(
       );
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(url);
+      const admission = streamAdmission();
       let opened = false;
       let closed = false;
       const pending = new Map<
@@ -219,17 +279,19 @@ export function browserTransport(
         }
       >();
 
-      function finish() {
+      function finish(
+        error = signal.reason ?? new Error('WebSocket disconnected'),
+      ) {
         if (closed) return false;
         closed = true;
-        signal.removeEventListener('abort', finish);
+        signal.removeEventListener('abort', abort);
         socket.onopen =
           socket.onerror =
           socket.onclose =
           socket.onmessage =
             null;
         socket.close();
-        const error = signal.reason ?? new Error('WebSocket disconnected');
+        admission.close();
         for (const command of pending.values()) command.reject(error);
         pending.clear();
         if (!opened) reject(error);
@@ -288,10 +350,17 @@ export function browserTransport(
           }),
         );
       };
-      signal.addEventListener('abort', finish, { once: true });
+      const abort = () => finish();
+      signal.addEventListener('abort', abort, { once: true });
       socket.onopen = () => {
         opened = true;
-        resolve({ kind: 'ws', push, close: finish, presence });
+        resolve({
+          kind: 'ws',
+          admit: admission.admit,
+          push,
+          close: finish,
+          presence,
+        });
       };
       socket.onerror = failure;
       socket.onclose = failure;
@@ -313,6 +382,8 @@ export function browserTransport(
           return;
         }
         if (presenceTypes.some((type) => type === message.type)) {
+          if (message.type !== 'presence.left')
+            admission.confirm(message.payload);
           options.onPresence?.(message as PresenceNotice);
           return;
         }
@@ -322,6 +393,18 @@ export function browserTransport(
         ) {
           finish();
           options.onAccessClosed();
+          return;
+        }
+        if (message.error?.code === 'room_full') {
+          const error = new ApiError(
+            429,
+            'room_full',
+            'Room participant limit reached',
+            typeof message.error.details?.retry_after_ms === 'number'
+              ? message.error.details.retry_after_ms
+              : undefined,
+          );
+          if (finish(error) && opened) onClose(error);
           return;
         }
         const command = pending.get(message.request_id);
@@ -373,6 +456,35 @@ export function browserTransport(
       pending = undefined;
     }
 
+    async function register(signal: AbortSignal) {
+      const result = await request<{ polling_id: string }>(
+        `${room}/presence/polling`,
+        { method: 'POST', signal, ...jsonBody({ client_id: clientID }) },
+      );
+      signal.throwIfAborted();
+      if (typeof result?.polling_id === 'string' && result.polling_id)
+        pollingID = result.polling_id;
+    }
+
+    async function admit() {
+      try {
+        await register(signal);
+      } catch (error) {
+        if (
+          error instanceof ApiError &&
+          error.status === 404 &&
+          error.code === 'not_found'
+        ) {
+          // Older servers offer durable polling without editor admission.
+          presenceDisabled = true;
+          return 'read-only' as const;
+        }
+        throw error;
+      }
+      if (!pollingID)
+        throw new SyncProtocolError('Polling registration has no generation');
+    }
+
     async function sendPresence() {
       if (!pending || sending || retryTimer !== undefined || signal.aborted)
         return;
@@ -398,21 +510,12 @@ export function browserTransport(
       let sent: typeof pending | undefined;
       try {
         if (!pollingID) {
-          const result = await request<{ polling_id: string }>(
-            `${room}/presence/polling`,
-            {
-              method: 'POST',
-              signal: registrationSignal,
-              ...jsonBody({ client_id: clientID }),
-            },
-          );
-          if (registrationSignal.aborted) return;
-          if (typeof result?.polling_id !== 'string' || !result.polling_id) {
+          await register(registrationSignal);
+          if (!pollingID) {
             presenceDisabled = true;
             pending = undefined;
             return;
           }
-          pollingID = result.polling_id;
         }
 
         sent = pending;
@@ -426,6 +529,11 @@ export function browserTransport(
       } catch (error) {
         if (signal.aborted || (sent?.signal ?? registrationSignal).aborted)
           return;
+        if (isRoomFull(error)) {
+          close();
+          options.onClose(error);
+          return;
+        }
         if (terminalPresenceError(error)) {
           presenceDisabled = true;
           pending = undefined;
@@ -518,7 +626,7 @@ export function browserTransport(
     options.signal.addEventListener('abort', close, { once: true });
     timer = setTimeout(poll, 0);
     if (options.onPresenceSnapshot) rosterTimer = setTimeout(pollRoster, 0);
-    return { kind: 'http', push: httpPush, close, presence };
+    return { kind: 'http', admit, push: httpPush, close, presence };
   }
 
   return {
@@ -535,7 +643,7 @@ export function browserTransport(
         try {
           return await openSocket(options);
         } catch (error) {
-          if (options.signal.aborted) throw error;
+          if (options.signal.aborted || isRoomFull(error)) throw error;
         }
       }
       try {

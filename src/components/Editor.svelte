@@ -379,6 +379,10 @@
     });
   });
 
+  export function retryAdmission() {
+    liveController?.retryAdmission();
+  }
+
   export function flushForRun(signal: AbortSignal) {
     const current = liveController;
     if (!current) return Promise.reject(new Error('The editor is unavailable'));

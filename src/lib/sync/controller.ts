@@ -11,6 +11,7 @@ import {
   type WireEdit,
 } from './consumer';
 import {
+  isRoomFull,
   SyncProtocolError,
   type Connection,
   type PresenceNotice,
@@ -24,6 +25,8 @@ export type SyncStatus =
   | 'Reconnecting'
   | 'Offline · pending'
   | 'Closed'
+  | 'Room is full'
+  | 'Read-only'
   | 'Sync error'
   | 'Update required';
 
@@ -72,6 +75,8 @@ export class SyncController {
   private healthySince?: number;
   private stopped = false;
   private offline = false;
+  private editBlocked = false;
+  private roomFull = false;
   private useSSE = false;
   private triedWebSocket = false;
   private staleBase?: number;
@@ -101,7 +106,7 @@ export class SyncController {
 
   dispatch(transaction: Transaction): boolean {
     if (transaction.docChanged) {
-      if (this.stopped) return false;
+      if (this.stopped || this.editBlocked) return false;
       const { maxDocumentBytes, policy } = this.options;
       const oversized =
         maxDocumentBytes !== undefined &&
@@ -148,14 +153,19 @@ export class SyncController {
   consume(event: DurableEvent): void {
     if (this.stopped) return;
     try {
-      if (!this.applyEvent(event)) void this.reconnect();
+      if (!this.applyEvent(event)) {
+        // A stream can deliver events while its admission check is pending.
+        // Retire that recovery so a new one can read the missing events.
+        if (this.recovery) this.retry();
+        else void this.reconnect();
+      }
     } catch {
       this.stop('Sync error');
     }
   }
 
   reconnect(): Promise<void> {
-    if (this.stopped || this.offline) return Promise.resolve();
+    if (this.stopped || this.offline || this.roomFull) return Promise.resolve();
     const remaining = this.retryAt - performance.now();
     if (remaining > 0) {
       this.scheduleRecovery(remaining);
@@ -170,6 +180,29 @@ export class SyncController {
     return this.recovery;
   }
 
+  retryAdmission(): void {
+    if (
+      !this.roomFull ||
+      this.stopped ||
+      this.offline ||
+      this.retryTimer !== undefined
+    )
+      return;
+    const remaining = this.retryAt - performance.now();
+    if (remaining > 0) {
+      this.retryTimer = setTimeout(
+        () => {
+          this.retryTimer = undefined;
+          this.retryAdmission();
+        },
+        Math.min(Math.ceil(remaining), maxTimerDelay),
+      );
+      return;
+    }
+    this.roomFull = false;
+    void this.reconnect();
+  }
+
   confirmedDocument(): ConfirmedDocument | undefined {
     if (
       !this.connection ||
@@ -177,6 +210,7 @@ export class SyncController {
       this.lifetime.signal.aborted ||
       this.stopped ||
       this.offline ||
+      this.editBlocked ||
       this.inFlight ||
       this.pending()
     )
@@ -191,6 +225,8 @@ export class SyncController {
 
   flushForRun(signal: AbortSignal): Promise<ConfirmedDocument> {
     signal.throwIfAborted();
+    if (this.editBlocked)
+      return Promise.reject(new Error('The editor is read-only'));
     const stable = this.confirmedDocument();
     if (stable) return Promise.resolve(stable);
     const connectionSignal = this.lifetime?.signal;
@@ -230,9 +266,10 @@ export class SyncController {
       void (this.recovery ?? Promise.resolve()).then(() => this.reconnect());
     } else {
       this.disconnect();
-      this.options.onStatus(
-        this.pending() ? 'Offline · pending' : 'Reconnecting',
-      );
+      if (!this.roomFull)
+        this.options.onStatus(
+          this.pending() ? 'Offline · pending' : 'Reconnecting',
+        );
     }
   }
 
@@ -289,7 +326,7 @@ export class SyncController {
       this.clearTimer();
       this.inFlight = undefined;
       this.acknowledged = undefined;
-      if (this.connection) {
+      if (this.connection && !this.editBlocked) {
         this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
         if (this.pending() || this.boundaryRevision !== undefined)
           this.schedule(this.options.policy.batch_interval_ms, () =>
@@ -394,14 +431,20 @@ export class SyncController {
         },
         onPresenceSnapshot: this.options.onPresenceSnapshot,
       });
+      const admission = !signal.aborted && (await connection.admit?.(signal));
       if (signal.aborted) {
         connection.close();
         return;
       }
       this.connection = connection;
+      this.editBlocked = admission === 'read-only';
       if (connection.kind !== 'http') this.healthySince = performance.now();
       if (this.triedWebSocket && connection.kind === 'sse')
         this.measurements?.fallback();
+      if (this.editBlocked) {
+        this.options.onStatus('Read-only');
+        return;
+      }
       this.options.onStatus(this.pending() ? 'Saving' : 'Synced');
       if (this.pending() || this.boundaryRevision !== undefined)
         this.schedule(this.options.policy.batch_interval_ms, () => this.pump());
@@ -535,7 +578,7 @@ export class SyncController {
   private pump(): void {
     const connection = this.connection;
     const signal = this.lifetime?.signal;
-    if (!connection || !signal || signal.aborted) return;
+    if (!connection || !signal || signal.aborted || this.editBlocked) return;
     if (this.boundaryRevision !== undefined && !this.inFlight) {
       this.flushBoundary(this.boundaryRevision, signal);
       return;
@@ -588,6 +631,15 @@ export class SyncController {
   }
 
   private retry(error?: unknown): void {
+    if (isRoomFull(error)) {
+      this.roomFull = true;
+      this.editBlocked = true;
+      this.retryAt =
+        performance.now() + Math.max(1000, error.retryAfterMs ?? 0);
+      this.disconnect();
+      this.options.onStatus('Room is full');
+      return;
+    }
     if (error instanceof SyncProtocolError) {
       this.stop('Sync error');
       return;

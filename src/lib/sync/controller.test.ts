@@ -679,3 +679,95 @@ describe('recovery backoff', () => {
     test.controller.dispose();
   });
 });
+
+it('keeps pending through room_full, respects Retry-After and retries the same batch', async () => {
+  const test = rig();
+  await test.controller.reconnect();
+  test.push
+    .mockRejectedValueOnce(new ApiError(429, 'room_full', 'Full', 3000))
+    .mockImplementation(() => new Promise(() => {}));
+  test.edit('!');
+  await vi.advanceTimersByTimeAsync(10);
+  expect(test.statuses.at(-1)).toBe('Room is full');
+  expect(test.controller.confirmedDocument()).toBeUndefined();
+  test.edit('?');
+  expect(test.state().doc.toString()).toBe('x!');
+  expect(sendableUpdates(test.state())).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(test.connect).toHaveBeenCalledTimes(1);
+  test.controller.retryAdmission();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(test.connect).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(test.receipt).toHaveBeenCalledWith(
+    test.push.mock.calls[0][0],
+    expect.any(AbortSignal),
+  );
+  expect(test.statuses.at(-1)).toBe('Saving');
+  await vi.advanceTimersByTimeAsync(10);
+  const batch = test.push.mock.calls[1][0];
+  expect(batch).toBe(test.push.mock.calls[0][0]);
+  test.receivers[1].onEvent(echo(batch, 2));
+  expect(sendableUpdates(test.state())).toHaveLength(0);
+  expect(test.state().doc.toString()).toBe('x!');
+  expect(test.statuses.at(-1)).toBe('Synced');
+  test.controller.dispose();
+});
+
+it('recovers a stream gap that arrives before admission has finished', async () => {
+  const test = rig();
+  let confirm!: () => void;
+  const admission = new Promise<void>((resolve) => {
+    confirm = resolve;
+  });
+  test.connect.mockImplementationOnce(async (options) => {
+    test.receivers.push(options);
+    return {
+      kind: 'ws',
+      admit: () => admission,
+      close: vi.fn(),
+      push: test.push,
+    };
+  });
+
+  const first = test.controller.reconnect();
+  await vi.advanceTimersByTimeAsync(0);
+  test.receivers[0].onEvent({
+    protocol_version: 1,
+    type: 'participant.renamed',
+    event_seq: 3,
+    recorded_at: '2026-12-19T10:00:00Z',
+    payload: { display_name: 'Sam' },
+  });
+  confirm();
+  await first;
+  expect(test.statuses).not.toContain('Synced');
+  await vi.advanceTimersByTimeAsync(750);
+  expect(test.catchUp.mock.calls.map(([cursor]) => cursor)).toEqual([1, 1]);
+  expect(test.statuses.at(-1)).toBe('Synced');
+  test.controller.dispose();
+});
+
+it('continues reading on a legacy HTTP connection without enabling edits or Run', async () => {
+  const test = rig();
+  test.connect.mockImplementationOnce(async (options) => {
+    test.receivers.push(options);
+    return {
+      kind: 'http',
+      admit: async () => 'read-only' as const,
+      close: vi.fn(),
+      push: test.push,
+    };
+  });
+
+  await test.controller.reconnect();
+  expect(test.statuses.at(-1)).toBe('Read-only');
+  expect(test.controller.confirmedDocument()).toBeUndefined();
+  await expect(
+    test.controller.flushForRun(new AbortController().signal),
+  ).rejects.toThrow();
+  test.edit('!');
+  expect(test.state().doc.toString()).toBe('x');
+  expect(test.push).not.toHaveBeenCalled();
+  test.controller.dispose();
+});
