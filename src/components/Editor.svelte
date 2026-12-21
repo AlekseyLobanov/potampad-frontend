@@ -93,7 +93,8 @@
     let seq = 0;
     let pendingPresence: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
-    let snapshotPending = false;
+    let snapshotRequest: Promise<void> | undefined;
+    let authorRetry: ReturnType<typeof setTimeout> | undefined;
     let presenceEpoch = 0;
     let connected = false;
 
@@ -140,9 +141,14 @@
       }, policy.update_interval_ms);
     }
 
-    async function readPresence() {
-      if (snapshotPending || !connected || lifetime.signal.aborted) return;
-      snapshotPending = true;
+    function readPresence() {
+      if (lifetime.signal.aborted) return;
+      return (snapshotRequest ??= fetchPresence().finally(() => {
+        snapshotRequest = undefined;
+      }));
+    }
+
+    async function fetchPresence() {
       const requestEpoch = presenceEpoch;
       try {
         const result = await request<{ clients: PresenceEntry[] }>(
@@ -159,9 +165,30 @@
         }
       } catch {
         /* The edit stream remains usable without a presence snapshot. */
-      } finally {
-        snapshotPending = false;
       }
+    }
+
+    async function refreshRunAuthor(participantID: string) {
+      if (
+        authorRetry !== undefined ||
+        roster.hasParticipant(participantID, performance.now())
+      )
+        return;
+      await readPresence();
+      if (
+        lifetime.signal.aborted ||
+        authorRetry !== undefined ||
+        roster.hasParticipant(participantID, performance.now())
+      )
+        return;
+      // The durable start can arrive before the first ephemeral presence.
+      authorRetry = setTimeout(
+        () => {
+          authorRetry = undefined;
+          void readPresence();
+        },
+        Math.max(250, policy.update_interval_ms),
+      );
     }
 
     async function sendBoundary(
@@ -275,6 +302,11 @@
                 base_revision + index + 1,
                 ChangeSet.fromJSON(edit.changes),
               );
+          } else if (
+            event.type === 'execution.started' &&
+            typeof event.payload.participant_id === 'string'
+          ) {
+            void refreshRunAuthor(event.payload.participant_id);
           }
           renderPeers();
           onDurableEvent(event);
@@ -296,7 +328,7 @@
     const heartbeat = connect
       ? setInterval(() => {
           publishPresence();
-          void readPresence();
+          if (connected) void readPresence();
           renderPeers();
         }, policy.heartbeat_interval_ms)
       : undefined;
@@ -316,6 +348,7 @@
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (heartbeat !== undefined) clearInterval(heartbeat);
       if (pendingPresence !== undefined) clearTimeout(pendingPresence);
+      if (authorRetry !== undefined) clearTimeout(authorRetry);
       controller?.dispose();
       if (liveController === controller) liveController = undefined;
       selector.dispose();
