@@ -581,6 +581,7 @@
   }
 
   async function hideHistory() {
+    historyView.cancelPanelSelection();
     reviewOpen = false;
     await tick();
     historyButton?.focus();
@@ -1019,13 +1020,14 @@
             intervals={timelineExtra?.intervals}
             select={(revision, event) => {
               reviewReset++;
-              void historyView.selectRevision(revision, event);
+              void historyView.selectRevision(revision, event, true);
             }}
             selectRun={(run) => {
               reviewReset++;
               void historyView.selectRun(
                 run,
                 reviewTimeline?.through_event_seq,
+                true,
               );
             }}
           />
@@ -1294,31 +1296,9 @@
             (reviewClock = { status, receivedAt: performance.now() })}
           canWriteNotes={role === 'reviewer'}
           canCreateNote={review.kind === 'revision'}
+          acceptCut={(cut, signal) =>
+            void historyView.refreshSelectedRun(cut.through_event_seq, signal)}
           showTimeline={(data, runs, extra) => {
-            const previousRun = historyView.activeRun;
-            if (
-              data &&
-              previousRun &&
-              !previousRun.finished_at &&
-              reviewTimeline?.through_event_seq !== data.through_event_seq
-            ) {
-              void historyRunAt(
-                alias,
-                lifetime.signal,
-                data.through_event_seq,
-                previousRun,
-              )
-                .then((fresh) => {
-                  if (
-                    fresh &&
-                    historyView.activeRun === previousRun &&
-                    reviewTimeline?.through_event_seq === data.through_event_seq
-                  ) {
-                    void historyView.selectRun(fresh);
-                  }
-                })
-                .catch(() => undefined);
-            }
             timelineExtra = extra;
             reviewTimeline = data;
             timelineRuns = runs;
@@ -1340,8 +1320,9 @@
             ? review.document.event_seq
             : undefined}
           select={(revision, event) =>
-            historyView.selectRevision(revision, event)}
-          selectRun={(run, through) => historyView.selectRun(run, through)}
+            historyView.selectRevision(revision, event, true)}
+          selectRun={(run, through) =>
+            historyView.selectRun(run, through, true)}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}
           hide={() => void hideHistory()}

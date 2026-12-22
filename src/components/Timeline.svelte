@@ -194,7 +194,11 @@
 
 <svelte:window onresize={() => (tip = undefined)} />
 
-<section class="timeline" aria-label="History timeline">
+<section
+  class="timeline"
+  aria-label="History timeline"
+  data-last-revision={data.size.at(-1)?.revision}
+>
   <div class="timeline-head">
     <div class="legend">
       <button

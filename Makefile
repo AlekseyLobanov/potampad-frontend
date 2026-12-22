@@ -56,7 +56,7 @@ test-compat:
 	@case "$${SYNC_PROBE:-}" in /*) ;; *) printf '%s\n' 'Set SYNC_PROBE to the absolute path of an executable syncprobe.' >&2; exit 1 ;; esac
 	@test -f "$$SYNC_PROBE" && test -x "$$SYNC_PROBE" || { printf '%s\n' 'SYNC_PROBE must be an executable file.' >&2; exit 1; }
 	$(NPM) test -- src/lib/sync/simulation.test.ts
-e2e_smoke := editor history_run
+e2e_smoke := editor history_run review_live
 e2e_collaboration := river:ws-fallback river:sse
 e2e_execution := execution:ws execution:sse
 e2e_http := polling execution:http

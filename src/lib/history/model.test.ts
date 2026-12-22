@@ -355,3 +355,143 @@ it('pins both cuts when changing detail and uses the next cursor only on load mo
   expect(notes.get('kind')).toBe('notes');
   expect(reviewListQuery('episodes', '').has('through_event_seq')).toBe(false);
 });
+
+it('refreshes only the selected run at the accepted cut and caches the result', async () => {
+  const running = recordedRun('running', 3);
+  const finished: HistoryRun = {
+    ...running,
+    finished_at: '2026-12-19T10:00:02Z',
+    status: 'completed',
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'hello',
+      stderr: '',
+      duration_ms: 2,
+    },
+  };
+  const readRun = vi.fn().mockResolvedValue(finished);
+  const read = vi.fn(async () => runDocument(running));
+  const show = vi.fn();
+  const model = new HistoryModel(
+    { read, readRun, close: async () => closed },
+    show,
+  );
+  const panel = new AbortController();
+  await model.selectRun(running, 3);
+  await model.refreshSelectedRun(3, panel.signal);
+  expect(readRun).not.toHaveBeenCalled();
+  await model.refreshSelectedRun(6, panel.signal);
+  expect(readRun).toHaveBeenCalledExactlyOnceWith(
+    running,
+    6,
+    expect.any(AbortSignal),
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(running),
+    run: finished,
+  });
+  await model.selectRun({ ...finished, result: null }, 6);
+  expect(readRun).toHaveBeenCalledTimes(1);
+  await model.selectRun(running, 3);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(running),
+    run: running,
+  });
+});
+
+it.each(['newer cut', 'other run', 'Live', 'Final', 'hide'] as const)(
+  'ignores a late result after %s',
+  async (change) => {
+    const running = recordedRun('running', 3);
+    const finished: HistoryRun = {
+      ...running,
+      finished_at: '2026-12-19T10:00:02Z',
+      result: {
+        run_id: 'running',
+        status: 'completed',
+        stdout: 'hello',
+        stderr: '',
+        duration_ms: 2,
+      },
+    };
+    const delayed = deferred<HistoryRun>();
+    const readRun = vi
+      .fn()
+      .mockImplementationOnce(() => delayed.promise)
+      .mockResolvedValue(running);
+    const show = vi.fn();
+    const model = new HistoryModel(
+      {
+        read: async (id, _, event) => ({
+          ...revision(id),
+          event_seq: event ?? id + 1,
+        }),
+        readRun,
+        close: async () => closed,
+      },
+      show,
+    );
+    const panel = new AbortController();
+    await model.selectRun(running, 3);
+    const refresh = model.refreshSelectedRun(5, panel.signal);
+    switch (change) {
+      case 'newer cut':
+        await model.refreshSelectedRun(6, panel.signal);
+        break;
+      case 'other run':
+        await model.selectRun(recordedRun('other', 7), 7);
+        break;
+      case 'Live':
+        model.returnToLive();
+        break;
+      case 'Final':
+        await model.selectRevision(
+          closed.final_revision,
+          closed.final_event_seq,
+        );
+        break;
+      case 'hide':
+        panel.abort();
+        break;
+    }
+    const before = show.mock.calls.length;
+    delayed.resolve(finished);
+    await refresh;
+    expect(show).toHaveBeenCalledTimes(before);
+  },
+);
+
+it('cancels panel selections on hide without discarding a Final selection', async () => {
+  const panelRead = deferred<RoomDocument>();
+  const finalRead = deferred<RoomDocument>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(panelRead.promise)
+    .mockReturnValueOnce(finalRead.promise);
+  const show = vi.fn();
+  const model = new HistoryModel({ read, close: async () => closed }, show);
+  const panelSelection = model.selectRevision(1, undefined, true);
+  model.cancelPanelSelection();
+  panelRead.resolve(revision(1));
+  await expect(panelSelection).resolves.toBe(false);
+  expect(show).toHaveBeenLastCalledWith({ kind: 'live' });
+  const finalSelection = model.selectRevision(
+    closed.final_revision,
+    closed.final_event_seq,
+  );
+  model.cancelPanelSelection();
+  const finalDocument = {
+    ...revision(closed.final_revision),
+    event_seq: closed.final_event_seq,
+  };
+  finalRead.resolve(finalDocument);
+  await expect(finalSelection).resolves.toBe(true);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: finalDocument,
+  });
+});

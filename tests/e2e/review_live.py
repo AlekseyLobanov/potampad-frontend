@@ -1,0 +1,288 @@
+"""Live review under slow requests, large edit bursts and analytics failures."""
+import os
+import time
+import unittest
+from urllib.parse import parse_qs, urlparse
+
+from playwright.sync_api import Error, expect, sync_playwright
+
+from authors import finish_run, start_run
+from history_run import open_room, release_history_response
+
+
+class ReviewLive(unittest.TestCase):
+    def setUp(self):
+        playwright = sync_playwright().start()
+        self.addCleanup(playwright.stop)
+        browser = playwright.chromium.launch()
+        self.addCleanup(browser.close)
+        self.reviewer, self.participant, self.endpoint, self.headers, _ = open_room(
+            browser, os.environ["BASE_URL"].rstrip("/")
+        )
+        self.panel = self.reviewer.get_by_role("complementary", name="Room history")
+        self.timeline = self.reviewer.get_by_role("region", name="History timeline")
+        self.editor = self.participant.get_by_label("Code editor")
+        self.rows = self.panel.locator("[data-history-key]")
+
+    def button(self, name):
+        return self.panel.get_by_role("button", name=name, exact=True)
+
+    def first_edit(self):
+        self.editor.fill("one")
+        expect(self.timeline).to_have_attribute("data-last-revision", "1")
+        expect(self.button("Play")).to_be_visible()
+
+    def test_slow_details_make_progress_during_continuous_edits(self):
+        self.first_edit()
+        pending = []
+        delaying = True
+        patterns = ("**/history/analytics?*", "**/history/revisions?*")
+
+        def delay(route):
+            if delaying:
+                pending.append((time.monotonic() + 2, route, route.fetch()))
+            else:
+                route.continue_()
+
+        for pattern in patterns:
+            self.reviewer.route(pattern, delay)
+        self.panel.get_by_label("History detail").press("End")
+        start = time.monotonic()
+        last_step = -1
+        revision_count = 1
+        samples = []
+        while time.monotonic() - start < 10:
+            step = int((time.monotonic() - start) * 2)
+            if step != last_step:
+                self.editor.fill("edit" + str(step))
+                last_step = step
+                revision_count += 1
+                samples.append((
+                    self.timeline.get_attribute("data-last-revision", timeout=2500),
+                    self.button("Play").count(),
+                ))
+            while pending and pending[0][0] <= time.monotonic():
+                _, route, response = pending.pop(0)
+                route.fulfill(response=response)
+            self.reviewer.wait_for_timeout(50)
+
+        self.assertTrue(all(play == 1 for _, play in samples), samples)
+        self.assertGreater(len({revision for revision, _ in samples}), 2, samples)
+        self.assertEqual(
+            [int(revision) for revision, _ in samples],
+            sorted(int(revision) for revision, _ in samples),
+        )
+        delaying = False
+        for _, route, response in pending:
+            route.fulfill(response=response)
+        expect(self.rows.first).to_contain_text(f"Revision {revision_count} ")
+        expect(self.timeline).to_have_attribute("data-last-revision", str(revision_count))
+
+    def hold_response(self, pattern):
+        held = []
+        self.reviewer.route(pattern, lambda route: held.append((route, route.fetch())), times=1)
+        return held
+
+    def wait_for_held_response(self, held):
+        for _ in range(100):
+            if held:
+                return held[0]
+            self.reviewer.wait_for_timeout(50)
+        self.fail("No history request was intercepted")
+
+    def test_chart_and_playback_change_cuts_together(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        held = self.hold_response("**/history/revisions?*")
+        self.editor.fill("two words")
+        response = self.wait_for_held_response(held)
+        try:
+            expect(self.rows.first).to_contain_text("Revision 2 ")
+            expect(self.timeline).to_have_attribute("data-last-revision", "1")
+            expect(self.button("Play")).to_be_visible()
+            expect(self.panel.get_by_text("Updating history details…")).to_be_visible()
+        finally:
+            release_history_response(response)
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+
+    def test_returning_to_live_resumes_details_after_a_manual_selection(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        held = self.hold_response("**/history/analytics?*")
+        self.button("Refresh").click()
+        response = self.wait_for_held_response(held)
+        try:
+            self.editor.fill("two")
+            expect(self.rows.first).to_contain_text("Revision 2 ")
+            self.rows.first.click()
+            expect(self.reviewer.get_by_label("Historical code")).to_have_text("two")
+            expect(self.timeline).to_have_attribute("data-last-revision", "1")
+        finally:
+            release_history_response(response)
+        self.button("Live").click()
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+
+    def test_hiding_history_cancels_the_in_flight_revision_selection(self):
+        self.first_edit()
+        held = self.hold_response("**/history/revisions/1*")
+        self.rows.first.click()
+        response = self.wait_for_held_response(held)
+        try:
+            with self.reviewer.expect_event(
+                "requestfailed", predicate=lambda request: "/history/revisions/1" in request.url
+            ):
+                self.button("Hide history").click()
+        finally:
+            release_history_response(response)
+        expect(self.reviewer.get_by_label("Code editor")).to_be_editable()
+        expect(self.reviewer.get_by_label("Historical code")).to_have_count(0)
+
+    def test_metric_survives_live_update(self):
+        self.first_edit()
+        metric = self.timeline.get_by_role("button", name="Code size", exact=True)
+        for revision, code in enumerate(("two words", "a longer sentence", "short"), 2):
+            if revision == 2:
+                metric.press("Space")
+            self.editor.fill(code)
+            expect(self.timeline).to_have_attribute("data-last-revision", str(revision))
+            expect(metric).to_have_attribute("aria-pressed", "true")
+            expect(metric).to_be_focused()
+        expect(self.timeline.get_by_role("img", name="Document size by time")).to_be_visible()
+        metric.press("Enter")
+        expect(metric).to_have_attribute("aria-pressed", "false")
+        expect(self.timeline.get_by_role("img", name="Characters edited by time")).to_be_visible()
+
+    def test_keep_visible_revision_after_many_edits(self):
+        self.editor.press_sequentially("x" * 200)
+        expect(self.reviewer.get_by_label("Code editor")).to_have_text("x" * 200, timeout=15000)
+        self.button("Refresh").click()
+        expect(self.button("Refresh")).to_be_enabled()
+        self.panel.get_by_label("History detail").press("End")
+        expect(self.rows.first).to_contain_text("Revision 200 ")
+        self.panel.get_by_label("Author").select_option(label="Sam")
+
+        scroller = self.panel.locator(".review-content")
+
+        def anchor():
+            return scroller.evaluate("""el => {
+                const top = el.getBoundingClientRect().top;
+                const row = [...el.querySelectorAll('[data-history-key]')]
+                    .find(row => row.getBoundingClientRect().bottom > top);
+                return {key: row.dataset.historyKey, offset: row.getBoundingClientRect().top - top};
+            }""")
+
+        for _ in range(2):
+            self.button("Load more").click()
+        expect(self.rows).to_have_count(150)
+        requests = []
+        self.reviewer.on("request", lambda request: self.record_revision_list(request, requests))
+        head = 200
+        for count in (76, 1, 50, 51):
+            target = self.panel.locator('[data-history-key="114"]')
+            target.evaluate("row => row.scrollIntoView({block: 'start'})")
+            scroller.evaluate("el => el.scrollTop += 5")
+            before = anchor()
+            requests.clear()
+            self.editor.press_sequentially("y" * count)
+            head += count
+            expect(self.rows.first).to_contain_text(f"Revision {head} ", timeout=15000)
+            self.reviewer.wait_for_function("""before => {
+                const el = document.querySelector('.review-content');
+                const top = el.getBoundingClientRect().top;
+                const row = [...el.querySelectorAll('[data-history-key]')]
+                    .find(row => row.getBoundingClientRect().bottom > top);
+                return row?.dataset.historyKey === before.key &&
+                    Math.abs(row.getBoundingClientRect().top - top - before.offset) <= 3;
+            }""", arg=before)
+            windows = [query for query in requests if "anchor_item" in query]
+            cuts = {
+                (tuple(query["through_event_seq"]), tuple(query["through_review_seq"]))
+                for query in windows
+            }
+            self.assertTrue(windows)
+            self.assertEqual(len(windows), len(cuts), requests)
+            self.assertEqual(len(requests), 2 * len(cuts), requests)
+            print(f"Revision {head}: {before} → {anchor()}, two list requests per cut", flush=True)
+            gap = self.button("Load events between")
+            for _ in range(10):
+                if not gap.is_visible():
+                    break
+                gap.click()
+                expect(self.button("Refresh")).to_be_enabled()
+            expect(gap).to_have_count(0)
+            keys = self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))")
+            self.assertEqual(keys, list(range(head, head - len(keys), -1)))
+
+    @staticmethod
+    def record_revision_list(request, requests):
+        url = urlparse(request.url)
+        query = parse_qs(url.query)
+        if url.path.endswith("/history/list") and query.get("detail") == ["revisions"] and not query.get("kind") and not query.get("after_item"):
+            requests.append(query)
+
+    def exercise_selected_run_without_chart(self, timeout):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Running")
+        card.click()
+        expect(self.reviewer.get_by_label("Historical code")).to_be_visible()
+
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        pattern = "**/history/analytics?*"
+        held = []
+
+        def intercept(route):
+            if timeout:
+                held.append(route)
+            else:
+                route.fulfill(status=503)
+
+        feeds = []
+        self.reviewer.on("request", lambda request: feeds.append(request) if "/history/feed?" in request.url else None)
+        self.reviewer.route(pattern, intercept)
+        self.button("Refresh").click()
+        stdout = self.reviewer.get_by_label("Standard output")
+        expect(card).to_contain_text("Completed")
+        expect(stdout).to_have_text("hello", timeout=5000)
+        expect(self.panel.get_by_text("Unavailable: Timeline", exact=False)).to_be_visible(timeout=12500)
+        self.assertEqual(len(feeds), 1)
+        for route in held:
+            try:
+                route.abort()
+            except Error:
+                pass  # The client already timed out.
+        self.reviewer.unroute(pattern, intercept)
+        self.button("Live").click()
+        card.click()
+        expect(stdout).to_have_text("hello")
+        self.assertEqual(len(feeds), 1)
+
+    def test_refresh_completion_updates_a_run_selected_during_the_list_request(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Running")
+        self.reviewer.route("**/session", lambda route: route.fulfill(status=503))
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        held = self.hold_response("**/history/list?detail=episodes*")
+        self.button("Refresh").click()
+        response = self.wait_for_held_response(held)
+        try:
+            card.click()
+            expect(self.reviewer.get_by_label("Historical code")).to_be_visible()
+            expect(card).to_contain_text("Running")
+        finally:
+            release_history_response(response)
+        expect(card).to_contain_text("Completed")
+        expect(self.reviewer.get_by_label("Standard output")).to_have_text("hello")
+
+    def test_selected_run_updates_without_chart(self):
+        self.exercise_selected_run_without_chart(timeout=False)
+
+    def test_selected_run_updates_when_chart_times_out(self):
+        self.exercise_selected_run_without_chart(timeout=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

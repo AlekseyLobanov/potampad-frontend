@@ -212,6 +212,7 @@ export interface ReviewPage extends ReviewCut {
   items: ReviewItem[];
   next: number;
   has_more: boolean;
+  anchor_found?: boolean;
 }
 
 export type ReviewFilter = '' | 'run' | 'notes' | 'context';
@@ -260,12 +261,15 @@ export async function historyRunAt(
     { signal },
   );
   const item = result.items[0];
-  return item?.kind === 'run' && item.run.run_id === run.run_id
+  return result.through_event_seq === through &&
+    item?.kind === 'run' &&
+    item.run.run_id === run.run_id
     ? item.run
     : undefined;
 }
 
 export interface RevisionPage {
+  through_event_seq: number;
   revisions: RevisionDetail[];
   next_after_revision: number;
   has_more: boolean;
@@ -338,9 +342,12 @@ export function historyGroups(
 
 export class HistoryModel {
   private selection?: AbortController;
+  private panelSelection = false;
   private closing?: Promise<ClosedRoom>;
   private shown?: HistoryRevision;
   private requestedRun?: HistoryRun;
+  private selectingRun?: Promise<boolean>;
+  private runRefresh?: AbortController;
   private readonly completedRuns = new Map<string, HistoryRun>();
   private readonly lifetime = new AbortController();
 
@@ -349,16 +356,82 @@ export class HistoryModel {
     private readonly show: (view: HistoryView) => void,
   ) {}
 
-  get activeRun(): HistoryRun | undefined {
-    return this.requestedRun;
+  selectRevision(
+    revision: number,
+    atEvent?: number,
+    fromPanel = false,
+  ): Promise<boolean> {
+    return this.select(revision, fromPanel, undefined, atEvent);
   }
 
-  selectRevision(revision: number, atEvent?: number): Promise<boolean> {
-    return this.select(revision, undefined, atEvent);
+  selectRun(
+    run: HistoryRun,
+    through?: number,
+    fromPanel = false,
+  ): Promise<boolean> {
+    const selecting = this.select(
+      run.revision,
+      fromPanel,
+      run,
+      undefined,
+      through,
+    );
+    this.selectingRun = selecting;
+    return selecting.finally(() => {
+      if (this.selectingRun === selecting) this.selectingRun = undefined;
+    });
   }
 
-  selectRun(run: HistoryRun, through?: number): Promise<boolean> {
-    return this.select(run.revision, run, undefined, through);
+  async refreshSelectedRun(
+    through: number,
+    panelSignal: AbortSignal,
+  ): Promise<void> {
+    this.runRefresh?.abort();
+    const run = this.requestedRun;
+    if (
+      !run ||
+      run.finished_at ||
+      through <= run.start_seq ||
+      !this.services.readRun
+    )
+      return;
+    const controller = new AbortController();
+    this.runRefresh = controller;
+    const signal = AbortSignal.any([
+      controller.signal,
+      this.lifetime.signal,
+      panelSignal,
+      AbortSignal.timeout(10_000),
+    ]);
+    const selecting = this.selectingRun;
+    try {
+      const loaded = await this.services.readRun(run, through, signal);
+      if (signal.aborted) return;
+      await selecting;
+      if (
+        signal.aborted ||
+        this.requestedRun !== run ||
+        loaded?.run_id !== run.run_id ||
+        !loaded.finished_at ||
+        !loaded.result ||
+        this.shown?.run?.run_id !== run.run_id
+      )
+        return;
+      this.cacheRun(loaded);
+      this.requestedRun = loaded;
+      this.shown = { ...this.shown, run: loaded };
+      this.show(this.shown);
+    } catch {
+      // The selected snapshot stays available for the next refresh.
+    } finally {
+      if (this.runRefresh === controller) this.runRefresh = undefined;
+    }
+  }
+
+  private cacheRun(run: HistoryRun) {
+    this.completedRuns.set(run.run_id, run);
+    if (this.completedRuns.size > 16)
+      this.completedRuns.delete(this.completedRuns.keys().next().value!);
   }
 
   private async loadRunOutput(
@@ -378,16 +451,13 @@ export class HistoryModel {
     const loaded = await this.services.readRun(run, through, signal);
     if (!loaded?.result || loaded.finished_at !== run.finished_at)
       throw new Error('Missing execution output for this history version');
-    if (!signal.aborted) {
-      this.completedRuns.set(run.run_id, loaded);
-      if (this.completedRuns.size > 16)
-        this.completedRuns.delete(this.completedRuns.keys().next().value!);
-    }
+    if (!signal.aborted) this.cacheRun(loaded);
     return loaded;
   }
 
   private async select(
     revision: number,
+    fromPanel: boolean,
     run?: HistoryRun,
     anchor?: number,
     through?: number,
@@ -398,9 +468,11 @@ export class HistoryModel {
       this.lifetime.signal.aborted
     )
       return false;
+    this.runRefresh?.abort();
     this.selection?.abort();
     const selection = new AbortController();
     this.selection = selection;
+    this.panelSelection = fromPanel;
     const { signal } = selection;
     this.requestedRun = run;
     const atEvent = run?.start_seq ?? anchor;
@@ -432,8 +504,13 @@ export class HistoryModel {
     }
   }
 
+  cancelPanelSelection(): void {
+    if (this.panelSelection) this.cancelSelection();
+  }
+
   cancelSelection(): void {
     if (!this.selection || this.lifetime.signal.aborted) return;
+    this.runRefresh?.abort();
     this.selection.abort();
     this.selection = undefined;
     this.requestedRun = this.shown?.run;
@@ -441,6 +518,7 @@ export class HistoryModel {
   }
 
   returnToLive(): void {
+    this.runRefresh?.abort();
     this.selection?.abort();
     this.shown = undefined;
     this.requestedRun = undefined;

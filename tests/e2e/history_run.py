@@ -359,6 +359,10 @@ def test_paged_playback(browser, base):
               row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset,
             ) <= 3;
         }""", arg=anchor, timeout=6000)
+        gap = history.get_by_role("button", name="Load events between", exact=True)
+        if gap.is_visible():
+            gap.click()
+            expect(gap).to_have_count(0)
         if load_more.is_visible():
             load_more.click()
         expect(history.get_by_role("button", name="Revision 2 · Sam", exact=False)).to_be_visible()

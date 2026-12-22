@@ -1,6 +1,7 @@
 import {
   authorLabel,
   type HistoryView,
+  type ReviewCut,
   type ReviewItem,
   type ReviewNoteDraft,
   type ReviewPage,
@@ -46,35 +47,89 @@ export function reviewAuthorOptions(
   return options;
 }
 
-export async function loadReviewPageDepth(
-  first: ReviewPage,
-  count: number,
-  next: (cursor: ReviewPage) => Promise<ReviewPage>,
-  matchesAnchor?: (item: ReviewItem) => boolean,
-): Promise<{ page: ReviewPage; items: ReviewItem[] }> {
-  let page = first;
-  const items = [...page.items];
+export function editRange(item: ReviewItem) {
+  if (item.kind !== 'edit') return;
+  const group = item.episode ?? item.group ?? item.pending_group;
+  return (
+    group ??
+    (item.revision_detail && {
+      first_revision: item.revision_detail.revision,
+      last_revision: item.revision_detail.revision,
+    })
+  );
+}
 
-  async function appendPage() {
-    const following = await next(page);
-    if (following.next <= page.next)
-      throw new Error('Review cursor did not advance');
-    page = following;
-    items.push(...page.items);
+export function reviewItemKey(item: ReviewItem): string {
+  switch (item.kind) {
+    case 'run':
+      return item.run.run_id;
+    case 'context':
+      return item.interval.id;
+    case 'note':
+      return `note-${item.note.id}`;
+    case 'note_change':
+      return `note_change-${item.note.review_seq}`;
+    case 'edit':
+      return String(editRange(item)?.first_revision);
+  }
+}
+
+// Join adjacent or overlapping ranges from a single pinned, filtered list.
+export function joinReviewPages(
+  first: ReviewPage,
+  second: ReviewPage,
+): ReviewPage {
+  const overlap = first.next - (second.next - second.items.length);
+  if (!sameReviewCut(first, second) || overlap < 0)
+    throw new Error('Review pages are not contiguous');
+  return second.next <= first.next
+    ? first
+    : {
+        ...second,
+        items: [...first.items, ...second.items.slice(overlap)],
+      };
+}
+
+export class ReviewDetailsQueue {
+  private active?: AbortController;
+  private pending?: ReviewCut;
+
+  constructor(
+    private readonly load: (
+      cut: ReviewCut,
+      signal: AbortSignal,
+    ) => Promise<void>,
+  ) {}
+
+  offer(cut: ReviewCut, background: boolean): Promise<void> | undefined {
+    if (!background) this.cancel();
+    if (this.active) {
+      this.pending = cut;
+      return;
+    }
+    const controller = new AbortController();
+    this.active = controller;
+    return this.load(cut, controller.signal).finally(() => {
+      if (this.active !== controller) return;
+      this.active = undefined;
+      const next = this.pending;
+      this.pending = undefined;
+      if (next) void this.offer(next, true);
+    });
   }
 
-  while (page.has_more && items.length < count) await appendPage();
-  if (page.has_more && matchesAnchor && !items.some(matchesAnchor))
-    await appendPage();
-
-  return { page, items };
+  cancel(): boolean {
+    const active = this.active;
+    active?.abort();
+    this.active = undefined;
+    this.pending = undefined;
+    return !!active;
+  }
 }
 
 export function sameReviewCut(
-  left:
-    | Pick<ReviewPage, 'through_event_seq' | 'through_review_seq'>
-    | undefined,
-  right: Pick<ReviewPage, 'through_event_seq' | 'through_review_seq'>,
+  left: ReviewCut | undefined,
+  right: ReviewCut,
 ): boolean {
   return (
     left?.through_event_seq === right.through_event_seq &&
@@ -84,14 +139,9 @@ export function sameReviewCut(
 
 export function needsFinalReview(
   finalEvent: number | undefined,
-  installedEvent: number | undefined,
   attemptedFinal: number | undefined,
 ): boolean {
-  return (
-    finalEvent !== undefined &&
-    finalEvent !== attemptedFinal &&
-    (installedEvent === undefined || installedEvent < finalEvent)
-  );
+  return finalEvent !== undefined && finalEvent !== attemptedFinal;
 }
 
 export function reviewExtrasFailures(

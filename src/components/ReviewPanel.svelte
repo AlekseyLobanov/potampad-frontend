@@ -13,7 +13,10 @@
     type TimelineData,
   } from '../lib/history/timeline';
   import {
-    loadReviewPageDepth,
+    editRange,
+    joinReviewPages,
+    reviewItemKey as itemKey,
+    ReviewDetailsQueue,
     needsFinalReview,
     noteMutation,
     reviewAuthorOptions,
@@ -28,7 +31,7 @@
     contextTimeRange,
     reviewData,
     type ReviewData,
-    type ReviewItem,
+    type ReviewCut,
     type ReviewNote,
     type ReviewNoteDraft,
     historyRevisions,
@@ -56,6 +59,7 @@
     hide,
     showTimeline,
     showClock,
+    acceptCut,
     isLive,
     finalEvent,
     atFinal,
@@ -86,6 +90,7 @@
       extra?: ReviewData,
     ) => void;
     showClock: (status: ReviewStatus) => void;
+    acceptCut: (cut: ReviewCut, signal: AbortSignal) => void;
     isLive: boolean;
     finalEvent?: number;
     atFinal: boolean;
@@ -105,12 +110,11 @@
     { value: 'context', label: 'Context', empty: 'No context events yet.' },
   ] as const;
   let detail = $state<HistoryDetail>('episodes');
-  const listPageSize = 50;
   const historyTimeoutMs = 10_000;
-  type LoadMode = 'refresh' | 'filter' | 'more' | 'auto' | 'final';
-  let requestedDepth = listPageSize;
+  type LoadMode = 'refresh' | 'filter' | 'more' | 'gap' | 'auto' | 'final';
   let page = $state.raw<ReviewPage>();
-  let items = $state.raw<ReviewPage['items']>([]);
+  let older = $state.raw<ReviewPage>();
+  const items = $derived([...(page?.items ?? []), ...(older?.items ?? [])]);
   let playbackPage = $state.raw<RevisionPage>();
   let revisions = $state.raw<RevisionPage['revisions']>([]);
   let markers = $state.raw<TimelineData['markers']>([]);
@@ -128,9 +132,13 @@
   let failure = $state('');
   let partialFailure = $state('');
   let loadingExtras = $state(false);
+  let playbackFailure = $state(false);
+  let playbackRequest: AbortController | undefined;
+  let displayedChart: TimelineData | undefined;
   let listRequest: AbortController | undefined;
-  let extrasRequest: AbortController | undefined;
+  const detailsQueue = new ReviewDetailsQueue(loadExtras);
   let extrasTask: Promise<void> | undefined;
+  let resumeDetails: ReviewCut | undefined;
   let attemptedFinal: number | undefined;
   let reviewContent: HTMLDivElement;
   let author = $state('');
@@ -169,6 +177,7 @@
     return () => {
       clearInterval(poll);
       lifetime.abort();
+      detailsQueue.cancel();
       showTimeline(undefined, []);
     };
   });
@@ -195,11 +204,21 @@
   }
 
   $effect(() => {
-    if (
-      !writing &&
-      needsFinalReview(finalEvent, page?.through_event_seq, attemptedFinal)
-    )
+    if (!writing && needsFinalReview(finalEvent, attemptedFinal))
       untrack(() => void load('final'));
+  });
+
+  $effect(() => {
+    const liveNow = isLive;
+    untrack(() => {
+      if (!liveNow && detailsQueue.cancel()) {
+        resumeDetails = page;
+        loadingExtras = false;
+      } else if (liveNow && resumeDetails) {
+        extrasTask = detailsQueue.offer(resumeDetails, true);
+        resumeDetails = undefined;
+      }
+    });
   });
 
   function scrollAnchor(mode: LoadMode) {
@@ -217,8 +236,9 @@
         endKey: rows
           .filter((row) => row.getBoundingClientRect().top < viewport.bottom)
           .at(-1)?.dataset.historyKey,
-        top: rows[index].getBoundingClientRect().top,
+        offset: rows[index].getBoundingClientRect().top - viewport.top,
         index,
+        scrollTop: reviewContent.scrollTop,
       };
   }
 
@@ -233,11 +253,29 @@
     const rows = [
       ...reviewContent.querySelectorAll<HTMLElement>('[data-history-key]'),
     ];
+    const revision = Number(anchor.key);
+    const regrouped =
+      revision &&
+      items.find((item) => {
+        const range = editRange(item);
+        return (
+          range &&
+          range.first_revision <= revision &&
+          revision <= range.last_revision
+        );
+      });
     const row =
       rows.find((element) => element.dataset.historyKey === anchor.key) ??
+      (regrouped &&
+        rows.find(
+          (element) => element.dataset.historyKey === itemKey(regrouped),
+        )) ??
       rows[Math.min(anchor.index, rows.length - 1)];
     if (row)
-      reviewContent.scrollTop += row.getBoundingClientRect().top - anchor.top;
+      reviewContent.scrollTop +=
+        row.getBoundingClientRect().top -
+        reviewContent.getBoundingClientRect().top -
+        anchor.offset;
   }
 
   async function load(mode: LoadMode, afterWrite = false) {
@@ -247,6 +285,7 @@
       (writing && !afterWrite)
     )
       return;
+    const startedLive = isLive;
     listRequest?.abort();
     const operation = new AbortController();
     listRequest = operation;
@@ -256,48 +295,87 @@
       AbortSignal.timeout(historyTimeoutMs),
     ]);
     const current = () => !lifetime.signal.aborted && listRequest === operation;
-    if (mode === 'final' || mode === 'refresh') attemptedFinal = finalEvent;
+    if (mode === 'final' || mode === 'refresh') {
+      attemptedFinal = finalEvent;
+      detailsQueue.cancel();
+      playbackRequest?.abort();
+      playbackFailure = false;
+      resumeDetails = undefined;
+      loadingExtras = false;
+    }
     busy = true;
     failure = '';
     try {
-      const pinned = mode === 'filter' || mode === 'more' ? page : undefined;
-      const first = await reviewList(
-        alias,
-        signal,
-        reviewListQuery(detail, filter, pinned, mode === 'more', author),
-      );
-      if (!current()) return;
-      const anchor = scrollAnchor(mode);
-      const anchorKey = anchor?.endKey ?? anchor?.key;
-      const loaded =
-        mode === 'auto'
-          ? await loadReviewPageDepth(
-              first,
-              requestedDepth,
-              (cursor) =>
-                reviewList(
-                  alias,
-                  signal,
-                  reviewListQuery(detail, filter, cursor, true, author),
-                ),
-              anchorKey ? (item) => itemKey(item) === anchorKey : undefined,
-            )
-          : { page: first, items: first.items };
-      const result = loaded.page;
+      const append = mode === 'more' || mode === 'gap';
+      const cursor = mode === 'more' ? (older ?? page) : page;
+      const pinned = mode === 'filter' || append ? cursor : undefined;
+      const query = reviewListQuery(detail, filter, pinned, append, author);
+      const first = await reviewList(alias, signal, query);
       if (!current() || (mode === 'auto' && !isLive)) return;
-      if (finalEvent !== undefined && result.through_event_seq < finalEvent) {
+      if (
+        pinned
+          ? !sameReviewCut(pinned, first)
+          : page &&
+            (first.through_event_seq < page.through_event_seq ||
+              first.through_review_seq < page.through_review_seq)
+      )
+        throw new Error('Review list cut changed');
+
+      const anchor = scrollAnchor(mode);
+      let window: ReviewPage | undefined;
+      if (
+        first.has_more &&
+        anchor?.key &&
+        !(
+          first.items.some((item) => itemKey(item) === anchor.key) &&
+          first.items.some((item) => itemKey(item) === anchor.endKey)
+        )
+      ) {
+        const windowQuery = reviewListQuery(
+          detail,
+          filter,
+          first,
+          false,
+          author,
+        );
+        windowQuery.set('anchor_item', anchor.key);
+        const result = await reviewList(alias, signal, windowQuery);
+        if (!current() || !isLive) return;
+        if (!sameReviewCut(first, result))
+          throw new Error('Review window changed cuts');
+        if (result.anchor_found) window = result;
+        if (reviewContent.scrollTop !== anchor.scrollTop) {
+          // The reader moved while the window was loading. Try again on the next poll.
+          return;
+        }
+      }
+      if (!current() || (mode === 'auto' && !isLive)) return;
+      if (finalEvent !== undefined && first.through_event_seq < finalEvent) {
         if (attemptedFinal === finalEvent)
           failure = 'Final history is unavailable.';
         return;
       }
-      const changedCut = !sameReviewCut(page, result);
-      if (mode === 'more')
-        requestedDepth = Math.max(requestedDepth + listPageSize, result.next);
-      else if (mode !== 'auto') requestedDepth = listPageSize;
+
+      const changedCut = !sameReviewCut(page, first);
+      if (append && cursor) {
+        const extended = joinReviewPages(cursor, first);
+        if (mode === 'more' && older) older = extended;
+        else page = extended;
+        window = older;
+      } else {
+        page = first;
+      }
+      if (window && page && window.next - window.items.length <= page.next) {
+        page = joinReviewPages(page, window);
+        window = undefined;
+      }
+      older = window;
       loadedFilter = { detail, filter, author };
-      page = result;
-      items = mode === 'more' ? [...items, ...loaded.items] : loaded.items;
-      if (changedCut || !pinned) extrasTask = loadExtras(result, changedCut);
+      if (changedCut || !pinned) {
+        acceptCut(first, lifetime.signal);
+        if (startedLive && !isLive && mode !== 'final') resumeDetails = first;
+        else extrasTask = detailsQueue.offer(first, mode === 'auto');
+      }
       await restoreScroll(anchor, operation);
     } catch {
       if (current() && mode !== 'auto') {
@@ -312,127 +390,144 @@
     }
   }
 
-  async function loadExtras(cut: ReviewPage, changedCut: boolean) {
-    extrasRequest?.abort();
-    const operation = new AbortController();
-    extrasRequest = operation;
+  async function loadExtras(cut: ReviewCut, operation: AbortSignal) {
     const signal = AbortSignal.any([
       lifetime.signal,
-      operation.signal,
+      operation,
       AbortSignal.timeout(historyTimeoutMs),
     ]);
     const current = () =>
-      !operation.signal.aborted &&
+      !operation.aborted &&
       !lifetime.signal.aborted &&
-      sameReviewCut(page, cut) &&
       (finalEvent === undefined || cut.through_event_seq >= finalEvent);
     loadingExtras = true;
     partialFailure = '';
-    if (changedCut) {
-      resetKey++;
-      playbackPage = undefined;
-      revisions = [];
-      markers = [];
-      extra = undefined;
-      showTimeline(undefined, []);
-    }
 
     let chart: TimelineData | undefined;
     let runs: HistoryRun[] | undefined;
-    const publishTimeline = () => {
-      if (current() && chart) showTimeline(chart, runs ?? [], extra);
-    };
     const through = cut.through_event_seq;
     const chartTask = timelineData(alias, signal, through).then(
       async (result) => {
-        if (!current()) return;
+        if (result.through_event_seq !== through)
+          throw new Error('Timeline cut changed');
         chart = result;
-        markers = result.markers;
-        publishTimeline();
         runs = await loadTimelineRuns(result, cut, signal);
-        publishTimeline();
       },
     );
     const playbackTask = historyRevisions(alias, signal, through).then(
       (result) => {
-        if (!current()) return;
-        playbackPage = result;
-        revisions = result.revisions;
+        if (result.through_event_seq !== through)
+          throw new Error('Playback cut changed');
+        // When no timeline can be displayed yet, make playback immediately usable.
+        if (current() && !signal.aborted && !displayedChart && !playbackPage)
+          showPlayback(result);
+        return result;
       },
     );
     const reviewTask = reviewData(alias, signal, cut).then((result) => {
-      if (!current()) return;
-      extra = result;
-      publishTimeline();
+      if (!sameReviewCut(result, cut)) throw new Error('Review cut changed');
+      return result;
     });
     const [, playback, review] = await Promise.allSettled([
       chartTask,
       playbackTask,
       reviewTask,
     ]);
-    if (current()) {
-      partialFailure = reviewExtrasFailures(
-        chart !== undefined,
-        playback.status === 'fulfilled',
-        review.status === 'fulfilled',
-        runs !== undefined,
+    if (!current()) return;
+    if (review.status === 'fulfilled') extra = review.value;
+    if (chart) {
+      displayedChart = chart;
+      markers = chart.markers;
+      showTimeline(
+        chart,
+        runs ?? [],
+        review.status === 'fulfilled' ? review.value : undefined,
       );
     }
-    if (extrasRequest === operation) loadingExtras = false;
+    if (playback.status === 'fulfilled') showPlayback(playback.value);
+    partialFailure = reviewExtrasFailures(
+      chart !== undefined,
+      playback.status === 'fulfilled',
+      review.status === 'fulfilled',
+      runs !== undefined,
+    );
+    loadingExtras = false;
+  }
+
+  function showPlayback(result: RevisionPage) {
+    if (playbackPage === result) return;
+    playbackRequest?.abort();
+    playbackFailure = false;
+    playbackPage = result;
+    revisions = result.revisions;
   }
 
   async function loadTimelineRuns(
     chart: TimelineData,
-    pinned: ReviewPage,
+    pinned: ReviewCut,
     signal: AbortSignal,
   ): Promise<HistoryRun[]> {
     if (!chart.range_start_at || !chart.range_end_at) return [];
     const result: HistoryRun[] = [];
-    let prior = pinned;
-    let more = false;
+    let prior: ReviewPage | undefined;
     do {
-      const query = reviewListQuery('groups', 'run', prior, more);
+      const query = reviewListQuery(
+        'groups',
+        'run',
+        prior ?? { ...pinned, next: 0 },
+        !!prior,
+      );
       query.set('start_at', chart.range_start_at);
       query.set('end_at', chart.range_end_at);
       prior = await reviewList(alias, signal, query);
+      if (!sameReviewCut(prior, pinned))
+        throw new Error('Run marker cut changed');
       for (const item of prior.items)
         if (item.kind === 'run') result.push(item.run);
-      more = prior.has_more;
-    } while (more && !signal.aborted);
+    } while (prior.has_more && !signal.aborted);
     return result;
   }
 
   async function loadPlayback() {
-    if (!page || !playbackPage?.has_more || busy) return;
+    if (!playbackPage?.has_more) return;
     const cursor = playbackPage;
-    const cut = page;
-    const through = page.through_event_seq;
-    const operation = extrasRequest;
+    const through = cursor.through_event_seq;
+    playbackRequest?.abort();
+    const request = new AbortController();
+    playbackRequest = request;
     const current = () =>
       !lifetime.signal.aborted &&
-      !operation?.signal.aborted &&
-      !!page &&
-      sameReviewCut(page, cut) &&
+      !request.signal.aborted &&
       playbackPage === cursor &&
       (finalEvent === undefined || through >= finalEvent);
     try {
       const next = await historyRevisions(
         alias,
         AbortSignal.any([
-          operation?.signal ?? lifetime.signal,
           lifetime.signal,
+          request.signal,
           AbortSignal.timeout(historyTimeoutMs),
         ]),
         through,
         cursor.next_after_revision,
       );
       if (!current()) return;
+      if (
+        next.through_event_seq !== through ||
+        next.next_after_revision <= cursor.next_after_revision
+      )
+        throw new Error('Invalid playback cursor');
       playbackPage = next;
       revisions = [...revisions, ...next.revisions];
+      playbackFailure = false;
     } catch {
-      if (current()) partialFailure = 'Playback';
+      if (current()) playbackFailure = true;
     }
   }
+
+  $effect(() => {
+    if (reviewReset >= 0) playbackRequest?.abort();
+  });
 
   function choose(group: { first_revision: number; last_revision: number }) {
     selected = group;
@@ -443,6 +538,7 @@
     revision: number,
     event: number | undefined = undefined,
   ) {
+    playbackRequest?.abort();
     resetKey++;
     void select(revision, event);
   }
@@ -450,6 +546,7 @@
   function chooseRun(run: HistoryRun) {
     selected = undefined;
     showDiff = false;
+    playbackRequest?.abort();
     resetKey++;
     void selectRun(run, page?.through_event_seq);
   }
@@ -457,23 +554,12 @@
   function viewLive() {
     selected = undefined;
     showDiff = false;
+    playbackRequest?.abort();
     live();
   }
 
   function authorName(id: string, eventName = '') {
     return authorLabel(id, eventName, authors.get(id));
-  }
-
-  function itemKey(item: ReviewItem): string {
-    if (item.kind === 'run') return item.run.run_id;
-    if (item.kind === 'context') return item.interval.id;
-    if (item.kind === 'note') return `note-${item.note.id}`;
-    if (item.kind === 'note_change')
-      return `note_change-${item.note.review_seq}`;
-    return String(
-      (item.episode ?? item.group ?? item.pending_group)?.first_revision ??
-        item.revision_detail?.revision,
-    );
   }
 
   function startNote(note: ReviewNote | undefined = undefined) {
@@ -695,7 +781,14 @@
       </label>
     {/if}
     <div class="history-events">
-      {#each items as item (itemKey(item))}
+      {#each items as item, index (itemKey(item))}
+        {#if older && index === page?.items.length}
+          <button
+            type="button"
+            disabled={busy || writing}
+            onclick={() => void load('gap')}>Load events between</button
+          >
+        {/if}
         {#if item.kind === 'run'}
           <button
             class="history-event"
@@ -877,15 +970,17 @@
       </details>
     {/if}
     {#if busy}<p role="status">Loading history…</p>{/if}
-    {#if loadingExtras && !busy}<p role="status">
-        Loading history details…
-      </p>{/if}
     {#if failure}<p role="alert">{failure}</p>{/if}
-    {#if partialFailure}<p role="status">
-        Unavailable: {partialFailure}. Refresh to retry.
+    {#if partialFailure || playbackFailure}<p role="status">
+        Unavailable: {[
+          partialFailure,
+          playbackFailure && 'Older playback revisions',
+        ]
+          .filter(Boolean)
+          .join(', ')}. Refresh to retry.
       </p>{/if}
     {#if exportError}<p role="alert">{exportError}</p>{/if}
-    {#if page?.has_more}<button
+    {#if (older ?? page)?.has_more}<button
         type="button"
         disabled={busy || writing}
         onclick={() => void load('more')}>Load more</button
@@ -949,6 +1044,11 @@
     </form>
   {/if}
   <div class="review-foot">
+    {#if loadingExtras}<p role="status">
+        {playbackPage || markers.length
+          ? 'Updating history details…'
+          : 'Loading history details…'}
+      </p>{/if}
     <button type="button" disabled={exporting} onclick={() => void download()}
       >{exporting ? 'Exporting…' : 'Export JSON'}</button
     >
@@ -1074,6 +1174,7 @@
     font-size: 12px;
   }
   .review-content {
+    overflow-anchor: none;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -1170,6 +1271,11 @@
     border-bottom: 0;
     border-top: 1px solid var(--border);
     background: var(--surface);
+  }
+  .review-foot p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11px;
   }
   @media (max-width: 650px) {
     .review {

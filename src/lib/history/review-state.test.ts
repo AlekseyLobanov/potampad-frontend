@@ -1,9 +1,12 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { ReviewItem, ReviewNote, ReviewPage } from './model';
 import {
   isFinalReview,
   needsFinalReview,
-  loadReviewPageDepth,
+  editRange,
+  joinReviewPages,
+  reviewItemKey,
+  ReviewDetailsQueue,
   noteMutation,
   reviewAuthorOptions,
   reviewExtrasFailures,
@@ -99,7 +102,12 @@ it('uses current participant names and falls back to the newest named event for 
   });
 });
 
-it('reloads the previously visible depth using cursors of the new cut', async () => {
+const cut = (event: number, review = event) => ({
+  through_event_seq: event,
+  through_review_seq: review,
+});
+
+it('joins pages using their positions on the same pair of journal boundaries', () => {
   const item: ReviewItem = {
     kind: 'note',
     note,
@@ -107,70 +115,125 @@ it('reloads the previously visible depth using cursors of the new cut', async ()
     event_seq: 5,
   };
   const page: ReviewPage = {
-    items: [item],
-    next: 1,
-    has_more: true,
-    through_event_seq: 5,
-    through_review_seq: 4,
-  };
-  const last = {
-    ...page,
+    ...cut(5),
+    items: [item, item],
     next: 2,
-    has_more: false,
-    items: [{ ...item, event_seq: 4 }],
-  };
-  const next = vi.fn().mockResolvedValue(last);
-  await expect(loadReviewPageDepth(page, 4, next)).resolves.toEqual({
-    page: last,
-    items: [item, ...last.items],
-  });
-  expect(next).toHaveBeenCalledExactlyOnceWith(page);
-  await expect(
-    loadReviewPageDepth(
-      page,
-      1,
-      next,
-      (candidate) => candidate.event_seq === 4,
-    ),
-  ).resolves.toEqual({ page: last, items: [item, ...last.items] });
-  await expect(loadReviewPageDepth(page, 2, async () => page)).rejects.toThrow(
-    'cursor did not advance',
-  );
-  await expect(loadReviewPageDepth(page, 1, next)).resolves.toEqual({
-    page,
-    items: [item],
-  });
-});
-
-it('keeps the requested depth across Live refreshes and bounds the search for a missing scroll anchor', async () => {
-  const first: ReviewPage = {
-    items: [{ kind: 'note', note, recorded_at: time, event_seq: 5 }],
-    next: 1,
     has_more: true,
-    through_event_seq: 5,
-    through_review_seq: 4,
   };
-  const next = vi.fn(async (page: ReviewPage) => ({
+  const overlap = {
     ...page,
-    next: page.next + 1,
-  }));
-  for (let change = 0; change < 10; change++) {
-    const page = { ...first, through_event_seq: 5 + change };
-    const atTop = await loadReviewPageDepth(page, 1, next);
-    expect(atTop.page.next).toBe(1);
-    const scrolled = await loadReviewPageDepth(page, 2, next, () => false);
-    expect(scrolled.page.next).toBe(3);
-    expect(scrolled.page.has_more).toBe(true);
-  }
-  expect(next).toHaveBeenCalledTimes(20);
+    next: 3,
+    has_more: false,
+    items: [item, { ...item, event_seq: 3 }],
+  };
+  expect(joinReviewPages(page, overlap)).toEqual({
+    ...overlap,
+    items: [item, ...overlap.items],
+  });
+  expect(joinReviewPages(page, { ...page, items: [item] })).toBe(page);
+  expect(() => joinReviewPages(page, { ...overlap, next: 5 })).toThrow(
+    'not contiguous',
+  );
+  expect(() => joinReviewPages(page, { ...overlap, ...cut(5, 6) })).toThrow(
+    'not contiguous',
+  );
 });
 
-it('requests Final with no loaded page and retries only on a new closing boundary', () => {
-  expect(needsFinalReview(8, undefined, undefined)).toBe(true);
-  expect(needsFinalReview(8, 7, undefined)).toBe(true);
-  expect(needsFinalReview(8, undefined, 8)).toBe(false);
-  expect(needsFinalReview(8, 8, undefined)).toBe(false);
-  expect(needsFinalReview(undefined, 7, undefined)).toBe(false);
+it('keeps the edit key when the group changes and distinguishes notes and their edits', () => {
+  expect(
+    reviewItemKey({ kind: 'note', note, recorded_at: time, event_seq: 1 }),
+  ).toBe('note-note');
+  expect(
+    reviewItemKey({
+      kind: 'note_change',
+      note,
+      recorded_at: time,
+      event_seq: 1,
+    }),
+  ).toBe('note_change-4');
+  const item: ReviewItem = {
+    kind: 'edit',
+    recorded_at: time,
+    event_seq: 1,
+    revision_detail: {
+      revision: 1,
+      event_seq: 1,
+      recorded_at: time,
+      author: 'p',
+      added: 1,
+      deleted: 0,
+    },
+  };
+  expect(editRange(item)).toEqual({ first_revision: 1, last_revision: 1 });
+  expect(reviewItemKey(item)).toBe('1');
+});
+
+function delayedDetails() {
+  const requests: {
+    cut: ReturnType<typeof cut>;
+    signal: AbortSignal;
+    release: () => void;
+  }[] = [];
+  const completed: ReturnType<typeof cut>[] = [];
+  const queue = new ReviewDetailsQueue((cut, signal) =>
+    new Promise<void>((release) => {
+      requests.push({ cut, signal, release });
+    }).then(() => {
+      if (!signal.aborted) completed.push(cut);
+    }),
+  );
+  return { requests, completed, queue };
+}
+
+it('lets current details finish and only loads the newest pending pair of boundaries', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const first = queue.offer(cut(1), true);
+  queue.offer(cut(2), true);
+  queue.offer(cut(2, 3), true);
+  expect(requests.map(({ cut }) => cut)).toEqual([cut(1)]);
+  requests[0].release();
+  await first;
+  expect(completed).toEqual([cut(1)]);
+  expect(requests.map(({ cut }) => cut)).toEqual([cut(1), cut(2, 3)]);
+  requests[1].release();
+});
+
+it('lets Final supersede background work and ignores late replies after close', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const first = queue.offer(cut(1), true);
+  queue.offer(cut(2), true);
+  const final = queue.offer(cut(3), false);
+  expect(requests[0].signal.aborted).toBe(true);
+  expect(requests.map(({ cut }) => cut)).toEqual([cut(1), cut(3)]);
+  requests[1].release();
+  await final;
+  queue.cancel();
+  requests[0].release();
+  await first;
+  expect(completed).toEqual([cut(3)]);
+  const reopened = queue.offer(cut(3), false);
+  queue.cancel();
+  requests[2].release();
+  await reopened;
+  expect(completed).toEqual([cut(3)]);
+});
+
+it('discards pending and active background details when the reader selects history', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const first = queue.offer(cut(1), true);
+  queue.offer(cut(2), true);
+  expect(queue.cancel()).toBe(true);
+  requests[0].release();
+  await first;
+  expect(completed).toEqual([]);
+  expect(requests).toHaveLength(1);
+});
+
+it('requests details for a new Final cut even if the list already saw it', () => {
+  expect(needsFinalReview(8, undefined)).toBe(true);
+  expect(needsFinalReview(8, 7)).toBe(true);
+  expect(needsFinalReview(8, 8)).toBe(false);
+  expect(needsFinalReview(undefined, 7)).toBe(false);
 });
 
 it('only shares auxiliary results on the same pair of journal boundaries', () => {
