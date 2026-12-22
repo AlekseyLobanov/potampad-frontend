@@ -58,6 +58,7 @@
     live,
     hide,
     showTimeline,
+    timelineSelectionCut,
     showClock,
     acceptCut,
     isLive,
@@ -88,7 +89,9 @@
       data: TimelineData | undefined,
       runs: HistoryRun[],
       extra?: ReviewData,
+      cut?: ReviewCut,
     ) => void;
+    timelineSelectionCut?: ReviewCut;
     showClock: (status: ReviewStatus) => void;
     acceptCut: (cut: ReviewCut, signal: AbortSignal) => void;
     isLive: boolean;
@@ -136,9 +139,14 @@
   let playbackRequest: AbortController | undefined;
   let displayedChart: TimelineData | undefined;
   let listRequest: AbortController | undefined;
+  let selectionGeneration = 0;
+  let playback = $state<ReturnType<typeof Playback>>();
   const detailsQueue = new ReviewDetailsQueue(loadExtras);
   let extrasTask: Promise<void> | undefined;
-  let resumeDetails: ReviewCut | undefined;
+  let selectedDetails = $state.raw<ReviewCut>();
+  let settledDetails: ReviewCut | undefined;
+  let chartCut: ReviewCut | undefined;
+  let playbackCut = $state.raw<ReviewCut>();
   let attemptedFinal: number | undefined;
   let reviewContent: HTMLDivElement;
   let author = $state('');
@@ -157,6 +165,9 @@
   let noteError = $state('');
   let noteConflict = $state(false);
   const authorOptions = $derived(reviewAuthorOptions(authors, items));
+  const playbackMatchesSelection = $derived(
+    !selectedDetails || sameReviewCut(playbackCut, selectedDetails),
+  );
   const points = $derived(
     revisions.map((item) => ({
       revision: item.revision,
@@ -211,15 +222,38 @@
   $effect(() => {
     const liveNow = isLive;
     untrack(() => {
-      if (!liveNow && detailsQueue.cancel()) {
-        resumeDetails = page;
-        loadingExtras = false;
-      } else if (liveNow && resumeDetails) {
-        extrasTask = detailsQueue.offer(resumeDetails, true);
-        resumeDetails = undefined;
+      if (finalEvent !== undefined) return;
+      if (liveNow) {
+        selectedDetails = undefined;
+        if (page) pinDetails(page);
+      } else {
+        const cut = selectedDetails ?? timelineSelectionCut ?? page;
+        if (cut) selectDetails(cut);
       }
     });
   });
+
+  $effect(() => {
+    const cut = timelineSelectionCut;
+    if (cut) untrack(() => selectDetails(cut));
+  });
+
+  function selectDetails(cut: ReviewCut | undefined) {
+    if (
+      !cut ||
+      lifetime.signal.aborted ||
+      (finalEvent !== undefined && cut.through_event_seq < finalEvent)
+    )
+      return;
+    selectionGeneration++;
+    selectedDetails = cut;
+    pinDetails(cut);
+  }
+
+  function pinDetails(cut: ReviewCut) {
+    extrasTask = detailsQueue.pin(cut, settledDetails);
+    if (!extrasTask) loadingExtras = false;
+  }
 
   function scrollAnchor(mode: LoadMode) {
     if (mode !== 'auto' || !reviewContent?.scrollTop) return;
@@ -286,6 +320,7 @@
     )
       return;
     const startedLive = isLive;
+    const generation = selectionGeneration;
     listRequest?.abort();
     const operation = new AbortController();
     listRequest = operation;
@@ -298,9 +333,9 @@
     if (mode === 'final' || mode === 'refresh') {
       attemptedFinal = finalEvent;
       detailsQueue.cancel();
+      playback?.stop();
       playbackRequest?.abort();
       playbackFailure = false;
-      resumeDetails = undefined;
       loadingExtras = false;
     }
     busy = true;
@@ -372,9 +407,21 @@
       older = window;
       loadedFilter = { detail, filter, author };
       if (changedCut || !pinned) {
-        acceptCut(first, lifetime.signal);
-        if (startedLive && !isLive && mode !== 'final') resumeDetails = first;
-        else extrasTask = detailsQueue.offer(first, mode === 'auto');
+        // Explicit Refresh from Live may provide a completion for the run
+        // selected while the list was in flight. A later historical choice
+        // keeps its previous cut and does not inherit that pending Refresh.
+        if (startedLive || generation === selectionGeneration)
+          acceptCut(first, lifetime.signal);
+        if (
+          mode === 'final' ||
+          isLive ||
+          (!startedLive && generation === selectionGeneration)
+        ) {
+          if (!isLive) selectedDetails = first;
+          extrasTask = detailsQueue.offer(first, mode === 'auto');
+        } else if (selectedDetails) {
+          pinDetails(selectedDetails);
+        }
       }
       await restoreScroll(anchor, operation);
     } catch {
@@ -420,7 +467,7 @@
           throw new Error('Playback cut changed');
         // When no timeline can be displayed yet, make playback immediately usable.
         if (current() && !signal.aborted && !displayedChart && !playbackPage)
-          showPlayback(result);
+          showPlayback(result, cut);
         return result;
       },
     );
@@ -434,17 +481,16 @@
       reviewTask,
     ]);
     if (!current()) return;
-    if (review.status === 'fulfilled') extra = review.value;
-    if (chart) {
-      displayedChart = chart;
-      markers = chart.markers;
-      showTimeline(
-        chart,
-        runs ?? [],
-        review.status === 'fulfilled' ? review.value : undefined,
-      );
-    }
-    if (playback.status === 'fulfilled') showPlayback(playback.value);
+    settledDetails = cut;
+    extra = review.status === 'fulfilled' ? review.value : undefined;
+    displayedChart = chart;
+    chartCut = chart ? cut : undefined;
+    markers = chart?.markers ?? [];
+    showTimeline(chart, runs ?? [], chart ? extra : undefined, chartCut);
+    showPlayback(
+      playback.status === 'fulfilled' ? playback.value : undefined,
+      cut,
+    );
     partialFailure = reviewExtrasFailures(
       chart !== undefined,
       playback.status === 'fulfilled',
@@ -454,12 +500,14 @@
     loadingExtras = false;
   }
 
-  function showPlayback(result: RevisionPage) {
-    if (playbackPage === result) return;
+  function showPlayback(result: RevisionPage | undefined, cut: ReviewCut) {
+    if (playbackPage === result && sameReviewCut(playbackCut, cut)) return;
+    if (!result) playback?.stop();
     playbackRequest?.abort();
     playbackFailure = false;
     playbackPage = result;
-    revisions = result.revisions;
+    playbackCut = cut;
+    revisions = result?.revisions ?? [];
   }
 
   async function loadTimelineRuns(
@@ -531,19 +579,22 @@
 
   function choose(group: { first_revision: number; last_revision: number }) {
     selected = group;
-    selectManually(group.last_revision);
+    selectManually(group.last_revision, undefined, page);
   }
 
   function selectManually(
     revision: number,
     event: number | undefined = undefined,
+    cut: ReviewCut | undefined = selectedDetails ?? page,
   ) {
+    selectDetails(cut);
     playbackRequest?.abort();
     resetKey++;
     void select(revision, event);
   }
 
   function chooseRun(run: HistoryRun) {
+    selectDetails(page);
     selected = undefined;
     showDiff = false;
     playbackRequest?.abort();
@@ -741,13 +792,19 @@
   {/if}
   <div class="review-content" bind:this={reviewContent}>
     <Playback
-      {points}
+      bind:this={playback}
+      points={playbackMatchesSelection ? points : []}
       {revision}
       showSeek={!isLive}
       resetKey={resetKey + reviewReset}
-      {select}
+      select={(revision) => {
+        selectDetails(playbackCut);
+        return select(revision);
+      }}
       {cancelSelection}
-      loadMore={playbackPage?.has_more ? loadPlayback : undefined}
+      loadMore={playbackMatchesSelection && playbackPage?.has_more
+        ? loadPlayback
+        : undefined}
     />
     <div class="history-filters" role="group" aria-label="History filters">
       {#each filters as { value, label } (value)}
@@ -823,7 +880,7 @@
               type="button"
               class="ghost event-info note-link"
               onclick={() =>
-                selectManually(item.note.revision, item.note.event_seq)}
+                selectManually(item.note.revision, item.note.event_seq, page)}
             >
               <strong>{item.note.text}</strong>
               <small
@@ -963,7 +1020,8 @@
           <button
             type="button"
             class="ghost"
-            onclick={() => selectManually(marker.last_revision)}
+            onclick={() =>
+              selectManually(marker.last_revision, undefined, chartCut)}
             >{markerLabel(marker.type)}</button
           >
         {/each}

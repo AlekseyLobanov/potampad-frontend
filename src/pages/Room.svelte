@@ -49,6 +49,7 @@
     type HistoryView,
     type HistoryRun,
     type ReviewData,
+    type ReviewCut,
     type ReviewNoteDraft,
   } from '../lib/history/model';
   import { downloadCode } from '../lib/history/download';
@@ -68,6 +69,9 @@
     onHome: () => void;
   } = $props();
   let reviewTimeline = $state.raw<TimelineData>();
+  let mountedTimeline = $state(false);
+  let timelineCut: ReviewCut | undefined;
+  let timelineSelectionCut = $state.raw<ReviewCut>();
   let reviewClock = $state.raw<{ status: ReviewStatus; receivedAt: number }>();
   let timelineExtra = $state.raw<ReviewData>();
   let timelineRuns = $state.raw<HistoryRun[]>([]);
@@ -566,6 +570,7 @@
   }
 
   function latest() {
+    timelineSelectionCut = undefined;
     reviewReset++;
     if (room?.room.status === 'closed' && finalVersion)
       return historyView.selectRevision(
@@ -582,6 +587,8 @@
 
   async function hideHistory() {
     historyView.cancelPanelSelection();
+    mountedTimeline = false;
+    timelineSelectionCut = undefined;
     reviewOpen = false;
     await tick();
     historyButton?.focus();
@@ -1001,7 +1008,7 @@
   {#if room}
     <main class="work">
       <div class="editor-column">
-        {#if reviewOpen && reviewTimeline}
+        {#if reviewOpen && mountedTimeline}
           <Timeline
             data={reviewTimeline}
             clock={reviewClock}
@@ -1019,10 +1026,12 @@
             changes={timelineExtra?.note_changes}
             intervals={timelineExtra?.intervals}
             select={(revision, event) => {
+              timelineSelectionCut = timelineCut && { ...timelineCut };
               reviewReset++;
               void historyView.selectRevision(revision, event, true);
             }}
             selectRun={(run) => {
+              timelineSelectionCut = timelineCut && { ...timelineCut };
               reviewReset++;
               void historyView.selectRun(
                 run,
@@ -1283,7 +1292,7 @@
           {reviewReset}
           {atFinal}
           {noteFocus}
-          addLiveNote={!reviewTimeline &&
+          addLiveNote={!mountedTimeline &&
           role === 'reviewer' &&
           room.room.status === 'open' &&
           review.kind === 'live'
@@ -1296,9 +1305,12 @@
             (reviewClock = { status, receivedAt: performance.now() })}
           canWriteNotes={role === 'reviewer'}
           canCreateNote={review.kind === 'revision'}
+          {timelineSelectionCut}
           acceptCut={(cut, signal) =>
             void historyView.refreshSelectedRun(cut.through_event_seq, signal)}
-          showTimeline={(data, runs, extra) => {
+          showTimeline={(data, runs, extra, cut) => {
+            if (data) mountedTimeline = true;
+            timelineCut = cut;
             timelineExtra = extra;
             reviewTimeline = data;
             timelineRuns = runs;

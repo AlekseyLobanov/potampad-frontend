@@ -302,3 +302,35 @@ it('shows the return action for a different cut or a historical run at the final
     ),
   ).toBe(false);
 });
+
+it('keeps the active selected cut and drops later Live details', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const first = queue.offer(cut(1), true);
+  queue.offer(cut(2), true);
+  expect(queue.pin(cut(1))).toBe(first);
+  requests[0].release();
+  await first;
+  expect(completed).toEqual([cut(1)]);
+  expect(requests).toHaveLength(1);
+});
+
+it('switches both selected boundaries and prevents earlier responses from reviving work after Final or hide', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const stale = queue.offer(cut(3, 1), true);
+  const selected = queue.pin(cut(3, 2));
+  expect(requests[0].signal.aborted).toBe(true);
+  expect(queue.pin(cut(3, 2))).toBe(selected);
+  const final = queue.offer(cut(4, 3), false);
+  requests[2].release();
+  await final;
+  requests[1].release();
+  requests[0].release();
+  await Promise.all([stale, selected]);
+  expect(completed).toEqual([cut(4, 3)]);
+  expect(queue.pin(cut(4, 3), cut(4, 3))).toBeUndefined();
+  const reopened = queue.pin(cut(4, 4), cut(4, 3));
+  queue.cancel();
+  requests[3].release();
+  await reopened;
+  expect(completed).toEqual([cut(4, 3)]);
+});

@@ -32,7 +32,7 @@
     clock,
     addNote,
   }: {
-    data: TimelineData;
+    data?: TimelineData;
     runs?: readonly HistoryRun[];
     notes?: readonly ReviewNote[];
     changes?: readonly ReviewNote[];
@@ -59,7 +59,11 @@
   }>();
   let timer: ReturnType<typeof setTimeout>;
   const bounds = $derived(
-    timelineBounds(data.range_start_at, data.range_end_at, notes),
+    timelineBounds(
+      data?.range_start_at ?? null,
+      data?.range_end_at ?? null,
+      notes,
+    ),
   );
   const first = $derived(bounds.first);
   const last = $derived(bounds.last);
@@ -70,9 +74,9 @@
     metric === 'edits'
       ? Math.max(
           1,
-          ...data.edits.map((bucket) => bucket.added + bucket.deleted),
+          ...(data?.edits.map((bucket) => bucket.added + bucket.deleted) ?? []),
         )
-      : Math.max(1, ...data.size.map((point) => point.char_count)),
+      : Math.max(1, ...(data?.size.map((point) => point.char_count) ?? [])),
   );
   const laterChanges = $derived(
     changes.filter(
@@ -136,6 +140,7 @@
   });
   const y = (value: number) => 40 - (36 * value) / maximum;
   const ticks = $derived.by(() => {
+    if (!data) return [];
     const minor = data.thresholds.timeline_minor_tick_seconds * 1000;
     const major = data.thresholds.timeline_major_tick_seconds * 1000;
     if (!minor || !major || !Number.isFinite(first)) return [];
@@ -148,13 +153,13 @@
     return result;
   });
   const sizePath = $derived(
-    data.size
+    data?.size
       .map((point, index) => {
         const at = x(Date.parse(point.at));
         const position = index
           ? `H${at}V${y(point.char_count)}`
           : `M${at},${y(point.char_count)}`;
-        return index === data.size.length - 1
+        return index === data?.size.length - 1
           ? `${position}H${x(last)}`
           : position;
       })
@@ -197,7 +202,7 @@
 <section
   class="timeline"
   aria-label="History timeline"
-  data-last-revision={data.size.at(-1)?.revision}
+  data-last-revision={data?.size.at(-1)?.revision}
 >
   <div class="timeline-head">
     <div class="legend">
@@ -278,7 +283,7 @@
       >{durationLabel}</strong
     >
   </div>
-  {#if Number.isFinite(first)}
+  {#if data && Number.isFinite(first)}
     <div class="graph" style:--context-rows={contextTracks.length}>
       <svg
         viewBox="0 0 100 44"
@@ -427,7 +432,7 @@
         onchange={(event) => select(event.currentTarget.valueAsNumber)}
       />
     {/if}
-  {:else}
+  {:else if data}
     <p>No recorded edits.</p>
   {/if}
   {#if laterChanges.length}

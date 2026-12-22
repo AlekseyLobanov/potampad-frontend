@@ -46,6 +46,10 @@
     timer = undefined;
   }
 
+  export function stop() {
+    pausePlayback();
+  }
+
   function pausePlayback() {
     if (loading) cancelSelection();
     pause();

@@ -116,7 +116,7 @@ class ReviewLive(unittest.TestCase):
             expect(self.rows.first).to_contain_text("Revision 2 ")
             self.rows.first.click()
             expect(self.reviewer.get_by_label("Historical code")).to_have_text("two")
-            expect(self.timeline).to_have_attribute("data-last-revision", "1")
+            expect(self.timeline).to_have_attribute("data-last-revision", "2")
         finally:
             release_history_response(response)
         self.button("Live").click()
@@ -136,6 +136,140 @@ class ReviewLive(unittest.TestCase):
             release_history_response(response)
         expect(self.reviewer.get_by_label("Code editor")).to_be_editable()
         expect(self.reviewer.get_by_label("Historical code")).to_have_count(0)
+
+    def record_two_more_revisions(self):
+        self.editor.press("End")
+        self.editor.press_sequentially("xy")
+        expect(self.rows.first).to_contain_text("Revision 3 ", timeout=9000)
+
+    def test_revision_selected_during_details_can_play_to_the_end_of_its_cut(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        held = self.hold_response("**/history/analytics?*")
+        self.record_two_more_revisions()
+        response = self.wait_for_held_response(held)
+        historical = self.reviewer.get_by_label("Historical code")
+        try:
+            self.panel.locator('[data-history-key="2"]').click()
+            expect(historical).to_have_text("onex")
+        finally:
+            release_history_response(response)
+        expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
+        self.button("Play").click()
+        expect(historical).to_have_text("onexy")
+
+    def test_first_details_finish_after_selecting_a_revision(self):
+        self.first_edit()
+        self.button("Hide history").click()
+        held = self.hold_response("**/history/revisions?*")
+        self.reviewer.get_by_role("button", name="History", exact=True).click()
+        response = self.wait_for_held_response(held)
+        try:
+            self.rows.first.click()
+            expect(self.reviewer.get_by_label("Historical code")).to_have_text("one")
+        finally:
+            release_history_response(response)
+        expect(self.button("Play")).to_be_visible()
+        expect(self.timeline).to_have_attribute("data-last-revision", "1")
+
+    def exercise_partial_details_failure(self, missing):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        metric = self.timeline.get_by_role("button", name="Code size", exact=True)
+        metric.press("Space")
+        pattern = f"**/history/{missing}?*"
+        self.reviewer.route(pattern, lambda route: route.fulfill(status=503))
+        self.record_two_more_revisions()
+        label = "Playback" if missing == "revisions" else "Timeline"
+        expect(self.panel.get_by_text(f"Unavailable: {label}", exact=False)).to_be_visible()
+        expect(metric).to_be_focused()
+        historical = self.reviewer.get_by_label("Historical code")
+        self.panel.locator('[data-history-key="2"]').click()
+        expect(historical).to_have_text("onex")
+        if missing == "revisions":
+            expect(self.button("Play")).to_have_count(0)
+            expect(self.panel.get_by_label("Playback time")).to_have_count(0)
+            expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        else:
+            expect(self.timeline.get_by_role("img")).to_have_count(0)
+            expect(self.timeline.get_by_label("Timeline revision")).to_have_count(0)
+            expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
+            self.button("Play").click()
+            expect(historical).to_have_text("onexy")
+            self.panel.locator('[data-history-key="2"]').click()
+            expect(historical).to_have_text("onex")
+        self.reviewer.unroute(pattern)
+        self.button("Refresh").click()
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        expect(metric).to_have_attribute("aria-pressed", "true")
+        expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
+        expect(historical).to_have_text("onex")
+        expect(self.button("Play")).to_be_enabled()
+
+    def test_failed_playback_does_not_leave_stale_controls(self):
+        self.exercise_partial_details_failure("revisions")
+
+    def test_failed_analytics_keeps_current_playback(self):
+        self.exercise_partial_details_failure("analytics")
+
+    def test_returning_to_live_before_a_newer_list_reply_catches_up_details(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        held = self.hold_response("**/history/list?detail=revisions*")
+        self.editor.press("End")
+        self.editor.press("x")
+        response = self.wait_for_held_response(held)
+        try:
+            self.panel.locator('[data-history-key="1"]').click()
+            expect(self.reviewer.get_by_label("Historical code")).to_have_text("one")
+            self.button("Live").click()
+            expect(self.reviewer.get_by_label("Code editor")).to_have_text("onex")
+        finally:
+            release_history_response(response)
+        expect(self.rows.first).to_contain_text("Revision 2 ")
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+
+    def test_historical_choice_stays_on_its_cut_during_refresh(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        self.record_two_more_revisions()
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        self.panel.locator('[data-history-key="2"]').click()
+        historical = self.reviewer.get_by_label("Historical code")
+        expect(historical).to_have_text("onex")
+        self.editor.press("z")
+        expect(self.participant.get_by_text("Synced", exact=True)).to_be_visible()
+        held = self.hold_response("**/history/list?detail=revisions*")
+        self.button("Refresh").click()
+        response = self.wait_for_held_response(held)
+        try:
+            self.panel.locator('[data-history-key="3"]').click()
+            expect(historical).to_have_text("onexy")
+        finally:
+            release_history_response(response)
+        expect(self.rows.first).to_contain_text("Revision 4 ")
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 3")
+        expect(historical).to_have_text("onexy")
+
+    def test_refresh_stops_playback_before_it_discards_failed_controls(self):
+        self.first_edit()
+        self.panel.get_by_label("History detail").press("End")
+        self.reviewer.wait_for_timeout(2500)
+        self.editor.fill("next")
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+        self.panel.locator('[data-history-key="1"]').click()
+        historical = self.reviewer.get_by_label("Historical code")
+        expect(historical).to_have_text("one")
+        with self.reviewer.expect_response("**/history/revisions/1"):
+            self.button("Play").click()
+        expect(self.button("Pause")).to_be_visible()
+        self.reviewer.route("**/history/revisions?*", lambda route: route.fulfill(status=503))
+        self.button("Refresh").click()
+        expect(self.panel.get_by_text("Unavailable: Playback", exact=False)).to_be_visible()
+        expect(self.button("Play")).to_have_count(0)
+        self.reviewer.wait_for_timeout(3300)
+        expect(historical).to_have_text("one")
 
     def test_metric_survives_live_update(self):
         self.first_edit()
@@ -203,15 +337,16 @@ class ReviewLive(unittest.TestCase):
             self.assertEqual(len(windows), len(cuts), requests)
             self.assertEqual(len(requests), 2 * len(cuts), requests)
             print(f"Revision {head}: {before} → {anchor()}, two list requests per cut", flush=True)
-            gap = self.button("Load events between")
-            for _ in range(10):
-                if not gap.is_visible():
-                    break
-                gap.click()
-                expect(self.button("Refresh")).to_be_enabled()
-            expect(gap).to_have_count(0)
-            keys = self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))")
-            self.assertEqual(keys, list(range(head, head - len(keys), -1)))
+
+        gap = self.button("Load events between")
+        for _ in range(10):
+            if not gap.is_visible():
+                break
+            gap.click()
+            expect(self.button("Refresh")).to_be_enabled()
+        expect(gap).to_have_count(0)
+        keys = self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))")
+        self.assertEqual(keys, list(range(head, head - len(keys), -1)))
 
     @staticmethod
     def record_revision_list(request, requests):

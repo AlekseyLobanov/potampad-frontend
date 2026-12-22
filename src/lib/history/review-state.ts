@@ -91,7 +91,11 @@ export function joinReviewPages(
 }
 
 export class ReviewDetailsQueue {
-  private active?: AbortController;
+  private active?: {
+    cut: ReviewCut;
+    controller: AbortController;
+    task: Promise<void>;
+  };
   private pending?: ReviewCut;
 
   constructor(
@@ -104,23 +108,32 @@ export class ReviewDetailsQueue {
   offer(cut: ReviewCut, background: boolean): Promise<void> | undefined {
     if (!background) this.cancel();
     if (this.active) {
-      this.pending = cut;
+      this.pending = sameReviewCut(this.active.cut, cut) ? undefined : cut;
       return;
     }
     const controller = new AbortController();
-    this.active = controller;
-    return this.load(cut, controller.signal).finally(() => {
-      if (this.active !== controller) return;
+    const task = this.load(cut, controller.signal).finally(() => {
+      if (this.active?.controller !== controller) return;
       this.active = undefined;
       const next = this.pending;
       this.pending = undefined;
       if (next) void this.offer(next, true);
     });
+    this.active = { cut, controller, task };
+    return task;
+  }
+
+  pin(cut: ReviewCut, settled?: ReviewCut): Promise<void> | undefined {
+    this.pending = undefined;
+    if (this.active && sameReviewCut(this.active.cut, cut))
+      return this.active.task;
+    this.cancel();
+    if (!sameReviewCut(settled, cut)) return this.offer(cut, false);
   }
 
   cancel(): boolean {
     const active = this.active;
-    active?.abort();
+    active?.controller.abort();
     this.active = undefined;
     this.pending = undefined;
     return !!active;
