@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 
+from execution import disable_room_websocket
+
 
 def need(name):
     value = os.environ.get(name)
@@ -70,7 +72,7 @@ def run_review(browser, base, mode):
         page = context.new_page()
         page.on("pageerror", lambda _error: failures.append("Unexpected browser error"))
         if mode == "sse":
-            page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda route: route.close())
+            disable_room_websocket(page)
         return page
 
     owner = tab(reviewer)
@@ -208,7 +210,7 @@ def run_regressions(browser, base, mode):
     guest = participant.new_page()
     if mode == "sse":
         for page in (owner, guest):
-            page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda route: route.close())
+            disable_room_websocket(page)
     alias = "e2e-regression-" + uuid4().hex[:8]
     path = f"{base}/r/{alias}"
     endpoint = f"{base}/api/v1/rooms/{alias}"

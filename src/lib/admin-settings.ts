@@ -69,6 +69,9 @@ export const settingsGroups = [
       ['rapid_input_window', 'Rapid input window (ms)'],
       ['large_deletion_ratio', 'Large deletion ratio'],
       ['inactivity', 'Inactivity window (ms)'],
+      ['edits_bucket_seconds', 'Edits bucket (seconds)'],
+      ['timeline_minor_tick_seconds', 'Minor timeline tick (seconds)'],
+      ['timeline_major_tick_seconds', 'Major timeline tick (seconds)'],
     ],
   },
 ] satisfies SettingsGroup[];

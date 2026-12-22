@@ -75,6 +75,7 @@ export interface Session {
 }
 
 export interface RoomInfo {
+  admission_locked?: boolean;
   id: string;
   alias: string;
   status: 'open' | 'closed';
@@ -100,6 +101,7 @@ export interface RoomDocument {
 }
 
 export interface Bootstrap {
+  report_context?: boolean;
   execution?: ExecutionBootstrap;
   sync_metrics_enabled?: boolean;
   client_id: string;

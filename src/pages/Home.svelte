@@ -6,6 +6,10 @@
     getCapabilities,
     type Capabilities,
   } from '../lib/api';
+  import {
+    rememberDisplayName,
+    savedDisplayName,
+  } from '../lib/browser-profile';
   import type { CreatedRoom } from '../lib/contracts';
   import { parseInvite } from '../lib/links';
   import { normalizeAlias, roomPath } from '../lib/route';
@@ -23,7 +27,7 @@
   let caps = $state<Capabilities>();
   let inviteInput = $state('');
   let customAlias = $state('');
-  let displayName = $state('');
+  let displayName = $state(savedDisplayName());
   let joinError = $state('');
   let createError = $state('');
   let loading = $state(true);
@@ -96,7 +100,10 @@
         displayName.trim(),
         lifetime.signal,
       );
-      if (!lifetime.signal.aborted) onCreated(room);
+      if (!lifetime.signal.aborted) {
+        rememberDisplayName(room.session.display_name);
+        onCreated(room);
+      }
     } catch (error) {
       if (lifetime.signal.aborted) return;
       if (error instanceof ApiError && error.code === 'alias_taken')

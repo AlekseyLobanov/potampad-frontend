@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { RunOutput } from '../lib/execution/model';
+  import type { OutputMode, RunOutput } from '../lib/execution/model';
   import { participantColor } from '../lib/editor/presence';
 
   let {
@@ -9,7 +9,8 @@
     result,
     author = '',
     participantID = '',
-    runKey = '',
+    mode,
+    onMode,
   }: {
     preparing?: boolean;
     running?: boolean;
@@ -17,13 +18,17 @@
     result?: RunOutput;
     author?: string;
     participantID?: string;
-    runKey?: string;
+    mode?: OutputMode;
+    onMode?: (value: OutputMode) => void;
   } = $props();
 
-  let expanded = $state(true);
-  $effect(() => {
-    if (runKey || preparing || diagnostic) expanded = true;
-  });
+  let localMode = $state<OutputMode>('expanded');
+  const currentMode = $derived(mode ?? localMode);
+  const expanded = $derived(currentMode === 'expanded');
+  function setMode(value: OutputMode) {
+    if (onMode) onMode(value);
+    else localMode = value;
+  }
   const control =
     /\u001b(?:\[[0-?]*[ -\/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)?|[@-_])|[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
   const stdout = $derived((result?.stdout ?? '').replace(control, ''));
@@ -73,48 +78,63 @@
   );
 </script>
 
-{#if status}
+{#if status && currentMode === 'hidden'}
+  <button
+    type="button"
+    class="restore ghost"
+    onclick={() => setMode('expanded')}>Show output · {status}</button
+  >
+{:else if status}
   <section class="run-output" aria-label="Output">
-    <button
-      type="button"
-      class="run-summary"
-      aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
-    >
-      <strong>Output</strong>
-      <span
-        class="run-status"
-        role="status"
-        style:--run-color={`var(--${tone})`}
+    <div class="summary-row">
+      <button
+        type="button"
+        class="run-summary"
+        aria-expanded={expanded}
+        onclick={() => setMode(expanded ? 'collapsed' : 'expanded')}
       >
-        <span class="status-dot" aria-hidden="true"></span>
-        {status}
-      </span>
-      {#if author}
+        <strong>Output</strong>
         <span
-          class="run-author"
-          style:--peer-color={participantID
-            ? participantColor(participantID)
-            : undefined}>{author}</span
+          class="run-status"
+          role="status"
+          style:--run-color={`var(--${tone})`}
         >
-      {/if}
-      {#if !expanded && preview}<span class="first-line">{preview}</span>{/if}
-      <span class="run-details">
-        {#if metadata}<span class="run-time">{metadata}</span>{/if}
-        <span class="run-chevron" class:expanded aria-hidden="true"></span>
-      </span>
-    </button>
+          <span class="status-dot" aria-hidden="true"></span>
+          {status}
+        </span>
+        {#if author}
+          <span
+            class="run-author"
+            style:--peer-color={participantID
+              ? participantColor(participantID)
+              : undefined}>{author}</span
+          >
+        {/if}
+        {#if !expanded && preview}<span class="first-line">{preview}</span>{/if}
+        <span class="run-details">
+          {#if metadata}<span class="run-time">{metadata}</span>{/if}
+          <span class="run-chevron" class:expanded aria-hidden="true"></span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="ghost hide-output"
+        onclick={() => setMode('hidden')}>Hide output</button
+      >
+    </div>
     {#if sharedRun && localNotice}
       <p class="local-notice" class:error={diagnostic} role="status">
         {localNotice}
       </p>
     {/if}
     {#if expanded}
-      {#if !sharedRun && diagnostic}<p class="error">{diagnostic}</p>{/if}
-      {#if stdout}<pre aria-label="Standard output">{stdout}</pre>{/if}
-      {#if stderr}<pre
-          class="error"
-          aria-label="Standard error">{stderr}</pre>{/if}
+      <div class="run-streams">
+        {#if !sharedRun && diagnostic}<p class="error">{diagnostic}</p>{/if}
+        {#if stdout}<pre aria-label="Standard output">{stdout}</pre>{/if}
+        {#if stderr}<pre
+            class="error"
+            aria-label="Standard error">{stderr}</pre>{/if}
+      </div>
     {/if}
   </section>
 {/if}
@@ -123,8 +143,22 @@
   .run-output {
     border-top: 1px solid var(--border);
     flex-shrink: 0;
-    max-height: 34vh;
+  }
+  .summary-row {
+    display: flex;
+    align-items: center;
+  }
+  .hide-output {
+    flex-shrink: 0;
+    font-size: 11px;
+  }
+  .restore {
+    align-self: flex-start;
+  }
+  .run-streams {
+    max-height: 28vh;
     overflow: auto;
+    overscroll-behavior: contain;
   }
   .run-summary {
     color: inherit;

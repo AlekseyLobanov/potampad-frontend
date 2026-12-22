@@ -58,6 +58,21 @@ def test_history(browser, base):
         output = reviewer.get_by_label("Output", exact=True)
         final = history.get_by_role("button", name="Final", exact=True)
 
+        timeline = reviewer.get_by_role("region", name="History timeline")
+        expect(timeline).to_be_visible()
+        assert timeline.bounding_box()["y"] < reviewer.get_by_text("main.py", exact=True).bounding_box()["y"]
+        expect(history.locator('[aria-pressed="true"].history-event')).to_have_count(0)
+        legend = timeline.get_by_role("button", name="Timeline legend")
+        legend.focus()
+        legend.press("Space")
+        expect(legend).to_have_attribute("aria-expanded", "true")
+        history.get_by_role("slider", name="History detail").focus()
+        expect(legend).to_have_attribute("aria-expanded", "false")
+        reviewer.get_by_role("button", name="Hide output", exact=True).click()
+        expect(stdout).to_have_count(0)
+        reviewer.get_by_role("button", name="Show output", exact=False).click()
+        expect(stdout).to_have_text("first")
+
         def select_run():
             card.click()
             expect(historical_code).to_have_text("print('first')")
@@ -65,6 +80,14 @@ def test_history(browser, base):
             expect(card).to_have_attribute("aria-pressed", "true")
 
         select_run()
+        history.get_by_role("slider", name="History detail").focus()
+        history.get_by_role("slider", name="History detail").press("End")
+        expect(history.get_by_role("slider", name="History detail")).to_have_attribute("aria-valuetext", "Revisions")
+        expect(historical_code).to_have_text("print('first')")
+        history.get_by_role("button", name="Add note", exact=True).click()
+        history.get_by_label("Add note", exact=False).fill("Initial review note")
+        history.get_by_role("button", name="Save note", exact=True).click()
+        expect(history.get_by_text("Initial review note", exact=True)).to_be_visible()
         history.get_by_role("button", name="Play", exact=True).click()
         expect(output).to_have_count(0)
         expect(reviewer.get_by_text("· Read-only", exact=False)).to_be_visible()
@@ -83,6 +106,35 @@ def test_history(browser, base):
         expect(historical_code).to_have_text("print('final')")
         expect(output).to_have_count(0)
         expect(card).to_have_attribute("aria-pressed", "false")
+        expect(participant.get_by_text("This room has ended.", exact=True)).to_be_visible()
+        expect(history.get_by_role("button", name="Add note", exact=True)).to_have_count(0)
+        grant = reviewer.request.post(endpoint + "/reviewer-links", headers=headers)
+        assert grant.ok, grant.status
+        second = browser.new_context(
+            viewport={"width": 390, "height": 844}, timezone_id="Europe/Moscow"
+        ).new_page()
+        try:
+            exchange = second.request.post(endpoint + "/reviewer", headers=headers, data={
+                "secret": grant.json()["reviewer_secret"],
+                "display_name": "Second reviewer",
+            })
+            assert exchange.ok, exchange.status
+            second.goto(reviewer.url)
+            second_history = second.get_by_role("complementary", name="Room history")
+            if not second_history.is_visible():
+                second.get_by_role("button", name="History", exact=True).click()
+            second_timeline = second.get_by_role("region", name="History timeline")
+            expect(second_timeline).to_be_visible()
+            assert second_timeline.locator(".axis > time:not(.internal)").all_text_contents() == (
+                timeline.locator(".axis > time:not(.internal)").all_text_contents()
+            )
+            expect(second_history.get_by_role("button", name="Final", exact=True)).to_be_visible()
+            second_history.get_by_role("button", name="Edit note", exact=True).click()
+            second_history.get_by_label("Edit note", exact=False).fill("Reviewed after close")
+            second_history.get_by_role("button", name="Save note", exact=True).click()
+            expect(second_history.get_by_text("Reviewed after close", exact=True)).to_be_visible()
+        finally:
+            second.context.close()
         print("history_run OK: close, historical re-selection and Final", flush=True)
     finally:
         participant.context.close()

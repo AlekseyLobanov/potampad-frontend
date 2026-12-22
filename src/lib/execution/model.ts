@@ -98,3 +98,5 @@ export function reduceExecution(
       return state;
   }
 }
+
+export type OutputMode = 'expanded' | 'collapsed' | 'hidden';

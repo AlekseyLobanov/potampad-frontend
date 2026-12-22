@@ -7,6 +7,25 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
+def disable_room_websocket(page):
+    # Fail the handshake in the page to exercise the real SSE/polling fallback
+    # without waiting for a synthetic Playwright socket close to settle.
+    script = r"""() => {
+      if (window.roomWebSocketBlocked) return;
+      window.roomWebSocketBlocked = true;
+      window.WebSocket = class extends window.WebSocket {
+        constructor(url, ...args) {
+          if (/\/api\/v1\/rooms\/[^/]+\/ws$/.test(new URL(url, location.href).pathname)) {
+            throw new DOMException('Room WebSocket unavailable', 'NetworkError');
+          }
+          super(url, ...args);
+        }
+      };
+    }"""
+    page.add_init_script(f"({script})()")
+    page.evaluate(script)
+
+
 def configure(page, mode, observed):
     page.add_init_script(r"""
       (() => {
@@ -33,7 +52,7 @@ def configure(page, mode, observed):
       })();
     """)
     if mode != "ws":
-        page.route_web_socket("**/api/v1/rooms/*/ws?*", lambda socket: socket.close())
+        disable_room_websocket(page)
     if mode == "http":
         page.route("**/api/v1/rooms/*/events?*", lambda route: route.abort())
 
@@ -113,7 +132,7 @@ def test_river_execution(base, mode):
 
         contender = reviewer_context.new_page()
         held_manifest = []
-        contender.route("**/runtime/manifest.json", held_manifest.append)
+        contender.route("**/runtime/manifest.json", lambda route: held_manifest.append(route))
         contender.goto(f"{base}/r/{alias}")
         expect(contender.get_by_text("Synced", exact=True)).to_be_visible()
         with contender.expect_request("**/runtime/manifest.json"):
@@ -179,16 +198,19 @@ def test_river_execution(base, mode):
             reviewer.get_by_role("button", name="History", exact=True).click()
         reviewer.get_by_role("button", name="Refresh", exact=True).click()
         reviewer.get_by_role("checkbox", name="Runs only").check()
-        cards = reviewer.get_by_role("button", name="Run ·", exact=False)
+        history = reviewer.get_by_role("complementary", name="Room history")
+        cards = history.get_by_role("button", name="Run ·", exact=False)
         expect(cards).to_have_count(2, timeout=10000)
-        last_run_label = reviewer.evaluate(
-            """stamp => new Intl.DateTimeFormat('en', {
-              hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'UTC'
+        expect(cards.first).to_contain_text(f"Revision {starts[-1]['payload']['revision']}")
+        last_edit = max(event["recorded_at"] for event in events if event["type"] == "edit.accepted")
+        last_edit_label = reviewer.evaluate(
+            """stamp => new Intl.DateTimeFormat('en-GB', {
+              hour: '2-digit', minute: '2-digit', timeZone: 'UTC'
             }).format(new Date(stamp))""",
-            starts[-1]["recorded_at"],
+            last_edit,
         )
-        expect(reviewer.get_by_label("History timeline").locator(".axis span").last).to_have_text(last_run_label)
-        cards.first.click()
+        expect(reviewer.get_by_label("History timeline").locator(".axis time").last).to_have_text(last_edit_label)
+        cards.last.click()
         expect(reviewer.get_by_label("Standard output")).to_have_text("collaborative hello")
         reviewer.get_by_role("button", name="Back to live", exact=True).first.click()
         expect(reviewer.get_by_text("Stopped", exact=True)).to_be_visible()
@@ -211,7 +233,7 @@ def test_river_execution(base, mode):
         participant.context.set_offline(True)
         expect(reviewer.get_by_text("Interrupted", exact=True)).to_be_visible(timeout=12000)
         if mode == "ws":
-            participant.route_web_socket("**/api/v1/rooms/*/ws?*", lambda socket: socket.close())
+            disable_room_websocket(participant)
         elif mode == "sse":
             participant.route("**/api/v1/rooms/*/events?*", lambda route: route.abort())
         participant.context.set_offline(False)

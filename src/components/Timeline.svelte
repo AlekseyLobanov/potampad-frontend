@@ -1,240 +1,403 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
-    isPasteBucket,
-    markerLabel,
-    timelineSeries,
     type TimelineData,
     type TimelineMetric,
   } from '../lib/history/timeline';
-  import type { HistoryGroup, HistoryRun } from '../lib/history/model';
+  import {
+    contextColor,
+    contextLabel,
+    type HistoryRun,
+    type ReviewNote,
+    type ContextInterval,
+  } from '../lib/history/model';
 
   let {
     data,
-    groups,
     runs = [],
+    notes = [],
+    changes = [],
+    intervals = [],
     selectRun,
     select,
   }: {
     data: TimelineData;
-    groups: readonly HistoryGroup[];
     runs?: readonly HistoryRun[];
-    selectRun?: (run: HistoryRun) => void;
-    select: (revision: number) => void;
+    notes?: readonly ReviewNote[];
+    changes?: readonly ReviewNote[];
+    intervals?: readonly ContextInterval[];
+    selectRun: (run: HistoryRun) => void;
+    select: (revision: number, atEvent?: number) => void;
   } = $props();
+
   let metric = $state<TimelineMetric>('edits');
-  const buckets = $derived(timelineSeries(data.buckets, metric));
-  const runTimes = $derived(
-    runs.map((run) => ({ run, at: Date.parse(run.started_at) })),
+  let legend = $state(false);
+  let timer: ReturnType<typeof setTimeout>;
+  const first = $derived(
+    data.range_start_at ? Date.parse(data.range_start_at) : NaN,
   );
-  const bounds = $derived.by(() => {
-    const times = [
-      ...buckets.map(({ atMs }) => atMs),
-      ...runTimes.map(({ at }) => at),
-    ].filter(Number.isFinite);
-    return times.length
-      ? { first: Math.min(...times), last: Math.max(...times) }
-      : undefined;
-  });
-  const locate = (value: number) =>
-    bounds
-      ? (value - bounds.first) / Math.max(1, bounds.last - bounds.first)
-      : 0;
-  const series = $derived(
-    buckets.map((bucket) => ({ ...bucket, x: locate(bucket.atMs) })),
+  const last = $derived(
+    data.range_end_at ? Date.parse(data.range_end_at) : NaN,
   );
-  const maximum = $derived(Math.max(1, ...series.map(({ value }) => value)));
-  const signals = $derived(
-    data.markers.filter(
-      ({ type }) => type !== 'large_paste' && type !== 'paste',
+  const duration = $derived(
+    Number.isFinite(first + last) ? Math.max(0, last - first) : 0,
+  );
+  const maximum = $derived(
+    metric === 'edits'
+      ? Math.max(
+          1,
+          ...data.edits.map((bucket) => bucket.added + bucket.deleted),
+        )
+      : Math.max(1, ...data.size.map((point) => point.char_count)),
+  );
+  const visibleRuns = $derived(
+    runs.filter((run) => {
+      const at = Date.parse(run.started_at);
+      return at >= first && at <= last;
+    }),
+  );
+  const visibleNotes = $derived(
+    notes.filter((note) => {
+      const at = Date.parse(note.anchor_at);
+      return at >= first && at <= last;
+    }),
+  );
+  const visibleChanges = $derived(
+    changes.filter((note) => {
+      const at = Date.parse(note.recorded_at);
+      return at >= first && at <= last;
+    }),
+  );
+  const laterChanges = $derived(
+    changes.filter(
+      (note) => !Number.isFinite(last) || Date.parse(note.recorded_at) > last,
     ),
   );
-  const time = new Intl.DateTimeFormat('en', {
+  const lanes = $derived([
+    ...new Set(intervals.map((interval) => interval.participant_id)),
+  ]);
+  const context = $derived(
+    intervals.flatMap((interval) => {
+      const start = Date.parse(interval.started_at ?? interval.observed_at);
+      const end = interval.ended_at
+        ? Date.parse(interval.ended_at)
+        : interval.finished
+          ? start
+          : last;
+      if (start > last || end < first) return [];
+      return [
+        {
+          interval,
+          start: Math.max(first, start),
+          end: Math.min(last, end),
+          lane: lanes.indexOf(interval.participant_id),
+        },
+      ];
+    }),
+  );
+  const time = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'UTC',
+  });
+  const tooltipTime = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     timeZone: 'UTC',
   });
-  const fillID = $props.id();
-  const x = (fraction: number) => 7 + fraction * 286;
-  const y = (value: number) => 82 - (value / maximum) * 72;
+  const durationLabel = $derived(
+    [
+      Math.floor(duration / 3_600_000),
+      Math.floor(duration / 60_000) % 60,
+      Math.floor(duration / 1000) % 60,
+    ]
+      .map((part) => String(part).padStart(2, '0'))
+      .join(':'),
+  );
+
+  const x = (at: number) => 2 + 96 * (duration ? (at - first) / duration : 0.5);
+  const y = (value: number) => 40 - (36 * value) / maximum;
+  const ticks = $derived.by(() => {
+    const minor = data.thresholds.timeline_minor_tick_seconds * 1000;
+    const major = data.thresholds.timeline_major_tick_seconds * 1000;
+    if (!minor || !major || !Number.isFinite(first)) return [];
+    const unit = duration / minor <= 60 ? minor : major;
+    const step = unit * Math.max(1, Math.ceil(duration / unit / 60));
+    const result: { at: number; bold: boolean }[] = [];
+    for (let offset = step; offset < duration; offset += step) {
+      result.push({ at: first + offset, bold: offset % major === 0 });
+    }
+    return result;
+  });
+  const sizePath = $derived(
+    data.size
+      .map((point, index) => {
+        const at = x(Date.parse(point.at));
+        if (!index) return `M${at},${y(point.char_count)}`;
+        return `H${at}V${y(point.char_count)}`;
+      })
+      .join(' '),
+  );
+
+  function hideLegend() {
+    legend = false;
+    clearTimeout(timer);
+  }
+  function toggleLegend() {
+    if (legend) return hideLegend();
+    legend = true;
+    timer = setTimeout(hideLegend, 5000);
+  }
+  onDestroy(() => clearTimeout(timer));
 </script>
 
-{#if bounds}
-  <section class="timeline" aria-label="History timeline">
-    <div class="timeline-head">
-      <span>Server time · UTC</span><span class="spacer"></span>
+<section class="timeline" aria-label="History timeline">
+  <div class="timeline-head">
+    <strong>Timeline</strong>
+    <span class="spacer"></span>
+    <div class="legend">
       <button
         type="button"
-        aria-pressed={metric === 'edits'}
-        onclick={() => (metric = 'edits')}>Edits</button
+        class="ghost"
+        aria-label="Timeline legend"
+        aria-expanded={legend}
+        onclick={toggleLegend}
+        onblur={hideLegend}
+        onkeydown={(event) => {
+          if (event.key === 'Escape') hideLegend();
+        }}>ⓘ</button
       >
-      <button
-        type="button"
-        aria-pressed={metric === 'size'}
-        onclick={() => (metric = 'size')}>Size</button
-      >
+      {#if legend}<span class="legend-popup" role="status"
+          >Edits counts inserted and deleted characters. Size shows the total
+          characters in each version.</span
+        >{/if}
     </div>
+    <button
+      type="button"
+      aria-pressed={metric === 'edits'}
+      onclick={() => (metric = 'edits')}>Edits</button
+    >
+    <button
+      type="button"
+      aria-pressed={metric === 'size'}
+      onclick={() => (metric = 'size')}>Size</button
+    >
+    <strong class="duration">{durationLabel}</strong>
+  </div>
+  {#if Number.isFinite(first)}
     <div class="graph">
       <svg
-        viewBox="0 0 300 88"
+        viewBox="0 0 100 44"
+        preserveAspectRatio="none"
         role="img"
         aria-label={metric === 'edits'
           ? 'Characters edited by time'
           : 'Document size by time'}
       >
-        <defs
-          ><pattern
-            id={fillID}
-            width="4"
-            height="4"
-            patternUnits="userSpaceOnUse"
-            ><path
-              d="M0 4 4 0M-1 1 1-1m2 6 2-2"
-              stroke="var(--muted)"
-            /></pattern
-          ></defs
-        >
-        <path d="M7 82h286" stroke="var(--border)" />
+        <path
+          d="M2 40H98"
+          stroke="var(--border)"
+          vector-effect="non-scaling-stroke"
+        />
+        {#each ticks as tick (tick.at)}
+          <path
+            d={`M${x(tick.at)} 0V44`}
+            stroke="var(--muted)"
+            stroke-opacity={tick.bold ? 0.55 : 0.32}
+            stroke-width={tick.bold ? 1.4 : 1}
+            stroke-dasharray="2 3"
+            vector-effect="non-scaling-stroke"
+          />
+        {/each}
         {#if metric === 'size'}
-          <polyline
+          <path
+            d={sizePath}
             fill="none"
             stroke="var(--accent)"
             stroke-width="2"
-            points={series
-              .map((point) => `${x(point.x)},${y(point.value)}`)
-              .join(' ')}
+            vector-effect="non-scaling-stroke"
           />
+        {:else}
+          {#each data.edits as bucket (bucket.started_at)}
+            {@const value = bucket.added + bucket.deleted}
+            {@const left = x(Date.parse(bucket.started_at))}
+            {@const right = x(Date.parse(bucket.ended_at))}
+            {#if value}
+              <rect
+                x={left}
+                y={y(value)}
+                width={Math.max(0.5, right - left - 0.3)}
+                height={40 - y(value)}
+                fill="var(--accent)"
+              >
+                <title
+                  >{tooltipTime.format(new Date(bucket.started_at))} · {value} characters</title
+                >
+              </rect>
+            {/if}
+          {/each}
         {/if}
-        {#each series as point (point.last_revision)}
-          {#if metric === 'edits'}
-            <rect
-              x={x(point.x) - 2}
-              y={y(point.value)}
-              width="4"
-              height={Math.max(1, 82 - y(point.value))}
-              fill={isPasteBucket(point, groups)
-                ? `url(#${fillID})`
-                : 'var(--accent)'}
-            />
-          {:else}
-            <circle
-              cx={x(point.x)}
-              cy={y(point.value)}
-              r="2"
-              fill="var(--accent)"
-            />
-          {/if}
-          {#if signals.some((marker) => marker.last_revision >= point.first_revision && marker.first_revision <= point.last_revision)}
-            <path d={`M${x(point.x)} 6l4 4-4 4-4-4z`} fill="var(--warn)" />
-          {/if}
-        {/each}
-        {#each runTimes as point (point.run.run_id)}
-          <path
-            d={`M${x(locate(point.at)) - 3} 75l6 0-3 5z`}
-            fill="var(--accent)"
-          />
-        {/each}
       </svg>
-      {#each series as point (point.last_revision)}
+      {#each context as point (point.interval.id)}
+        {@const interval = point.interval}
+        <span
+          role="img"
+          class="context"
+          class:unknown={!interval.started_at || !interval.ended_at}
+          style:left={`${x(point.start)}%`}
+          style:width={`${Math.max(0.5, x(point.end) - x(point.start))}%`}
+          style:bottom={`${3 + point.lane * 5}px`}
+          style:--context-color={contextColor(interval.participant_id)}
+          aria-label={`${contextLabel(interval.kind)} · ${interval.display_name}`}
+          title={`${contextLabel(interval.kind)} · ${interval.display_name} · ${interval.started_at ? tooltipTime.format(new Date(interval.started_at)) : 'Unknown start'} — ${interval.ended_at ? tooltipTime.format(new Date(interval.ended_at)) : 'Unknown end'}`}
+        ></span>
+      {/each}
+      {#each visibleNotes as note (note.id)}
         <button
           type="button"
-          class="graph-point"
-          style:left={`${x(point.x) / 3}%`}
-          onclick={() => select(point.last_revision)}
-          aria-label={`Review revision ${point.last_revision}`}
-        ></button>
+          class="note-marker ghost"
+          style:left={`${x(Date.parse(note.anchor_at))}%`}
+          title={`${tooltipTime.format(new Date(note.anchor_at))} · ${note.text}`}
+          aria-label={`Review note · ${note.text}`}
+          onclick={() => select(note.revision, note.event_seq)}>◇</button
+        >
+      {/each}
+      {#each visibleChanges as note (note.review_seq)}
+        <button
+          type="button"
+          class="note-marker ghost"
+          style:left={`${x(Date.parse(note.recorded_at))}%`}
+          title={`${tooltipTime.format(new Date(note.recorded_at))} · ${note.editor_name} · ${note.before} → ${note.text}`}
+          aria-label={`Note edited · ${note.editor_name}`}
+          onclick={() => select(note.revision, note.event_seq)}>✎</button
+        >
+      {/each}
+      {#each visibleRuns as run (run.run_id)}
+        {@const label = `Run · ${run.author_display_name ?? 'Participant'} · ${run.result?.status ?? 'Running'} · ${tooltipTime.format(new Date(run.started_at))}`}
+        <button
+          type="button"
+          class="run-marker ghost"
+          style:left={`${x(Date.parse(run.started_at))}%`}
+          title={label}
+          aria-label={label}
+          onclick={() => selectRun(run)}>▷</button
+        >
       {/each}
     </div>
     <div class="axis">
-      <span>{time.format(bounds.first)}</span><span
-        >{time.format(bounds.last)}</span
-      >
+      <time>{time.format(first)}</time>
+      {#each ticks.filter((tick) => tick.bold).slice(0, 9) as tick (tick.at)}
+        <time class="internal" style:left={`${x(tick.at)}%`}
+          >{time.format(tick.at)}</time
+        >
+      {/each}
+      {#if duration}<time>{time.format(last)}</time>{/if}
     </div>
-    {#if signals.length}
-      <ul class="signals" aria-label="Review signals">
-        {#each signals as marker, index (index)}
-          <li>
-            <button
-              type="button"
-              class="ghost"
-              onclick={() => select(marker.last_revision)}
-              >{markerLabel(marker.type)}</button
-            >
-          </li>
-        {/each}
-      </ul>
+    {#if data.size.length}
+      <input
+        type="range"
+        class="seek"
+        aria-label="Timeline revision"
+        min={data.size[0].revision}
+        max={data.size.at(-1)?.revision}
+        onchange={(event) => select(event.currentTarget.valueAsNumber)}
+      />
     {/if}
-  </section>
-{/if}
-
-{#if runs.length}
-  <div class="run-markers" aria-label="Run timeline markers" role="group">
-    {#each runs as run (run.run_id)}
-      <button
-        type="button"
-        class="ghost"
-        aria-label={`Review ${run.language} run at ${time.format(new Date(run.started_at))}, revision ${run.revision}`}
-        onclick={() => selectRun?.(run)}
-        >▷ <time datetime={run.started_at}
-          >{time.format(new Date(run.started_at))}</time
-        ></button
-      >
-    {/each}
-  </div>
-{/if}
+  {:else}
+    <p>No recorded edits.</p>
+  {/if}
+  {#if laterChanges.length}
+    <details class="later-notes">
+      <summary>Note edits after the recorded edits</summary>
+      {#each laterChanges as note (note.review_seq)}
+        <button
+          class="ghost"
+          type="button"
+          onclick={() => select(note.revision, note.event_seq)}
+        >
+          {tooltipTime.format(new Date(note.recorded_at))} · {note.editor_name} ·
+          {note.before} → {note.text}
+        </button>
+      {/each}
+    </details>
+  {/if}
+</section>
 
 <style>
-  .run-markers {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 3px;
-  }
-  .run-markers button {
+  .later-notes {
     font-size: 11px;
   }
   .timeline {
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 7px;
-    margin-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+    padding: 5px 12px;
   }
   .timeline-head {
     display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 10px;
-    color: var(--muted);
+    gap: 5px;
+    font-size: 11px;
   }
   .timeline-head button {
-    font-size: 10px;
-    padding: 3px 7px;
-    min-height: 21px;
+    font-size: 11px;
+    min-height: 22px;
+    padding: 2px 6px;
   }
   .timeline-head button[aria-pressed='true'] {
     background: var(--accent-soft);
   }
-  .graph {
+  .duration {
+    font-family: var(--mono);
+    margin-left: 5px;
+  }
+  .graph,
+  .axis,
+  .legend {
     position: relative;
-    margin-top: 4px;
+  }
+  .legend-popup {
+    position: absolute;
+    z-index: 4;
+    right: 0;
+    top: 100%;
+    width: min(230px, 60vw);
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
   }
   svg {
     display: block;
     width: 100%;
+    height: 45px;
   }
-  .graph-point {
+  .context {
+    position: absolute;
+    height: 4px;
+    background: var(--context-color);
+    opacity: 0.8;
+  }
+  .context.unknown {
+    background: repeating-linear-gradient(
+      90deg,
+      var(--context-color) 0 3px,
+      transparent 3px 5px
+    );
+  }
+  .note-marker {
     position: absolute;
     top: 0;
-    bottom: 0;
-    width: 10px;
-    background: transparent;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
+    min-height: 0;
+    padding: 0 3px;
     transform: translateX(-50%);
   }
-  .graph-point:hover {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  .run-marker {
+    position: absolute;
+    bottom: 1px;
+    min-height: 0;
+    padding: 0 3px;
+    transform: translateX(-50%);
   }
   .axis {
     display: flex;
@@ -242,15 +405,24 @@
     font: 10px var(--mono);
     color: var(--muted);
   }
-  .signals {
-    margin: 3px 0 0;
-    padding: 0;
-    list-style: none;
+  .internal {
+    position: absolute;
+    transform: translateX(-50%);
   }
-  .signals button {
-    color: var(--warn);
+  .seek {
+    display: block;
+    width: 100%;
+    height: 12px;
+    margin: 0;
+  }
+  p {
+    color: var(--muted);
     font-size: 11px;
-    text-align: left;
-    min-height: 0;
+    margin: 3px 0;
+  }
+  @media (max-width: 550px) {
+    .internal {
+      display: none;
+    }
   }
 </style>

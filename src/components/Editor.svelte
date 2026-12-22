@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { jsonBody, request, roomEndpoint } from '../lib/api';
   import { onMount } from 'svelte';
   import {
     ChangeSet,
@@ -9,7 +10,6 @@
   import { EditorView } from '@codemirror/view';
   import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
   import type { Bootstrap } from '../lib/contracts';
-  import { jsonBody, request, roomEndpoint } from '../lib/api';
   import { classify } from '../lib/editor/input';
   import { loadLanguage } from '../lib/editor/languages';
   import {
@@ -98,6 +98,47 @@
     let presenceEpoch = 0;
     let renameEpoch = 0;
     let connected = false;
+    let contextSequence = 0;
+    let lastContext = '';
+    let contextEpoch = 0;
+    let contextUncertain = false;
+    let contextAbort = new AbortController();
+    let contextRequest = Promise.resolve();
+    function reportContext(initial = false) {
+      if (!connected || !snapshot.report_context) return;
+      const hidden = document.visibilityState === 'hidden';
+      const unfocused = !document.hasFocus();
+      const state = `${hidden}:${unfocused}`;
+      if (!initial && !contextUncertain && state === lastContext) return;
+      lastContext = state;
+      const epoch = contextEpoch;
+      const outgoing = contextAbort;
+      contextRequest = contextRequest.then(async () => {
+        if (!connected || epoch !== contextEpoch || lifetime.signal.aborted)
+          return;
+        try {
+          await request(`${roomEndpoint(snapshot.room.alias)}/review-context`, {
+            method: 'POST',
+            signal: AbortSignal.any([
+              lifetime.signal,
+              outgoing.signal,
+              AbortSignal.timeout(3000),
+            ]),
+            ...jsonBody({
+              client_id: snapshot.client_id,
+              sequence: ++contextSequence,
+              initial: initial || contextUncertain,
+              page_hidden: hidden,
+              window_unfocused: unfocused,
+            }),
+          });
+          if (epoch === contextEpoch) contextUncertain = false;
+        } catch {
+          if (epoch === contextEpoch) contextUncertain = true;
+        }
+      });
+    }
+    const contextChanged = () => reportContext();
 
     function renderPeers() {
       if (frame !== undefined || lifetime.signal.aborted) return;
@@ -292,9 +333,16 @@
           connected = status === 'Synced' || status === 'Saving';
           if (!connected) {
             previousTyping = undefined;
-            if (wasConnected) presenceEpoch++;
+            if (wasConnected) {
+              presenceEpoch++;
+              contextEpoch++;
+              contextAbort.abort();
+              contextAbort = new AbortController();
+              contextRequest = Promise.resolve();
+            }
           }
           if (connected && !wasConnected) {
+            reportContext(true);
             updatePresence();
             void readPresence();
           }
@@ -360,9 +408,17 @@
     const offline = () => controller?.setOnline(false);
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
+    if (snapshot.report_context) {
+      document.addEventListener('visibilitychange', contextChanged);
+      window.addEventListener('blur', contextChanged);
+      window.addEventListener('focus', contextChanged);
+    }
     return () => {
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
+      document.removeEventListener('visibilitychange', contextChanged);
+      window.removeEventListener('blur', contextChanged);
+      window.removeEventListener('focus', contextChanged);
       const lastRevision = latestEdit && confirmed.get(latestEdit);
       if (lastRevision !== undefined)
         void sendBoundary(lastRevision, 'disconnect', undefined).catch(

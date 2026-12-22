@@ -5,7 +5,17 @@
     type: 'equal' | 'insert' | 'delete';
     text: string;
   }
-  let { alias, revision }: { alias: string; revision: number } = $props();
+  let {
+    alias,
+    revision,
+    firstRevision,
+    through,
+  }: {
+    alias: string;
+    revision: number;
+    firstRevision?: number;
+    through?: number;
+  } = $props();
   let from = $state<number>();
   let to = $state<number>();
   let chunks = $state.raw<Chunk[]>();
@@ -16,7 +26,7 @@
 
   async function compare(event: SubmitEvent) {
     event.preventDefault();
-    const first = from ?? Math.max(0, revision - 1);
+    const first = from ?? Math.max(0, (firstRevision ?? revision) - 1);
     const second = to ?? revision;
     if (
       busy ||
@@ -33,6 +43,8 @@
         from_revision: String(first),
         to_revision: String(second),
       });
+      if (through !== undefined)
+        query.set('through_event_seq', String(through));
       const result = await request<{ chunks: Chunk[] }>(
         `${roomEndpoint(alias)}/history/diff?${query}`,
         { signal: lifetime.signal },
@@ -53,7 +65,7 @@
         type="number"
         min="0"
         bind:value={from}
-        placeholder={String(Math.max(0, revision - 1))}
+        placeholder={String(Math.max(0, (firstRevision ?? revision) - 1))}
       /></label
     >
     <label

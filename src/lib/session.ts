@@ -1,3 +1,4 @@
+import { browserClientID, rememberDisplayName } from './browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from './api';
 import type { Bootstrap, RoomSession, Session } from './contracts';
 import { parseRoute } from './route';
@@ -37,6 +38,7 @@ export async function enterRoom(
       signal,
       ...jsonBody({ secret: reviewer, display_name: displayName }),
     });
+    if (displayName) rememberDisplayName(result.session.display_name);
     return result.session;
   }
   try {
@@ -60,6 +62,7 @@ export async function enterRoom(
     signal,
     ...jsonBody({ display_name: displayName }),
   });
+  rememberDisplayName(result.session.display_name);
   return result.session;
 }
 
@@ -102,7 +105,7 @@ export async function bootstrap(
   const result = await request<Bootstrap>(`${roomEndpoint(alias)}/clients`, {
     method: 'POST',
     signal,
-    ...jsonBody({ protocol_version: 2 }),
+    ...jsonBody({ protocol_version: 2, browser_client_id: browserClientID() }),
   });
   const { document, room, rights, settings } = result ?? {};
   if (

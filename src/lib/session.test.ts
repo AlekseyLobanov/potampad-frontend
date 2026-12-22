@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  browserClientID,
+  rememberDisplayName,
+  savedDisplayName,
+} from './browser-profile';
 import { ApiError, createRoom, request } from './api';
 import { bootstrap, enterRoom, takeReviewerFragment } from './session';
 
@@ -222,5 +227,48 @@ describe('reviewer fragments', () => {
       '',
       '/r/blue-hippo',
     );
+  });
+});
+
+describe('browser profile', () => {
+  function localStore() {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      clear: () => values.clear(),
+    });
+    return values;
+  }
+
+  it('uses the same diagnostic identifier across room navigation and resets it with browser storage', () => {
+    localStore();
+    browser('/r/first-room');
+    const first = browserClientID();
+    expect(first).toMatch(/^[a-f0-9-]{36}$/);
+    browser('/r/second-room');
+    expect(browserClientID()).toBe(first);
+    localStorage.clear();
+    expect(browserClientID()).not.toBe(first);
+  });
+
+  it('prefills the last submitted name while preserving a returning room’s server name', async () => {
+    localStore();
+    browser(`/r/${alias}`);
+    rememberDisplayName('Last accepted in another room');
+    const accepted = examples.join_room.response.session;
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(accepted));
+    vi.stubGlobal('fetch', fetch);
+    await expect(enterRoom(alias)).resolves.toEqual(accepted);
+    expect(savedDisplayName()).toBe('Last accepted in another room');
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    fetch
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'session_required' } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(Response.json(examples.join_room.response));
+    await enterRoom(alias, { displayName: 'Submitted name' });
+    expect(savedDisplayName()).toBe(accepted.display_name);
   });
 });

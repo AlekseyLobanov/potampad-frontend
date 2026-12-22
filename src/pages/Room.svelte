@@ -5,6 +5,8 @@
   import Editor from '../components/Editor.svelte';
   import HistoryEditor from '../components/HistoryEditor.svelte';
   import Participants from '../components/Participants.svelte';
+  import Timeline from '../components/Timeline.svelte';
+  import type { TimelineData } from '../lib/history/timeline';
   import ReviewPanel from '../components/ReviewPanel.svelte';
   import ReviewerAccess from '../components/ReviewerAccess.svelte';
   import RoomMenu from '../components/RoomMenu.svelte';
@@ -15,8 +17,16 @@
     ExecutionController,
     markExecutionTiming,
   } from '../lib/execution/controller';
-  import { initialExecution, reduceExecution } from '../lib/execution/model';
+  import {
+    initialExecution,
+    reduceExecution,
+    type OutputMode,
+  } from '../lib/execution/model';
   import Shell from '../components/Shell.svelte';
+  import {
+    rememberDisplayName,
+    savedDisplayName,
+  } from '../lib/browser-profile';
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
   import type {
     Bootstrap,
@@ -34,7 +44,10 @@
     authorLabel,
     HistoryModel,
     historyServices,
+    historyRunAt,
     type HistoryView,
+    type HistoryRun,
+    type ReviewData,
   } from '../lib/history/model';
   import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
@@ -52,6 +65,9 @@
     initialReviewerSecret?: string;
     onHome: () => void;
   } = $props();
+  let reviewTimeline = $state.raw<TimelineData>();
+  let timelineExtra = $state.raw<ReviewData>();
+  let timelineRuns = $state.raw<HistoryRun[]>([]);
   let summary = $state({ lines: 1, line: 1, column: 1, chars: 0 });
   let editor = $state<ReturnType<typeof Editor>>();
   const initialPreferences = loadEditorSettings();
@@ -75,6 +91,7 @@
   let savingExecution = $state(false);
   let preparingRun = $state(false);
   let runDiagnostic = $state('');
+  let liveOutputMode = $state<OutputMode>();
   const visibleRun = $derived(
     execution.showActive ? execution.active : undefined,
   );
@@ -139,7 +156,9 @@
   );
   let error = $state('');
   let entry = $state<{ secret?: string }>();
-  let entryName = $state('');
+  let entryName = $state(savedDisplayName());
+  let savingAdmission = $state(false);
+  let admissionError = $state('');
   let entering = $state(false);
   let pendingEntry = Promise.resolve();
   let canTryReviewer = $state(false);
@@ -159,11 +178,43 @@
     (value) => (review = value),
   );
 
+  async function toggleAdmission() {
+    if (!room || savingAdmission || room.room.status !== 'open') return;
+    savingAdmission = true;
+    admissionError = '';
+    try {
+      const result = await request<{ locked: boolean }>(
+        `${roomEndpoint(alias)}/admission`,
+        {
+          method: 'PUT',
+          signal: lifetime.signal,
+          ...jsonBody({ locked: !room.room.admission_locked }),
+        },
+      );
+      if (room && !lifetime.signal.aborted) {
+        room = {
+          ...room,
+          room: { ...room.room, admission_locked: result.locked },
+        };
+      }
+    } catch (failure) {
+      if (!lifetime.signal.aborted)
+        admissionError =
+          failure instanceof ApiError
+            ? failure.message
+            : 'Room admission could not be changed.';
+    } finally {
+      savingAdmission = false;
+    }
+  }
+
   function roomError(failure: unknown) {
     if (failure instanceof ApiError) {
       switch (failure.code) {
         case 'client_upgrade_required':
           return 'Reload this page to update PotamPad.';
+        case 'room_admission_locked':
+          return 'This room is closed to new participants.';
         case 'room_closed':
           return 'This room has ended.';
         case 'invalid_reviewer_secret':
@@ -690,6 +741,7 @@
         ...jsonBody({ display_name: name }),
       });
       if (signal.aborted) return;
+      rememberDisplayName(result.display_name);
       if (!syncStarted) {
         displayName = result.display_name;
         eventCursor = result.event_seq;
@@ -829,6 +881,21 @@
               >Copy reviewer link</button
             >
           {/if}
+          {#if role === 'reviewer' && room?.room.status === 'open'}
+            <button
+              type="button"
+              class="ghost"
+              disabled={savingAdmission}
+              onclick={() => void toggleAdmission()}
+            >
+              {room.room.admission_locked
+                ? 'Allow new participants'
+                : 'Block new participants'}
+            </button>
+            {#if admissionError}<p class="error" role="alert">
+                {admissionError}
+              </p>{/if}
+          {/if}
           {#if canSetExecution}
             <button
               type="button"
@@ -863,6 +930,23 @@
   {#if room}
     <main class="work">
       <div class="editor-column">
+        {#if reviewOpen && reviewTimeline}
+          <Timeline
+            data={reviewTimeline}
+            runs={timelineRuns}
+            notes={timelineExtra?.notes}
+            changes={timelineExtra?.note_changes}
+            intervals={timelineExtra?.intervals}
+            select={(revision, event) => {
+              reviewReset++;
+              void historyView.selectRevision(revision, event);
+            }}
+            selectRun={(run) => {
+              reviewReset++;
+              void historyView.selectRun(run);
+            }}
+          />
+        {/if}
         <div class="editor-head">
           <svg
             class="icon"
@@ -998,7 +1082,6 @@
               selectedReviewRun.author_display_name,
             )}
             participantID={selectedReviewRun.participant_id}
-            runKey={selectedReviewRun.run_id}
           />
         {/if}
         {#if room.room.status === 'open' && execution.enabled && review.kind === 'live'}
@@ -1015,7 +1098,8 @@
               : ''}
             participantID={runParticipantID}
             diagnostic={runDiagnostic}
-            runKey={execution.active?.run_id ?? execution.output?.run_id ?? ''}
+            mode={liveOutputMode ?? 'expanded'}
+            onMode={(mode) => (liveOutputMode = mode)}
           />
         {/if}
         <footer class="status">
@@ -1100,6 +1184,36 @@
         <ReviewPanel
           {alias}
           {reviewReset}
+          canWriteNotes={role === 'reviewer'}
+          canCreateNote={review.kind === 'revision'}
+          showTimeline={(data, runs, extra) => {
+            const previousRun = historyView.activeRun;
+            if (
+              data &&
+              previousRun &&
+              reviewTimeline?.through_event_seq !== data.through_event_seq
+            ) {
+              void historyRunAt(
+                alias,
+                lifetime.signal,
+                data.through_event_seq,
+                previousRun,
+              )
+                .then((fresh) => {
+                  if (
+                    fresh &&
+                    historyView.activeRun === previousRun &&
+                    reviewTimeline?.through_event_seq === data.through_event_seq
+                  ) {
+                    void historyView.selectRun(fresh);
+                  }
+                })
+                .catch(() => undefined);
+            }
+            timelineExtra = extra;
+            reviewTimeline = data;
+            timelineRuns = runs;
+          }}
           closed={room.room.status === 'closed'}
           revision={review.kind === 'revision'
             ? review.document.revision
@@ -1113,7 +1227,11 @@
             ]),
           )}
           selectedRunID={selectedReviewRun?.run_id}
-          select={(revision) => historyView.selectRevision(revision)}
+          selectedEvent={review.kind === 'revision'
+            ? review.document.event_seq
+            : undefined}
+          select={(revision, event) =>
+            historyView.selectRevision(revision, event)}
           selectRun={(run) => historyView.selectRun(run)}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}

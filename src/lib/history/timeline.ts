@@ -23,6 +23,20 @@ export interface TimelineData {
   algorithm_version: string;
   time_basis: string;
   buckets: TimelineBucket[];
+  range_start_at: string | null;
+  range_end_at: string | null;
+  thresholds: {
+    edits_bucket_seconds: number;
+    timeline_minor_tick_seconds: number;
+    timeline_major_tick_seconds: number;
+  };
+  edits: {
+    started_at: string;
+    ended_at: string;
+    added: number;
+    deleted: number;
+  }[];
+  size: { at: string; revision: number; char_count: number }[];
   markers: TimelineMarker[];
 }
 

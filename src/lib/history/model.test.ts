@@ -3,6 +3,7 @@ import type { RoomDocument } from '../contracts';
 import {
   authorLabel,
   feedAuthor,
+  reviewListQuery,
   HistoryModel,
   type ClosedRoom,
   type HistoryRun,
@@ -257,4 +258,21 @@ describe('history isolation', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(liveDraft.text).toBe('not yet acknowledged');
   });
+});
+
+it('pins both cuts when changing detail and uses the next cursor only on load more', () => {
+  const page = { through_event_seq: 42, through_review_seq: 7, next: 10 };
+  const changed = reviewListQuery('revisions', true, page, false);
+  expect(Object.fromEntries(changed)).toEqual({
+    detail: 'revisions',
+    kind: 'run',
+    through_event_seq: '42',
+    through_review_seq: '7',
+  });
+  expect(reviewListQuery('groups', false, page, true).get('after_item')).toBe(
+    '10',
+  );
+  expect(reviewListQuery('episodes', false).has('through_event_seq')).toBe(
+    false,
+  );
 });

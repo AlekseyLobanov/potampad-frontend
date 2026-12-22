@@ -96,6 +96,172 @@ export function historyFeed(
   return request(`${roomEndpoint(alias)}/history/feed?${query}`, { signal });
 }
 
+export type HistoryDetail = 'episodes' | 'groups' | 'revisions';
+interface RevisionDetail {
+  revision: number;
+  event_seq: number;
+  author: string;
+  recorded_at: string;
+  added: number;
+  deleted: number;
+}
+
+export interface ReviewNote {
+  id: string;
+  version: number;
+  review_seq: number;
+  revision: number;
+  event_seq: number;
+  anchor_at: string;
+  recorded_at: string;
+  author_id: string;
+  author_name: string;
+  editor_id: string;
+  editor_name: string;
+  text: string;
+  before?: string;
+}
+
+export interface ContextInterval {
+  id: string;
+  participant_id: string;
+  display_name: string;
+  kind: 'page_hidden' | 'window_unfocused' | 'room_connection_lost';
+  source: 'browser' | 'server';
+  observed_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  finished: boolean;
+  review_seq: number;
+}
+
+export function contextLabel(kind: ContextInterval['kind']): string {
+  return {
+    page_hidden: 'Page hidden',
+    window_unfocused: 'Window unfocused',
+    room_connection_lost: 'Room connection lost',
+  }[kind];
+}
+
+export function contextColor(id: string): string {
+  let index = 0;
+  for (const char of id) index = (index * 31 + char.charCodeAt(0)) % 24;
+  return `hsl(${24 + index} 75% 48%)`;
+}
+
+export type ReviewItem = (
+  | {
+      kind: 'edit';
+      group?: HistoryGroup;
+      pending_group?: PendingGroup;
+      episode?: Group;
+      revision_detail?: RevisionDetail;
+    }
+  | { kind: 'run'; run: HistoryRun }
+  | { kind: 'note'; note: ReviewNote }
+  | { kind: 'note_change'; note: ReviewNote }
+  | { kind: 'context'; interval: ContextInterval }
+) & { recorded_at: string; event_seq: number };
+
+export interface ReviewCut {
+  through_event_seq: number;
+  through_review_seq: number;
+}
+
+export interface ReviewData extends ReviewCut {
+  notes: ReviewNote[];
+  note_changes: ReviewNote[];
+  intervals: ContextInterval[];
+}
+
+export function reviewData(
+  alias: string,
+  signal: AbortSignal,
+  cut: ReviewCut,
+): Promise<ReviewData> {
+  const query = new URLSearchParams({
+    through_event_seq: String(cut.through_event_seq),
+    through_review_seq: String(cut.through_review_seq),
+  });
+  return request(`${roomEndpoint(alias)}/history/review?${query}`, { signal });
+}
+
+export interface ReviewPage extends ReviewCut {
+  items: ReviewItem[];
+  next: number;
+  has_more: boolean;
+}
+
+export function reviewListQuery(
+  detail: HistoryDetail,
+  runsOnly: boolean,
+  page?: ReviewCut & { next: number },
+  more = false,
+  author = '',
+): URLSearchParams {
+  const query = new URLSearchParams({ detail });
+  if (runsOnly) query.set('kind', 'run');
+  if (author) query.set('author', author);
+  if (page) {
+    query.set('through_event_seq', String(page.through_event_seq));
+    query.set('through_review_seq', String(page.through_review_seq));
+    if (more) query.set('after_item', String(page.next));
+  }
+  return query;
+}
+
+export function reviewList(
+  alias: string,
+  signal: AbortSignal,
+  query: URLSearchParams,
+): Promise<ReviewPage> {
+  return request(`${roomEndpoint(alias)}/history/list?${query}`, { signal });
+}
+
+export async function historyRunAt(
+  alias: string,
+  signal: AbortSignal,
+  through: number,
+  run: HistoryRun,
+): Promise<HistoryRun | undefined> {
+  const query = new URLSearchParams({
+    kind: 'run',
+    limit: '1',
+    after_revision: String(run.revision),
+    after_event_seq: String(run.start_seq - 1),
+    through_event_seq: String(through),
+  });
+  const result = await request<FeedPage>(
+    `${roomEndpoint(alias)}/history/feed?${query}`,
+    { signal },
+  );
+  const item = result.items[0];
+  return item?.kind === 'run' && item.run.run_id === run.run_id
+    ? item.run
+    : undefined;
+}
+
+export interface RevisionPage {
+  revisions: RevisionDetail[];
+  next_after_revision: number;
+  has_more: boolean;
+}
+
+export function historyRevisions(
+  alias: string,
+  signal: AbortSignal,
+  through: number,
+  after = 0,
+): Promise<RevisionPage> {
+  const query = new URLSearchParams({
+    through_event_seq: String(through),
+    after_revision: String(after),
+  });
+  return request(`${roomEndpoint(alias)}/history/revisions?${query}`, {
+    signal,
+  });
+}
+
 type HistoryRevision = {
   kind: 'revision';
   document: RoomDocument;
@@ -145,6 +311,7 @@ export class HistoryModel {
   private selection?: AbortController;
   private closing?: Promise<ClosedRoom>;
   private shown?: HistoryRevision;
+  private requestedRun?: HistoryRun;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -152,15 +319,23 @@ export class HistoryModel {
     private readonly show: (view: HistoryView) => void,
   ) {}
 
-  selectRevision(revision: number): Promise<boolean> {
-    return this.select(revision);
+  get activeRun(): HistoryRun | undefined {
+    return this.requestedRun;
+  }
+
+  selectRevision(revision: number, atEvent?: number): Promise<boolean> {
+    return this.select(revision, undefined, atEvent);
   }
 
   selectRun(run: HistoryRun): Promise<boolean> {
     return this.select(run.revision, run);
   }
 
-  private async select(revision: number, run?: HistoryRun): Promise<boolean> {
+  private async select(
+    revision: number,
+    run?: HistoryRun,
+    anchor?: number,
+  ): Promise<boolean> {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
@@ -171,7 +346,8 @@ export class HistoryModel {
     const selection = new AbortController();
     this.selection = selection;
     const { signal } = selection;
-    const atEvent = run?.start_seq;
+    this.requestedRun = run;
+    const atEvent = run?.start_seq ?? anchor;
     this.show({ kind: 'loading', revision, document: this.shown?.document });
     try {
       const document = await (atEvent === undefined
@@ -201,12 +377,14 @@ export class HistoryModel {
     if (!this.selection || this.lifetime.signal.aborted) return;
     this.selection.abort();
     this.selection = undefined;
+    this.requestedRun = this.shown?.run;
     this.show(this.shown ?? { kind: 'live' });
   }
 
   returnToLive(): void {
     this.selection?.abort();
     this.shown = undefined;
+    this.requestedRun = undefined;
     if (!this.lifetime.signal.aborted) this.show({ kind: 'live' });
   }
 
