@@ -93,7 +93,11 @@
     ) => void;
     timelineSelectionCut?: ReviewCut;
     showClock: (status: ReviewStatus) => void;
-    acceptCut: (cut: ReviewCut, signal: AbortSignal) => void;
+    acceptCut: (
+      cut: ReviewCut,
+      signal: AbortSignal,
+      runs: HistoryRun[],
+    ) => void;
     isLive: boolean;
     finalEvent?: number;
     atFinal: boolean;
@@ -411,7 +415,11 @@
         // selected while the list was in flight. A later historical choice
         // keeps its previous cut and does not inherit that pending Refresh.
         if (startedLive || generation === selectionGeneration)
-          acceptCut(first, lifetime.signal);
+          acceptCut(
+            first,
+            lifetime.signal,
+            items.flatMap((item) => (item.kind === 'run' ? [item.run] : [])),
+          );
         if (
           mode === 'final' ||
           isLive ||

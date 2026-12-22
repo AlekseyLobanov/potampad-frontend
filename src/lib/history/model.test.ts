@@ -68,6 +68,11 @@ const recordedRun = (run_id: string, start_seq: number): HistoryRun => ({
   result: null,
 });
 
+const reviewCut = (through_event_seq: number) => ({
+  through_event_seq,
+  through_review_seq: 0,
+});
+
 const runDocument = (run: HistoryRun): RoomDocument => ({
   ...revision(run.revision),
   event_seq: run.start_seq,
@@ -379,9 +384,9 @@ it('refreshes only the selected run at the accepted cut and caches the result', 
   );
   const panel = new AbortController();
   await model.selectRun(running, 3);
-  await model.refreshSelectedRun(3, panel.signal);
+  await model.refreshSelectedRun(reviewCut(3), panel.signal);
   expect(readRun).not.toHaveBeenCalled();
-  await model.refreshSelectedRun(6, panel.signal);
+  await model.refreshSelectedRun(reviewCut(6), panel.signal);
   expect(readRun).toHaveBeenCalledExactlyOnceWith(
     running,
     6,
@@ -437,10 +442,10 @@ it.each(['newer cut', 'other run', 'Live', 'Final', 'hide'] as const)(
     );
     const panel = new AbortController();
     await model.selectRun(running, 3);
-    const refresh = model.refreshSelectedRun(5, panel.signal);
+    const refresh = model.refreshSelectedRun(reviewCut(5), panel.signal);
     switch (change) {
       case 'newer cut':
-        await model.refreshSelectedRun(6, panel.signal);
+        await model.refreshSelectedRun(reviewCut(6), panel.signal);
         break;
       case 'other run':
         await model.selectRun(recordedRun('other', 7), 7);
@@ -494,4 +499,190 @@ it('cancels panel selections on hide without discarding a Final selection', asyn
     kind: 'revision',
     document: finalDocument,
   });
+});
+
+it('keeps a completed run visible when the feed fails and retries the output', async () => {
+  const running = recordedRun('running', 3);
+  const completed: HistoryRun = {
+    ...running,
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const full: HistoryRun = {
+    ...completed,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'hello',
+      stderr: '',
+      duration_ms: 2,
+    },
+  };
+  const readRun = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('503'))
+    .mockResolvedValue(full);
+  const show = vi.fn();
+  const model = new HistoryModel(
+    {
+      read: async () => runDocument(running),
+      readRun,
+      close: async () => closed,
+    },
+    show,
+  );
+  const panel = new AbortController();
+  await model.selectRun(running, 3);
+  await model.refreshSelectedRun(reviewCut(6), panel.signal, [completed]);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(running),
+    run: completed,
+  });
+  await model.refreshSelectedRun(reviewCut(6), panel.signal, [completed]);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(running),
+    run: full,
+  });
+  await model.selectRun(completed, 6);
+  expect(readRun).toHaveBeenCalledTimes(2);
+});
+
+it('does not publish the old run completion summary when its feed fails after a switch', async () => {
+  const running = recordedRun('running', 3);
+  const other = recordedRun('other', 8);
+  const completed: HistoryRun = {
+    ...running,
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  let fail!: (reason: Error) => void;
+  const delayed = new Promise<HistoryRun>((_, reject) => {
+    fail = reject;
+  });
+  const show = vi.fn();
+  const model = new HistoryModel(
+    {
+      read: async (id, _, event) => ({
+        ...revision(id),
+        event_seq: event ?? id + 1,
+      }),
+      readRun: async () => delayed,
+      close: async () => closed,
+    },
+    show,
+  );
+  await model.selectRun(running, 3);
+  const refreshing = model.refreshSelectedRun(
+    reviewCut(6),
+    new AbortController().signal,
+    [completed],
+  );
+  await model.selectRun(other, 8);
+  fail(new Error('503'));
+  await refreshing;
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(other),
+    run: other,
+  });
+});
+
+it('publishes ready output while the targeted summary is pending and never downgrades it', async () => {
+  const running = recordedRun('running', 3);
+  const completed: HistoryRun = {
+    ...running,
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const full: HistoryRun = {
+    ...completed,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'hello',
+      stderr: '',
+      duration_ms: 2,
+    },
+  };
+  const delayed = deferred<HistoryRun>();
+  const readRun = vi.fn().mockResolvedValue(full);
+  const show = vi.fn();
+  const model = new HistoryModel(
+    {
+      read: async () => runDocument(running),
+      readRun,
+      readRunSummary: () => delayed.promise,
+      close: async () => closed,
+    },
+    show,
+  );
+  await model.selectRun(running, 3);
+  const pending = model.refreshSelectedRun(
+    reviewCut(6),
+    new AbortController().signal,
+  );
+  await vi.waitFor(() => {
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: runDocument(running),
+      run: full,
+    });
+  });
+  const updates = show.mock.calls.length;
+  delayed.resolve(completed);
+  await pending;
+  expect(show).toHaveBeenCalledTimes(updates);
+  await model.refreshSelectedRun(reviewCut(7), new AbortController().signal);
+  expect(readRun).toHaveBeenCalledTimes(1);
+});
+
+it('stops showing pending run output when History is hidden', async () => {
+  const running = recordedRun('running', 3);
+  const completed: HistoryRun = {
+    ...running,
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const delayed = deferred<HistoryRun>();
+  const show = vi.fn();
+  const model = new HistoryModel(
+    {
+      read: async () => runDocument(running),
+      readRun: () => delayed.promise,
+      close: async () => closed,
+    },
+    show,
+  );
+  const panel = new AbortController();
+  await model.selectRun(running, 3);
+  const refreshing = model.refreshSelectedRun(reviewCut(6), panel.signal, [
+    completed,
+  ]);
+  const revision = {
+    kind: 'revision',
+    document: runDocument(running),
+    run: completed,
+  };
+  await vi.waitFor(() =>
+    expect(show).toHaveBeenLastCalledWith({
+      ...revision,
+      runOutputPending: true,
+    }),
+  );
+  panel.abort();
+  expect(show).toHaveBeenLastCalledWith(revision);
+  delayed.resolve({
+    ...completed,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'late',
+      stderr: '',
+      duration_ms: 2,
+    },
+  });
+  await refreshing;
+  expect(show).toHaveBeenLastCalledWith(revision);
 });

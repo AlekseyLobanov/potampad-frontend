@@ -10,6 +10,9 @@
     preparing = false,
     running = false,
     diagnostic = '',
+    recordedStatus,
+    outputUnavailable = false,
+    outputPending = false,
     result,
     author = '',
     participantID = '',
@@ -19,6 +22,9 @@
     preparing?: boolean;
     running?: boolean;
     diagnostic?: string;
+    recordedStatus?: RunOutput['status'];
+    outputUnavailable?: boolean;
+    outputPending?: boolean;
     result?: RunOutput;
     author?: string;
     participantID?: string;
@@ -50,13 +56,17 @@
   const status = $derived(
     running
       ? 'Running'
-      : result
-        ? runStatusLabels[result.status]
-        : preparing
-          ? 'Preparing runtime'
-          : diagnostic
-            ? 'Run unavailable'
-            : '',
+      : recordedStatus
+        ? runStatusLabels[recordedStatus]
+        : result
+          ? runStatusLabels[result.status]
+          : outputUnavailable || outputPending
+            ? 'Finished'
+            : preparing
+              ? 'Preparing runtime'
+              : diagnostic
+                ? 'Run unavailable'
+                : '',
   );
   const metadata = $derived(
     result
@@ -66,9 +76,10 @@
   const tone = $derived(
     running
       ? 'warn'
-      : result?.status === 'completed'
+      : (recordedStatus ?? result?.status) === 'completed'
         ? 'live'
-        : result?.status === 'error' || (!result && !preparing && diagnostic)
+        : (recordedStatus ?? result?.status) === 'error' ||
+            (!result && !preparing && diagnostic)
           ? 'danger'
           : 'warn',
   );
@@ -121,6 +132,13 @@
     {#if sharedRun && localNotice}
       <p class="local-notice" class:error={diagnostic} role="status">
         {localNotice}
+      </p>
+    {/if}
+    {#if outputPending}
+      <p class="local-notice" role="status">Loading run output…</p>
+    {:else if outputUnavailable}
+      <p class="local-notice error" role="status">
+        Run output is unavailable. Refresh History to retry.
       </p>
     {/if}
     {#if expanded}

@@ -268,6 +268,37 @@ export async function historyRunAt(
     : undefined;
 }
 
+export async function historyRunSummaryAt(
+  alias: string,
+  signal: AbortSignal,
+  cut: ReviewCut,
+  run: HistoryRun,
+): Promise<HistoryRun | undefined> {
+  let cursor: ReviewPage | undefined;
+  do {
+    const query = reviewListQuery(
+      'groups',
+      'run',
+      cursor ?? { ...cut, next: 0 },
+      !!cursor,
+    );
+    query.set('start_at', run.started_at);
+    query.set('end_at', run.started_at);
+    const page = await reviewList(alias, signal, query);
+    if (
+      page.through_event_seq !== cut.through_event_seq ||
+      page.through_review_seq !== cut.through_review_seq ||
+      (cursor && page.next <= cursor.next)
+    )
+      throw new Error('Invalid run summary page');
+    const item = page.items.find(
+      (item) => item.kind === 'run' && item.run.run_id === run.run_id,
+    );
+    if (item?.kind === 'run') return item.run;
+    cursor = page;
+  } while (cursor.has_more && !signal.aborted);
+}
+
 export interface RevisionPage {
   through_event_seq: number;
   revisions: RevisionDetail[];
@@ -294,6 +325,7 @@ type HistoryRevision = {
   kind: 'revision';
   document: RoomDocument;
   run?: HistoryRun;
+  runOutputPending?: boolean;
 };
 
 export type HistoryView =
@@ -312,6 +344,11 @@ interface HistoryServices {
   readRun?(
     run: HistoryRun,
     through: number,
+    signal: AbortSignal,
+  ): Promise<HistoryRun | undefined>;
+  readRunSummary?(
+    run: HistoryRun,
+    cut: ReviewCut,
     signal: AbortSignal,
   ): Promise<HistoryRun | undefined>;
 }
@@ -383,47 +420,96 @@ export class HistoryModel {
   }
 
   async refreshSelectedRun(
-    through: number,
+    cut: ReviewCut,
     panelSignal: AbortSignal,
+    summaries: readonly HistoryRun[] = [],
   ): Promise<void> {
     this.runRefresh?.abort();
     const run = this.requestedRun;
+    const readRun = this.services.readRun;
     if (
       !run ||
-      run.finished_at ||
-      through <= run.start_seq ||
-      !this.services.readRun
+      run.result ||
+      cut.through_event_seq <= run.start_seq ||
+      !readRun
     )
       return;
     const controller = new AbortController();
     this.runRefresh = controller;
-    const signal = AbortSignal.any([
+    const current = AbortSignal.any([
       controller.signal,
       this.lifetime.signal,
       panelSignal,
-      AbortSignal.timeout(10_000),
     ]);
+    const signal = AbortSignal.any([current, AbortSignal.timeout(10_000)]);
     const selecting = this.selectingRun;
-    try {
-      const loaded = await this.services.readRun(run, through, signal);
-      if (signal.aborted) return;
-      await selecting;
+    const listed = summaries.find((item) => item.run_id === run.run_id);
+    let feedPending = true;
+    let pendingShown = false;
+
+    const publish = (candidate: HistoryRun, pending: boolean) => {
+      const shown = this.shown;
       if (
-        signal.aborted ||
-        this.requestedRun !== run ||
-        loaded?.run_id !== run.run_id ||
-        !loaded.finished_at ||
-        !loaded.result ||
-        this.shown?.run?.run_id !== run.run_id
+        current.aborted ||
+        this.requestedRun?.run_id !== run.run_id ||
+        candidate.run_id !== run.run_id ||
+        !candidate.finished_at ||
+        shown?.run?.run_id !== run.run_id ||
+        shown.run.result
       )
         return;
-      this.cacheRun(loaded);
-      this.requestedRun = loaded;
-      this.shown = { ...this.shown, run: loaded };
-      this.show(this.shown);
-    } catch {
-      // The selected snapshot stays available for the next refresh.
+      if (candidate.result) this.cacheRun(candidate);
+      this.requestedRun = candidate;
+      this.shown = {
+        kind: 'revision',
+        document: shown.document,
+        run: candidate,
+      };
+      pendingShown = pending;
+      this.show(
+        pending ? { ...this.shown, runOutputPending: true } : this.shown,
+      );
+    };
+
+    const clearPending = () => {
+      const shown = this.shown;
+      if (
+        pendingShown &&
+        this.runRefresh === controller &&
+        !controller.signal.aborted &&
+        !this.lifetime.signal.aborted &&
+        shown?.run?.run_id === run.run_id
+      ) {
+        pendingShown = false;
+        this.show(shown);
+      }
+    };
+    panelSignal.addEventListener('abort', clearPending, { once: true });
+    const readOutput = async () => {
+      try {
+        const output = await readRun(run, cut.through_event_seq, signal);
+        await selecting;
+        if (output?.result && !signal.aborted) publish(output, false);
+      } finally {
+        feedPending = false;
+        await selecting;
+        clearPending();
+      }
+    };
+    const readStatus = async () => {
+      const summary =
+        listed ??
+        (run.finished_at
+          ? run
+          : await this.services.readRunSummary?.(run, cut, signal));
+      await selecting;
+      if (summary) publish(summary, feedPending);
+    };
+
+    try {
+      await Promise.allSettled([readOutput(), readStatus()]);
     } finally {
+      panelSignal.removeEventListener('abort', clearPending);
       if (this.runRefresh === controller) this.runRefresh = undefined;
     }
   }
@@ -448,11 +534,14 @@ export class HistoryModel {
       return run;
     const cached = this.completedRuns.get(run.run_id);
     if (cached?.finished_at === run.finished_at) return cached;
-    const loaded = await this.services.readRun(run, through, signal);
-    if (!loaded?.result || loaded.finished_at !== run.finished_at)
-      throw new Error('Missing execution output for this history version');
-    if (!signal.aborted) this.cacheRun(loaded);
-    return loaded;
+    try {
+      const loaded = await this.services.readRun(run, through, signal);
+      if (!loaded?.result || loaded.finished_at !== run.finished_at) return run;
+      if (!signal.aborted) this.cacheRun(loaded);
+      return loaded;
+    } catch {
+      return run;
+    }
   }
 
   private async select(
@@ -490,6 +579,7 @@ export class HistoryModel {
         (atEvent !== undefined && document.event_seq !== atEvent)
       )
         throw new Error('Unexpected history revision');
+      this.requestedRun = resolvedRun;
       this.shown = resolvedRun
         ? { kind: 'revision', document, run: resolvedRun }
         : { kind: 'revision', document };

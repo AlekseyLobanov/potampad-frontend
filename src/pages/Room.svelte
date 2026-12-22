@@ -46,6 +46,7 @@
     HistoryModel,
     historyServices,
     historyRunAt,
+    historyRunSummaryAt,
     type HistoryView,
     type HistoryRun,
     type ReviewData,
@@ -192,6 +193,8 @@
       close: (signal) => historyServices(alias).close(signal),
       readRun: (run, through, signal) =>
         historyRunAt(alias, signal, through, run),
+      readRunSummary: (run, cut, signal) =>
+        historyRunSummaryAt(alias, signal, cut, run),
     },
     (value) => (review = value),
   );
@@ -1174,7 +1177,14 @@
         {/if}
         {#if selectedReviewRun}
           <RunOutput
-            running={!selectedReviewRun.result}
+            running={!selectedReviewRun.finished_at}
+            recordedStatus={selectedReviewRun.status}
+            outputPending={review.kind === 'revision' &&
+              !!review.runOutputPending}
+            outputUnavailable={review.kind === 'revision' &&
+              !review.runOutputPending &&
+              !!selectedReviewRun.finished_at &&
+              !selectedReviewRun.result}
             result={selectedReviewRun.result && selectedReviewRun.finished_at
               ? {
                   ...selectedReviewRun.result,
@@ -1306,8 +1316,8 @@
           canWriteNotes={role === 'reviewer'}
           canCreateNote={review.kind === 'revision'}
           {timelineSelectionCut}
-          acceptCut={(cut, signal) =>
-            void historyView.refreshSelectedRun(cut.through_event_seq, signal)}
+          acceptCut={(cut, signal, runs) =>
+            void historyView.refreshSelectedRun(cut, signal, runs)}
           showTimeline={(data, runs, extra, cut) => {
             if (data) mountedTimeline = true;
             timelineCut = cut;

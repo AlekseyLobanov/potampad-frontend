@@ -212,6 +212,32 @@ class ReviewLive(unittest.TestCase):
     def test_failed_analytics_keeps_current_playback(self):
         self.exercise_partial_details_failure("analytics")
 
+    def test_finished_run_shows_its_status_and_retries_missing_output(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Running")
+        card.click()
+        historical = self.reviewer.get_by_label("Historical code")
+        expect(historical).to_be_visible()
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        held = []
+        self.reviewer.route("**/history/feed?*", lambda route: held.append(route), times=1)
+        self.button("Refresh").click()
+        output = self.reviewer.get_by_role("region", name="Output")
+        expect(card).to_contain_text("Completed")
+        expect(output.locator(".run-status")).to_have_text("Completed")
+        expect(output.get_by_text("Loading run output…")).to_be_visible()
+        route = self.wait_for_held_response(held)
+        with self.reviewer.expect_response("**/history/feed?*") as reply:
+            route.fulfill(status=503)
+        self.assertEqual(reply.value.status, 503)
+        expect(output.get_by_text("Run output is unavailable. Refresh History to retry.")).to_be_visible()
+        expect(historical).to_be_visible()
+        self.button("Refresh").click()
+        expect(output.get_by_label("Standard output")).to_have_text("hello")
+        expect(output.get_by_text("Run output is unavailable.", exact=False)).to_have_count(0)
+
     def test_returning_to_live_before_a_newer_list_reply_catches_up_details(self):
         self.first_edit()
         self.panel.get_by_label("History detail").press("End")
@@ -270,6 +296,24 @@ class ReviewLive(unittest.TestCase):
         expect(self.button("Play")).to_have_count(0)
         self.reviewer.wait_for_timeout(3300)
         expect(historical).to_have_text("one")
+
+    def test_missing_run_output_uses_the_run_summary_outside_the_visible_filter(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Running")
+        card.click()
+        expect(self.reviewer.get_by_label("Historical code")).to_be_visible()
+        self.button("Notes").click()
+        expect(card).to_have_count(0)
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        self.reviewer.route("**/history/feed?*", lambda route: route.fulfill(status=503), times=1)
+        self.button("Refresh").click()
+        output = self.reviewer.get_by_role("region", name="Output")
+        expect(output.locator(".run-status")).to_have_text("Completed")
+        expect(output.get_by_text("Run output is unavailable.", exact=False)).to_be_visible()
+        self.button("Refresh").click()
+        expect(output.get_by_label("Standard output")).to_have_text("hello")
 
     def test_metric_survives_live_update(self):
         self.first_edit()
