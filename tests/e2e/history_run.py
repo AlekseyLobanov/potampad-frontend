@@ -11,7 +11,7 @@ def open_room(browser, base):
     alias = "history-run-" + uuid4().hex[:15]
     endpoint = f"{base}/api/v1/rooms/{alias}"
     headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
-    reviewer = browser.new_context(viewport={"width": 1360, "height": 900}).new_page()
+    reviewer = browser.new_context(viewport={"width": 1360, "height": 900}, timezone_id="UTC").new_page()
     participant = browser.new_context().new_page()
 
     response = reviewer.request.post(
@@ -125,9 +125,18 @@ def test_history(browser, base):
                 second.get_by_role("button", name="History", exact=True).click()
             second_timeline = second.get_by_role("region", name="History timeline")
             expect(second_timeline).to_be_visible()
-            assert second_timeline.locator(".axis > time:not(.internal)").all_text_contents() == (
-                timeline.locator(".axis > time:not(.internal)").all_text_contents()
+            axis = ".axis > time:not(.internal)"
+            original = timeline.locator(axis).all_text_contents()
+            localized = second_timeline.locator(axis).all_text_contents()
+            assert localized != original, (original, localized)
+            server_range = reviewer.request.get(endpoint + "/history/analytics").json()
+            stamps = [server_range["range_start_at"], server_range["range_end_at"]]
+            expected = second.evaluate(
+                """stamps => stamps.map(stamp => new Intl.DateTimeFormat('en-GB', {
+                  hour: '2-digit', minute: '2-digit'
+                }).format(new Date(stamp)))""", stamps,
             )
+            assert localized == expected, (localized, expected)
             expect(second_history.get_by_role("button", name="Final", exact=True)).to_be_visible()
             second_history.get_by_role("button", name="Edit note", exact=True).click()
             second_history.get_by_label("Edit note", exact=False).fill("Reviewed after close")

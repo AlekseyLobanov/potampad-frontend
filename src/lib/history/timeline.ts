@@ -1,4 +1,39 @@
 import { request, roomEndpoint } from '../api';
+import type { ContextInterval } from './model';
+
+interface ContextSegment {
+  interval: ContextInterval;
+  start: number;
+  end: number;
+}
+
+export function timelineContextTracks(
+  intervals: readonly ContextInterval[],
+  first: number,
+  last: number,
+): [string, ContextSegment[]][] {
+  if (!Number.isFinite(first + last) || last < first) return [];
+  const tracks = new Map<string, ContextSegment[]>();
+  for (const interval of intervals) {
+    const start = Date.parse(interval.started_at ?? interval.observed_at);
+    const end = interval.ended_at
+      ? Date.parse(interval.ended_at)
+      : interval.finished
+        ? start
+        : last;
+    if (!Number.isFinite(start + end) || start > last || end < first) continue;
+    const key = `${interval.participant_id}:${interval.kind}`;
+    const segment = {
+      interval,
+      start: Math.max(first, start),
+      end: Math.min(last, end),
+    };
+    const track = tracks.get(key);
+    if (track) track.push(segment);
+    else tracks.set(key, [segment]);
+  }
+  return [...tracks];
+}
 
 export interface ReviewStatus {
   interview_started_at: string | null;

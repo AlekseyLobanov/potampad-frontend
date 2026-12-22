@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
+import type { ContextInterval } from './model';
 import {
   formatInterviewElapsed,
   hasNewReviewCut,
+  timelineContextTracks,
   type InterviewClock,
 } from './timeline';
 
@@ -63,4 +65,54 @@ it('refreshes for either journal advancing and ignores unchanged or older cuts',
   expect(
     hasNewReviewCut({ ...clock.status, through_event_seq: 9 }, clock.status),
   ).toBe(false);
+});
+
+it('gives each participant and signal a track and clips intervals to the chart', () => {
+  const first = Date.parse('2026-12-22T13:00:00Z');
+  const last = first + 60_000;
+  const interval: ContextInterval = {
+    id: 'tab',
+    participant_id: 'p1',
+    display_name: 'Candidate',
+    kind: 'page_hidden',
+    source: 'browser',
+    observed_at: '2026-12-22T12:59:50Z',
+    started_at: '2026-12-22T12:59:50Z',
+    ended_at: '2026-12-22T13:00:12Z',
+    finished: true,
+    review_seq: 1,
+  };
+  const tracks = timelineContextTracks(
+    [
+      interval,
+      {
+        ...interval,
+        id: 'focus',
+        kind: 'window_unfocused',
+        started_at: null,
+        observed_at: '2026-12-22T13:00:30Z',
+        ended_at: null,
+        finished: false,
+      },
+      { ...interval, id: 'other', participant_id: 'p2' },
+      {
+        ...interval,
+        id: 'late',
+        started_at: '2026-12-22T13:02:00Z',
+        ended_at: null,
+        finished: false,
+      },
+      { ...interval, id: 'early', ended_at: '2026-12-22T12:59:55Z' },
+    ],
+    first,
+    last,
+  );
+  expect(
+    tracks.map(([label, points]) => [label, points[0].start, points[0].end]),
+  ).toEqual([
+    ['p1:page_hidden', first, first + 12_000],
+    ['p1:window_unfocused', first + 30_000, last],
+    ['p2:page_hidden', first, first + 12_000],
+  ]);
+  expect(timelineContextTracks([interval], NaN, last)).toEqual([]);
 });

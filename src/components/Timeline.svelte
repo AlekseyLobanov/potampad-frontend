@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import {
     formatInterviewElapsed,
+    timelineContextTracks,
     type InterviewClock,
     type TimelineData,
     type TimelineMetric,
@@ -81,38 +82,15 @@
       (note) => !Number.isFinite(last) || Date.parse(note.recorded_at) > last,
     ),
   );
-  const lanes = $derived([
-    ...new Set(intervals.map((interval) => interval.participant_id)),
-  ]);
-  const context = $derived(
-    intervals.flatMap((interval) => {
-      const start = Date.parse(interval.started_at ?? interval.observed_at);
-      const end = interval.ended_at
-        ? Date.parse(interval.ended_at)
-        : interval.finished
-          ? start
-          : last;
-      if (start > last || end < first) return [];
-      return [
-        {
-          interval,
-          start: Math.max(first, start),
-          end: Math.min(last, end),
-          lane: lanes.indexOf(interval.participant_id),
-        },
-      ];
-    }),
-  );
+  const contextTracks = $derived(timelineContextTracks(intervals, first, last));
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
-    timeZone: 'UTC',
   });
   const tooltipTime = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    timeZone: 'UTC',
   });
   let clockTick = $state(0);
   onMount(() => {
@@ -249,20 +227,6 @@
           {/each}
         {/if}
       </svg>
-      {#each context as point (point.interval.id)}
-        {@const interval = point.interval}
-        <span
-          role="img"
-          class="context"
-          class:unknown={!interval.started_at || !interval.ended_at}
-          style:left={`${x(point.start)}%`}
-          style:width={`${Math.max(0.5, x(point.end) - x(point.start))}%`}
-          style:bottom={`${3 + point.lane * 5}px`}
-          style:--context-color={contextColor(interval.participant_id)}
-          aria-label={`${contextLabel(interval.kind)} · ${interval.display_name}`}
-          title={`${contextLabel(interval.kind)} · ${interval.display_name} · ${interval.started_at ? tooltipTime.format(new Date(interval.started_at)) : 'Unknown start'} — ${interval.ended_at ? tooltipTime.format(new Date(interval.ended_at)) : 'Unknown end'}`}
-        ></span>
-      {/each}
       {#each visibleNotes as note (note.id)}
         <button
           type="button"
@@ -295,6 +259,46 @@
         >
       {/each}
     </div>
+    {#each contextTracks as [key, track] (key)}
+      {@const { interval: sample } = track[0]}
+      {@const description = `${sample.display_name} · ${contextLabel(sample.kind)}`}
+      <div
+        class="context-track"
+        role="group"
+        aria-label={description}
+        style:--context-color={contextColor(sample.participant_id)}
+      >
+        <span class="context-name">{description}</span>
+        <div class="context-line">
+          {#each track as { interval, start, end } (interval.id)}
+            {@const startLabel = interval.started_at
+              ? tooltipTime.format(new Date(interval.started_at))
+              : 'Unknown start'}
+            {@const endLabel = interval.ended_at
+              ? tooltipTime.format(new Date(interval.ended_at))
+              : interval.finished
+                ? 'Unknown end'
+                : 'Ongoing'}
+            {@const tooltipID = `context-${interval.id}`}
+            <button
+              type="button"
+              class="context"
+              class:unknown={!interval.started_at || !interval.ended_at}
+              class:near-end={x(start) > 50}
+              style:left={`${x(start)}%`}
+              style:width={`${Math.max(0.5, x(end) - x(start))}%`}
+              aria-label={description}
+              aria-describedby={tooltipID}
+            >
+              <span class="context-tooltip" role="tooltip" id={tooltipID}>
+                <strong>{description}</strong>
+                <span>{startLabel} – {endLabel}</span>
+              </span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/each}
     <div class="axis">
       <time>{time.format(first)}</time>
       {#each ticks.filter((tick) => tick.bold).slice(0, 9) as tick (tick.at)}
@@ -383,18 +387,78 @@
     width: 100%;
     height: 45px;
   }
+  .context-track {
+    margin-top: 2px;
+  }
+  .context-name {
+    display: block;
+    margin-inline: 2%;
+    color: var(--muted);
+    font-size: 10px;
+  }
+  .context-name::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline-end: 4px;
+    border-radius: 50%;
+    background: var(--context-color);
+  }
+  .context-line {
+    position: relative;
+    height: 14px;
+  }
   .context {
     position: absolute;
-    height: 4px;
-    background: var(--context-color);
-    opacity: 0.8;
+    top: 0;
+    height: 14px;
+    min-width: 10px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: transparent;
   }
-  .context.unknown {
+  .context::before {
+    content: '';
+    position: absolute;
+    inset: 5px 0;
+    border-radius: inherit;
+    background: var(--context-color);
+  }
+  .context.unknown::before {
     background: repeating-linear-gradient(
       90deg,
       var(--context-color) 0 3px,
       transparent 3px 5px
     );
+  }
+  .context-tooltip {
+    display: none;
+    position: absolute;
+    z-index: 5;
+    bottom: 100%;
+    left: 0;
+    width: max-content;
+    max-width: min(250px, 75vw);
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    font-size: 11px;
+    text-align: left;
+    white-space: normal;
+    pointer-events: none;
+  }
+  .context.near-end .context-tooltip {
+    left: auto;
+    right: 0;
+  }
+  .context:hover .context-tooltip,
+  .context:focus .context-tooltip {
+    display: grid;
+    gap: 2px;
   }
   .note-marker {
     position: absolute;
