@@ -92,6 +92,8 @@
     let lastCursorOrigin: Transaction | undefined;
     let seq = 0;
     let pendingPresence: ReturnType<typeof setTimeout> | undefined;
+    let cursorTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastCursorActivity = performance.now();
     let frame: number | undefined;
     let snapshotRequest: Promise<void> | undefined;
     let authorRetry: ReturnType<typeof setTimeout> | undefined;
@@ -146,9 +148,15 @@
         frame = undefined;
         const now = performance.now();
         const visible = roster.visible(sendableUpdates(editor.state), now);
-        const remote = visible.filter(
-          ({ client }) => client.client_id !== snapshot.client_id,
+        const { remote, delay } = roster.cursors(
+          visible,
+          snapshot.client_id,
+          now,
+          policy.cursor_idle_timeout_ms,
         );
+        clearTimeout(cursorTimer);
+        if (Number.isFinite(delay))
+          cursorTimer = setTimeout(renderPeers, Math.min(2_147_483_647, delay));
         editor.dispatch({
           effects: presenceEffect(remote, editor.state.doc.length),
         });
@@ -172,6 +180,10 @@
         client_id: snapshot.client_id,
         presence_seq: ++seq,
         revision: getSyncedVersion(state),
+        cursor_idle_ms: Math.min(
+          policy.cursor_idle_timeout_ms,
+          Math.max(0, Math.floor(performance.now() - lastCursorActivity)),
+        ),
       });
     }
 
@@ -290,7 +302,10 @@
           }
           if (!controller.dispatch(transaction)) break;
           if (transaction.docChanged) latestEdit = transaction;
-          if (kind !== 'none') previousTyping = typedAt;
+          if (kind !== 'none') {
+            previousTyping = typedAt;
+            lastCursorActivity = performance.now();
+          }
         }
       },
       state: createLive(snapshot, preferences, [
@@ -428,6 +443,7 @@
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (heartbeat !== undefined) clearInterval(heartbeat);
       if (pendingPresence !== undefined) clearTimeout(pendingPresence);
+      clearTimeout(cursorTimer);
       if (authorRetry !== undefined) clearTimeout(authorRetry);
       controller?.dispose();
       if (liveController === controller) liveController = undefined;

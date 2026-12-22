@@ -32,6 +32,7 @@ export interface RoomPolicy {
     update_interval_ms: number;
     heartbeat_interval_ms: number;
     ttl_ms: number;
+    cursor_idle_timeout_ms: number;
   };
   history?: {
     snapshot_every_revisions: number;

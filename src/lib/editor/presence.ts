@@ -27,6 +27,7 @@ export interface PresenceUpdate extends Presence {
   client_id: string;
   presence_seq: number;
   revision: number;
+  cursor_idle_ms?: number;
 }
 
 export interface PresenceEntry {
@@ -67,7 +68,7 @@ export function project(
 export class PresenceRoster {
   private readonly peers = new Map<
     string,
-    { entry: PresenceEntry; observedAt: number }
+    { entry: PresenceEntry; observedAt: number; cursorActiveAt: number }
   >();
   private readonly names = new Map<
     string,
@@ -115,7 +116,11 @@ export class PresenceRoster {
       entry.client.presence_seq <= existing.entry.client.presence_seq
     )
       return;
-    this.peers.set(id, { entry, observedAt: now });
+    this.peers.set(id, {
+      entry,
+      observedAt: now,
+      cursorActiveAt: now - (entry.client.cursor_idle_ms ?? 0),
+    });
   }
 
   replace(entries: readonly PresenceEntry[], now: number): void {
@@ -125,11 +130,16 @@ export class PresenceRoster {
       this.observeName(entry, now);
       const id = entry.client.client_id;
       const current = this.peers.get(id);
-      if (
-        !current ||
-        entry.client.presence_seq >= current.entry.client.presence_seq
-      )
-        this.peers.set(id, { entry, observedAt: now });
+      if (current?.entry.client.presence_seq === entry.client.presence_seq) {
+        current.observedAt = now;
+        current.cursorActiveAt = Math.min(
+          current.cursorActiveAt,
+          now - (entry.client.cursor_idle_ms ?? 0),
+        );
+        current.entry = entry;
+      } else {
+        this.receive(entry, now);
+      }
     }
   }
 
@@ -141,6 +151,26 @@ export class PresenceRoster {
 
   remove(clientID: string): void {
     this.peers.delete(clientID);
+  }
+
+  cursors(
+    entries: readonly PresenceEntry[],
+    ownClientID: string,
+    now: number,
+    timeout: number,
+  ): { remote: PresenceEntry[]; delay: number } {
+    let nextExpiry = Infinity;
+    const remote = entries.filter(({ client }) => {
+      if (client.client_id === ownClientID) return false;
+      const activity =
+        this.peers.get(client.client_id)?.cursorActiveAt ?? -Infinity;
+      const expires = activity + timeout;
+      if (expires <= now) return false;
+      nextExpiry = Math.min(nextExpiry, expires);
+      return true;
+    });
+    const delay = Math.ceil(nextExpiry - now);
+    return { remote, delay };
   }
 
   advance(revision: number, changes: ChangeDesc): void {

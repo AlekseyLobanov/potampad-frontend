@@ -121,6 +121,40 @@ def check_editor_keys(page):
     wait_synced(page, "replacement")
 
 
+def check_cursor_idle(browser, base):
+    with browser.new_context() as reviewer, browser.new_context() as participant:
+        owner = reviewer.new_page()
+        guest = participant.new_page()
+        owner.clock.install()
+        guest.clock.install()
+        create_suggested_room(owner, base)
+        guest.goto(owner.url)
+        guest.get_by_label("Display name", exact=True).fill("Sam")
+        with guest.expect_response(
+            lambda response: response.url == owner.url.replace("/r/", "/api/v1/rooms/") + "/clients"
+            and response.request.method == "POST"
+            and response.ok
+        ) as registration:
+            guest.get_by_role("button", name="Join room", exact=True).click()
+        wait_synced(guest, "")
+        settings = registration.value.json()["settings"]["presence"]
+        editor = guest.get_by_label("Code editor")
+        editor.fill("cursor test")
+        wait_synced(owner, "cursor test")
+        caret = owner.locator(".remote-caret")
+        expect(caret).to_have_count(1)
+
+        guest.clock.fast_forward(settings["cursor_idle_timeout_ms"] + 100)
+        owner.clock.fast_forward(settings["cursor_idle_timeout_ms"] + 100)
+        expect(caret).to_have_count(0)
+        expect(owner.get_by_text("2 online", exact=True)).to_be_visible()
+        owner.get_by_label("Code editor").fill("cursor test, peer edit")
+        wait_synced(guest, "cursor test, peer edit")
+        expect(caret).to_have_count(0)
+        editor.press("Home")
+        expect(caret).to_have_count(1)
+
+
 if __name__ == "__main__":
     base = need("BASE_URL").rstrip("/")
     with sync_playwright() as playwright:
@@ -128,6 +162,7 @@ if __name__ == "__main__":
         page = browser.new_page()
         create_suggested_room(page, base)
         check_editor_keys(page)
+        check_cursor_idle(browser, base)
         create_room_without_suggestion(browser.new_page(), base)
         recover_from_taken_suggestion(browser.new_page(), base)
         browser.close()

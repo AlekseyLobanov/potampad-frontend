@@ -95,6 +95,7 @@ function usablePolicy(
     presence?.update_interval_ms,
     presence?.heartbeat_interval_ms,
     presence?.ttl_ms,
+    presence?.cursor_idle_timeout_ms,
   ].every(positive);
 }
 

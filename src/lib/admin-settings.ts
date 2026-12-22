@@ -56,6 +56,7 @@ export const settingsGroups = [
       ['update_interval', 'Presence update interval (ms)'],
       ['heartbeat_interval', 'Presence heartbeat (ms)'],
       ['ttl', 'Presence lifetime (ms)'],
+      ['cursor_idle_timeout', 'Hide inactive cursors after (ms)'],
     ],
   },
   {

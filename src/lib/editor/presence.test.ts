@@ -27,6 +27,29 @@ const member = (
 });
 
 describe('presence projection', () => {
+  it('expires decorations while keeping participants online, including across heartbeats and snapshots', () => {
+    const roster = new PresenceRoster(1, 45_000, 4);
+    const own = member('self', 1, 0, 'local');
+    const peer = member('peer', 1, 0);
+    roster.replace([own, peer], 0);
+    const cursors = (now: number) =>
+      roster.cursors(roster.visible([], now), 'self', now, 15_000);
+    expect(cursors(14_999)).toEqual({ remote: [peer], delay: 1 });
+    roster.replace([own, peer], 14_999);
+    expect(cursors(15_000)).toEqual({ remote: [], delay: Infinity });
+    expect(roster.online(15_000)).toBe(2);
+    const heartbeat = {
+      ...peer,
+      client: { ...peer.client, presence_seq: 2, cursor_idle_ms: 17_000 },
+    };
+    roster.receive(heartbeat, 17_000);
+    expect(cursors(17_000).remote).toEqual([]);
+    const moved = member('peer', 1, 1, 'one', 3);
+    roster.receive(moved, 18_000);
+    roster.replace([own, heartbeat], 18_010);
+    expect(cursors(18_010)).toEqual({ remote: [moved], delay: 14_990 });
+  });
+
   it('projects a cursor in pending emoji input to the acknowledged UTF-16 document', () => {
     const changes = ChangeSet.of({ from: 1, insert: '😀' }, 3);
     expect(
