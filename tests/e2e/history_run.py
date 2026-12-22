@@ -340,6 +340,7 @@ def test_paged_playback(browser, base):
         history.get_by_role("button", name="Revision 104 · Sam", exact=False).click()
         historical = reviewer.get_by_label("Historical code")
         expect(historical).to_have_text("x" * 104)
+        expect(history.get_by_role("slider", name="Playback time")).to_have_attribute("aria-valuetext", "Revision 104")
         with reviewer.expect_request(lambda request: "/history/revisions/" in request.url) as first:
             history.get_by_role("button", name="Play", exact=True).click()
         assert first.value.url.endswith("/104")

@@ -41,6 +41,13 @@ def history_panel(page):
     return panel
 
 
+def expect_final_code(page, text):
+    expect(page.get_by_text("Closed", exact=True)).to_be_visible()
+    visible_editor = page.locator('[aria-label="Historical code"]:visible, [aria-label="Code editor"]:visible')
+    expect(visible_editor).to_have_text(text)
+    expect(page.get_by_role("button", name="Final", exact=True)).to_have_count(0)
+
+
 def check_history(page):
     panel = history_panel(page)
     card = panel.get_by_role("button", name=re.compile(r"^Run · Sam"))
@@ -83,8 +90,7 @@ def test_departure(browser, base):
         check_history(reviewer)
         check_fresh_reviewer(browser, path, endpoint, headers, secret)
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
-        expect(reviewer.get_by_label("Historical code")).to_be_visible()
-        expect(reviewer.get_by_role("button", name="Final", exact=True)).to_have_count(0)
+        expect_final_code(reviewer, "print('authorship')")
         check_history(reviewer)
         check_fresh_reviewer(browser, path, endpoint, headers, secret, closed=True)
     finally:
@@ -205,8 +211,7 @@ def test_same_revision(browser, base):
 
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
         final = panel.get_by_role("button", name="Final", exact=True)
-        expect(reviewer.get_by_label("Historical code")).to_have_text("pass # edited")
-        expect(final).to_have_count(0)
+        expect_final_code(reviewer, "pass # edited")
         check_run(reviewer, first_card, "Sam", "first", "")
         check_run(reviewer, same_name_cards.last, new_name, "second", "")
         final.click()

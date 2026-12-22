@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     nextDelayMs,
     PlaybackSequence,
@@ -24,10 +24,13 @@
     loadMore?: () => Promise<void>;
   } = $props();
   const sequence = $derived(new PlaybackSequence(points));
-  const current = $derived(
-    sequence.points.find(({ revision: value }) => value === revision) ??
-      sequence.points[0],
+  const selectedPoint = $derived(
+    sequence.points.find((point) => point.revision === revision),
   );
+  const current = $derived(revision ? selectedPoint : sequence.points[0]);
+  let preparing:
+    | { revision: number; task: Promise<PlaybackPoint | undefined> }
+    | undefined;
   let speed = $state(1);
   let skipPauses = $state(true);
   let playing = $state(false);
@@ -92,27 +95,43 @@
     else pause();
   }
 
-  async function play() {
-    if (!current) return;
-    playing = true;
-    const key = ++run;
-    let start =
-      revision === 0
-        ? sequence.points[0]
-        : sequence.points.find((point) => point.revision === revision);
-    while (revision !== undefined && !start && loadMore) {
+  async function findPoint(target: number): Promise<PlaybackPoint | undefined> {
+    let point = sequence.points.find((entry) => entry.revision === target);
+    while (!point && loadMore && revision === target) {
       const count = sequence.points.length;
       await loadMore();
       await tick();
-      if (key !== run) return;
-      start = sequence.points.find((point) => point.revision === revision);
+      if (revision !== target) return;
+      point = sequence.points.find((entry) => entry.revision === target);
       if (sequence.points.length === count) break;
     }
-    if (revision !== undefined && !start) {
+    return point;
+  }
+
+  function prepare(target: number): Promise<PlaybackPoint | undefined> {
+    if (preparing?.revision === target) return preparing.task;
+    const task = findPoint(target).finally(() => {
+      if (preparing?.task === task) preparing = undefined;
+    });
+    preparing = { revision: target, task };
+    return task;
+  }
+
+  $effect(() => {
+    if (showSeek && revision && !selectedPoint)
+      untrack(() => void prepare(revision!));
+  });
+
+  async function play() {
+    if (!sequence.points.length) return;
+    playing = true;
+    const key = ++run;
+    let start = current ?? (revision ? await prepare(revision) : undefined);
+    if (key !== run) return;
+    if (!start) {
       pause();
       return;
     }
-    start ??= current;
     if (!loadMore && sequence.points.at(-1)?.revision === start.revision)
       start = sequence.points[0];
     void render(start, key);
@@ -124,7 +143,7 @@
   }
 </script>
 
-{#if current}
+{#if sequence.points.length}
   <div class="playback">
     <div class="play-row">
       <button type="button" onclick={playing ? pausePlayback : play}
@@ -139,12 +158,13 @@
         ><input type="checkbox" bind:checked={skipPauses} /> Skip long pauses</label
       >
     </div>
-    {#if showSeek}<input
+    {#if showSeek && current}<input
         type="range"
         aria-label="Playback time"
         min={sequence.points[0].atMs}
         max={sequence.points.at(-1)?.atMs}
         value={current.atMs}
+        aria-valuetext={`Revision ${current.revision}`}
         oninput={seek}
       />{/if}
   </div>
