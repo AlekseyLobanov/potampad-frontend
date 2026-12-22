@@ -38,6 +38,7 @@
       return;
     busy = true;
     failure = '';
+    chunks = undefined;
     try {
       const query = new URLSearchParams({
         from_revision: String(first),

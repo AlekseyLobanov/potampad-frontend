@@ -2,10 +2,12 @@ import { expect, it, vi } from 'vitest';
 import type { ReviewItem, ReviewNote, ReviewPage } from './model';
 import {
   isFinalReview,
+  needsFinalReview,
   loadReviewPageDepth,
   noteMutation,
   reviewAuthorOptions,
   reviewExtrasFailures,
+  sameReviewCut,
 } from './review-state';
 
 const time = '2026-12-22T14:00:00Z';
@@ -138,6 +140,45 @@ it('reloads the previously visible depth using cursors of the new cut', async ()
     page,
     items: [item],
   });
+});
+
+it('keeps the requested depth across Live refreshes and bounds the search for a missing scroll anchor', async () => {
+  const first: ReviewPage = {
+    items: [{ kind: 'note', note, recorded_at: time, event_seq: 5 }],
+    next: 1,
+    has_more: true,
+    through_event_seq: 5,
+    through_review_seq: 4,
+  };
+  const next = vi.fn(async (page: ReviewPage) => ({
+    ...page,
+    next: page.next + 1,
+  }));
+  for (let change = 0; change < 10; change++) {
+    const page = { ...first, through_event_seq: 5 + change };
+    const atTop = await loadReviewPageDepth(page, 1, next);
+    expect(atTop.page.next).toBe(1);
+    const scrolled = await loadReviewPageDepth(page, 2, next, () => false);
+    expect(scrolled.page.next).toBe(3);
+    expect(scrolled.page.has_more).toBe(true);
+  }
+  expect(next).toHaveBeenCalledTimes(20);
+});
+
+it('requests Final with no loaded page and retries only on a new closing boundary', () => {
+  expect(needsFinalReview(8, undefined, undefined)).toBe(true);
+  expect(needsFinalReview(8, 7, undefined)).toBe(true);
+  expect(needsFinalReview(8, undefined, 8)).toBe(false);
+  expect(needsFinalReview(8, 8, undefined)).toBe(false);
+  expect(needsFinalReview(undefined, 7, undefined)).toBe(false);
+});
+
+it('only shares auxiliary results on the same pair of journal boundaries', () => {
+  const cut = { through_event_seq: 12, through_review_seq: 3 };
+  expect(sameReviewCut(cut, { ...cut })).toBe(true);
+  expect(sameReviewCut(cut, { ...cut, through_review_seq: 4 })).toBe(false);
+  expect(sameReviewCut(cut, { ...cut, through_event_seq: 13 })).toBe(false);
+  expect(sameReviewCut(undefined, cut)).toBe(false);
 });
 
 it('lists only failed views and avoids reporting missing run markers twice when the chart fails', () => {

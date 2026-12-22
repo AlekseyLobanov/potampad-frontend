@@ -3,8 +3,9 @@ import os
 from datetime import datetime
 from time import sleep
 from uuid import uuid4
+from urllib.parse import parse_qs, urlparse
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 
 def open_room(browser, base):
@@ -327,25 +328,237 @@ def test_paged_playback(browser, base):
     reviewer, participant, _, _, _ = open_room(browser, base)
     try:
         editor = participant.get_by_label("Code editor")
+        reviewer.get_by_label("Code editor").press_sequentially("_")
+        expect(editor).to_have_text("_")
+        editor.press("End")
         editor.press_sequentially("x" * 105)
-        expect(reviewer.get_by_label("Code editor")).to_have_text("x" * 105)
+        expect(reviewer.get_by_label("Code editor")).to_have_text("_" + "x" * 105)
         history = reviewer.get_by_role("complementary", name="Room history")
         history.get_by_role("slider", name="History detail").press("End")
-        history.get_by_role("button", name="Load more", exact=True).click()
-        oldest = history.get_by_role("button", name="Revision 6 · Sam", exact=False)
+        author = history.get_by_role("combobox", name="Author", exact=False)
+        expect(author).to_be_enabled()
+        author.select_option(label="Sam")
+        load_more = history.get_by_role("button", name="Load more", exact=True)
+        load_more.click()
+        oldest = history.get_by_role("button", name="Revision 7 · Sam", exact=False)
         expect(oldest).to_be_visible()
+        oldest.scroll_into_view_if_needed()
+        scroller = history.locator(".review-content")
+        anchor = scroller.evaluate("""el => {
+            const top = el.getBoundingClientRect().top;
+            const row = [...el.querySelectorAll('[data-history-key]')]
+              .find(row => row.getBoundingClientRect().bottom > top);
+            return {key: row.dataset.historyKey, offset: row.getBoundingClientRect().top - top};
+        }""")
         editor.press_sequentially("y")
-        expect(history.get_by_role("button", name="Revision 106 · Sam", exact=False)).to_be_visible()
-        expect(oldest).to_be_visible()
-        history.get_by_role("button", name="Revision 104 · Sam", exact=False).click()
+        expect(history.get_by_role("button", name="Revision 107 · Sam", exact=False)).to_be_visible()
+        reviewer.wait_for_function("""anchor => {
+            const scroller = document.querySelector('.review-content');
+            const row = scroller?.querySelector(`[data-history-key="${CSS.escape(anchor.key)}"]`);
+            return row && Math.abs(
+              row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset,
+            ) <= 3;
+        }""", arg=anchor, timeout=6000)
+        if load_more.is_visible():
+            load_more.click()
+        expect(history.get_by_role("button", name="Revision 2 · Sam", exact=False)).to_be_visible()
+        keys = history.locator("[data-history-key]").evaluate_all(
+            """rows => rows.map(row => row.dataset.historyKey).filter(key => /^[0-9]+$/.test(key))"""
+        )
+        assert len(keys) == len(set(keys)) == 106
+        history.get_by_role("button", name="Revision 105 · Sam", exact=False).click()
         historical = reviewer.get_by_label("Historical code")
-        expect(historical).to_have_text("x" * 104)
-        expect(history.get_by_role("slider", name="Playback time")).to_have_attribute("aria-valuetext", "Revision 104")
+        expect(historical).to_have_text("_" + "x" * 104)
+        expect(history.get_by_role("slider", name="Playback time")).to_have_attribute("aria-valuetext", "Revision 105")
         with reviewer.expect_request(lambda request: "/history/revisions/" in request.url) as first:
             history.get_by_role("button", name="Play", exact=True).click()
-        assert first.value.url.endswith("/104")
-        expect(historical).to_have_text("x" * 105 + "y")
+        assert first.value.url.endswith("/105")
+        expect(historical).to_have_text("_" + "x" * 105 + "y")
         print("history_run OK: Live page depth and playback beyond the first page", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def hold_history_response(reviewer, history, pattern):
+    history.get_by_role("button", name="Hide history", exact=True).click()
+    held = []
+
+    def intercept(route):
+        held.append((route, route.fetch()))
+
+    reviewer.route(pattern, intercept, times=1)
+    reviewer.get_by_role("button", name="History", exact=True).click()
+    for _ in range(100):
+        if held:
+            break
+        reviewer.wait_for_timeout(50)
+    assert held, f"No history request intercepted: {pattern}"
+    return held[0]
+
+
+def release_history_response(held):
+    route, response = held
+    try:
+        route.fulfill(response=response)
+    except Error:
+        # A newer request may already have canceled the old interception.
+        pass
+
+
+def test_live_list_stays_bounded(browser, base):
+    reviewer, participant, _, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        rows = history.locator(".history-event")
+        editor = participant.get_by_label("Code editor")
+        editor.press_sequentially("x" * 250)
+        expect(reviewer.get_by_label("Code editor")).to_have_text("x" * 250, timeout=15000)
+        refresh = history.get_by_role("button", name="Refresh", exact=True)
+        refresh.click()
+        expect(refresh).to_be_enabled()
+        history.get_by_role("slider", name="History detail").press("End")
+        expect(rows.first).to_contain_text("Revision 250 ")
+        expect(rows).to_have_count(50)
+        requests = []
+
+        def observe(request):
+            url = urlparse(request.url)
+            query = parse_qs(url.query)
+            if url.path.endswith("/history/list") and query.get("detail") == ["revisions"] and not query.get("kind"):
+                requests.append(request.url)
+
+        reviewer.on("request", observe)
+        for revision in range(251, 261):
+            requests.clear()
+            editor.press("y")
+            expect(rows.first).to_contain_text(f"Revision {revision} ", timeout=8000)
+            expect(rows).to_have_count(50)
+            assert len(requests) == 1, (revision, len(requests))
+        print("history_run OK: 50 rows and one list request through ten Live updates", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_close_with_initial_request_pending(browser, base, resource, local=False):
+    reviewer, participant, endpoint, headers, _ = open_room(browser, base)
+    try:
+        editor = participant.get_by_label("Code editor")
+        history = reviewer.get_by_role("complementary", name="Room history")
+        rows = history.locator(".history-event")
+        editor.fill("one")
+        expect(rows.first).to_be_visible(timeout=10000)
+        held = hold_history_response(reviewer, history, f"**/history/{resource}?*")
+        try:
+            editor.fill("two")
+            expect(reviewer.get_by_label("Code editor")).to_have_text("two")
+            if local:
+                reviewer.get_by_role("button", name="Room actions").click()
+                reviewer.get_by_role("button", name="End room", exact=True).click()
+                reviewer.get_by_role("dialog", name="End room?").get_by_role("button", name="End room").click()
+            else:
+                assert reviewer.request.post(endpoint + "/close", headers=headers).ok
+            expect(reviewer.get_by_label("Historical code")).to_have_text("two")
+            expect(rows.first).to_be_visible()
+            expect(history.get_by_role("button", name="Play", exact=True)).to_be_visible()
+            expect(reviewer.get_by_role("region", name="History timeline")).to_be_visible()
+            history.get_by_role("button", name="Diff", exact=True).click()
+            diff = history.get_by_role("region", name="Revision diff")
+            diff.get_by_label("From").fill("0")
+            diff.get_by_role("button", name="Compare", exact=True).click()
+            expect(diff.locator("pre .insert")).to_have_text("two")
+        finally:
+            release_history_response(held)
+        expect(reviewer.get_by_label("Historical code")).to_have_text("two")
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_failed_final_list_can_retry(browser, base):
+    reviewer, participant, endpoint, headers, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        participant.get_by_label("Code editor").fill("final")
+        item = history.get_by_text("Sam · Episode", exact=True)
+        expect(item).to_be_visible()
+        reviewer.route("**/history/list?*", lambda route: route.fulfill(status=503))
+        closed = reviewer.request.post(endpoint + "/close", headers=headers)
+        assert closed.ok
+        expect(history.get_by_text("Final history is unavailable.", exact=True)).to_be_visible()
+        reviewer.unroute("**/history/list?*")
+        refresh = history.get_by_role("button", name="Refresh", exact=True)
+        with reviewer.expect_response(lambda response: "/history/list?" in response.url and response.ok) as retried:
+            refresh.click()
+        assert retried.value.json()["through_event_seq"] == closed.json()["final_event_seq"]
+        expect(refresh).to_be_enabled()
+        expect(reviewer.get_by_role("region", name="History timeline")).to_be_visible()
+        expect(item).to_be_visible()
+        expect(history.get_by_text("Final history is unavailable.", exact=True)).to_have_count(0)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_list_independent_of_details(browser, base):
+    reviewer, participant, _, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        participant.get_by_label("Code editor").fill("sample")
+        rows = history.locator(".history-event")
+        expect(rows.first).to_be_visible(timeout=10000)
+        for pattern in (
+            "**/history/analytics?*",
+            "**/history/revisions?*",
+            "**/history/review?*",
+            "**/history/list?*kind=run*",
+        ):
+            held = hold_history_response(reviewer, history, pattern)
+            try:
+                expect(rows.first).to_be_visible(timeout=2500)
+                expect(history.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+                history.get_by_role("slider", name="History detail").press("End")
+                expect(rows.first).to_contain_text("Revision 1 ")
+                # Refresh can start a new load while the old details are still held.
+                history.get_by_role("button", name="Refresh", exact=True).click()
+                expect(history.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+            finally:
+                release_history_response(held)
+            history.get_by_role("slider", name="History detail").press("Home")
+            expect(rows.first).to_contain_text("Episode")
+        print("history_run OK: list and filters available during each delayed detail request", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_failed_diff_clears_previous_result(browser, base):
+    reviewer, participant, _, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        participant.get_by_label("Code editor").fill("sample")
+        history.get_by_role("button", name="Sam · Episode", exact=False).click()
+        expect(reviewer.get_by_label("Historical code")).to_have_text("sample")
+        history.get_by_role("button", name="Diff", exact=True).click()
+        diff = history.get_by_role("region", name="Revision diff")
+        compare = diff.get_by_role("button", name="Compare", exact=True)
+        compare.click()
+        expect(diff.locator("pre")).to_have_text("sample")
+        diff.get_by_label("To").fill("2")
+        compare.click()
+        expect(diff.get_by_role("alert")).to_be_visible()
+        expect(diff.locator("pre")).to_have_count(0)
+        diff.get_by_label("To").fill("1")
+        compare.click()
+        expect(diff.locator("pre")).to_have_text("sample")
+        reviewer.route("**/history/diff?*", lambda route: route.abort(), times=1)
+        compare.click()
+        expect(diff.get_by_role("alert")).to_have_text("Diff is unavailable.")
+        expect(diff.locator("pre")).to_have_count(0)
+        compare.click()
+        expect(diff.locator("pre")).to_have_text("sample")
+        print("history_run OK: failed comparisons clear previous output and can be retried", flush=True)
     finally:
         participant.context.close()
         reviewer.context.close()
@@ -426,5 +639,11 @@ if __name__ == "__main__":
         test_live_review(browser, base)
         test_live_note(browser, base)
         test_paged_playback(browser, base)
+        test_live_list_stays_bounded(browser, base)
+        test_close_with_initial_request_pending(browser, base, "analytics")
+        test_close_with_initial_request_pending(browser, base, "list", local=True)
+        test_failed_final_list_can_retry(browser, base)
+        test_list_independent_of_details(browser, base)
+        test_failed_diff_clears_previous_result(browser, base)
         test_history(browser, base)
         test_late_permission(browser, base)

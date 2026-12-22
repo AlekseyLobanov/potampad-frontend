@@ -50,20 +50,48 @@ export async function loadReviewPageDepth(
   first: ReviewPage,
   count: number,
   next: (cursor: ReviewPage) => Promise<ReviewPage>,
-  matchesTail?: (item: ReviewItem) => boolean,
+  matchesAnchor?: (item: ReviewItem) => boolean,
 ): Promise<{ page: ReviewPage; items: ReviewItem[] }> {
   let page = first;
   const items = [...page.items];
-  let reachedTail = !matchesTail || page.items.some(matchesTail);
-  while (page.has_more && (items.length < count || !reachedTail)) {
+
+  async function appendPage() {
     const following = await next(page);
     if (following.next <= page.next)
       throw new Error('Review cursor did not advance');
     page = following;
     items.push(...page.items);
-    if (!reachedTail && matchesTail) reachedTail = page.items.some(matchesTail);
   }
+
+  while (page.has_more && items.length < count) await appendPage();
+  if (page.has_more && matchesAnchor && !items.some(matchesAnchor))
+    await appendPage();
+
   return { page, items };
+}
+
+export function sameReviewCut(
+  left:
+    | Pick<ReviewPage, 'through_event_seq' | 'through_review_seq'>
+    | undefined,
+  right: Pick<ReviewPage, 'through_event_seq' | 'through_review_seq'>,
+): boolean {
+  return (
+    left?.through_event_seq === right.through_event_seq &&
+    left.through_review_seq === right.through_review_seq
+  );
+}
+
+export function needsFinalReview(
+  finalEvent: number | undefined,
+  installedEvent: number | undefined,
+  attemptedFinal: number | undefined,
+): boolean {
+  return (
+    finalEvent !== undefined &&
+    finalEvent !== attemptedFinal &&
+    (installedEvent === undefined || installedEvent < finalEvent)
+  );
 }
 
 export function reviewExtrasFailures(
