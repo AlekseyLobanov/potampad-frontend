@@ -8,6 +8,7 @@ from execution import configure, observed_delivery
 from history_run import open_room
 from playwright.sync_api import expect, sync_playwright
 from polling import roster
+from river import wait_synced
 
 
 class TransportBrowser:
@@ -174,10 +175,12 @@ def test_same_revision(browser, base):
         expect(reviewer.locator(".run-author")).to_have_text(new_name)
 
         participant.get_by_label("Code editor").fill("pass")
-        expect(reviewer.get_by_label("Code editor")).to_have_text("pass")
+        wait_synced(participant, "pass")
+        wait_synced(reviewer, "pass")
         rename(reviewer, endpoint, headers, new_name)
-        reviewer.get_by_label("Code editor").fill("pass # edited")
-        expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible()
+        reviewer.get_by_label("Code editor").press("End")
+        reviewer.keyboard.insert_text(" # edited")
+        wait_synced(reviewer, "pass # edited")
         sleep(1.05)
         third = start_run(reviewer, endpoint, headers, 2)
         finish_run(reviewer, endpoint, headers, third, "third")
