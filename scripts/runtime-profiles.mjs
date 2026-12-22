@@ -1,0 +1,113 @@
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const defaults = JSON.parse(
+  await readFile(
+    new URL('../runtime/python/profiles.json', import.meta.url),
+    'utf8',
+  ),
+);
+const wheels = fileURLToPath(
+  new URL('../runtime/python/wheels/', import.meta.url),
+);
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+export async function resolveProfile(
+  lock,
+  name,
+  { wheelDirectory = wheels, profiles = defaults } = {},
+) {
+  const profile = profiles.profiles[name];
+  if (!profile) throw new Error(`Unknown profile: ${name}`);
+  if (profile.approved !== true)
+    throw new Error(`Dependency review required: ${name}`);
+  if (lock.info?.python !== profiles.python_version)
+    throw new Error('Python version mismatch');
+  if (
+    lock.info?.abi_version !== profiles.abi_version ||
+    lock.info?.arch !== 'wasm32'
+  )
+    throw new Error('Runtime ABI mismatch');
+  const result = [];
+  const visiting = new Set();
+  const visited = new Set();
+  async function visit(name) {
+    if (visiting.has(name)) throw new Error(`Dependency cycle: ${name}`);
+    if (visited.has(name)) return;
+    if (!Object.hasOwn(profile.packages, name))
+      throw new Error(`Unexpected dependency: ${name}`);
+    const pkg = lock.packages?.[name];
+    if (!pkg) throw new Error(`Missing dependency: ${name}`);
+    if (pkg.name !== name || pkg.version !== profile.packages[name])
+      throw new Error(`Package version mismatch: ${name}`);
+    const file = pkg.file_name;
+    if (typeof file !== 'string' || !/^[a-zA-Z0-9_.+-]+\.whl$/.test(file))
+      throw new Error(`Unsafe wheel filename: ${name}`);
+    const pythonTag = `cp${profiles.python_version.split('.').slice(0, 2).join('')}`;
+    if (
+      !file.endsWith('-py3-none-any.whl') &&
+      !file.endsWith(
+        `-${pythonTag}-${pythonTag}-pyemscripten_${profiles.abi_version}_wasm32.whl`,
+      )
+    )
+      throw new Error(`Wheel ABI mismatch: ${name}`);
+    if (!Array.isArray(pkg.depends))
+      throw new Error(`Invalid dependency list: ${name}`);
+    visiting.add(name);
+    for (const dependency of [...pkg.depends].sort()) await visit(dependency);
+    visiting.delete(name);
+    let bytes;
+    try {
+      bytes = await readFile(join(wheelDirectory, file));
+    } catch (error) {
+      throw new Error(`Missing wheel: ${file}`, { cause: error });
+    }
+    if (!/^[a-f0-9]{64}$/.test(pkg.sha256) || digest(bytes) !== pkg.sha256)
+      throw new Error(`Wheel hash mismatch: ${name}`);
+    result.push({
+      name,
+      version: pkg.version,
+      file,
+      sha256: pkg.sha256,
+      bytes: bytes.length,
+    });
+    visited.add(name);
+  }
+  for (const root of [...profile.roots].sort()) await visit(root);
+  if (visited.size !== Object.keys(profile.packages).length)
+    throw new Error('Profile dependency composition mismatch');
+  return result;
+}
+
+export async function writeProfileManifest(lock, name, options) {
+  const {
+    stage,
+    assets,
+    profiles = defaults,
+    wheelDirectory = wheels,
+  } = options;
+  const packages = await resolveProfile(lock, name, options);
+  // Recheck the exact bytes being staged, rather than trusting a previous read.
+  for (const pkg of packages) {
+    const bytes = await readFile(join(wheelDirectory, pkg.file));
+    if (digest(bytes) !== pkg.sha256 || bytes.length !== pkg.bytes)
+      throw new Error(`Wheel hash mismatch: ${pkg.name}`);
+    const file = `${pkg.sha256}-${pkg.file}`;
+    await writeFile(join(stage, file), bytes);
+    pkg.file = file;
+  }
+  const manifest = {
+    profile_id: name,
+    python_version: profiles.python_version,
+    pyodide_version: profiles.pyodide_version,
+    assets: Object.fromEntries(
+      Object.entries(assets).sort(([a], [b]) => a.localeCompare(b)),
+    ),
+    packages,
+  };
+  manifest.digest = digest(JSON.stringify(manifest));
+  await writeFile(join(stage, `${name}.json`), JSON.stringify(manifest) + '\n');
+  return manifest;
+}

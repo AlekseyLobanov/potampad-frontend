@@ -11,6 +11,7 @@ import {
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { writeProfileManifest } from './runtime-profiles.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runtime = join(root, 'runtime/yaegi');
@@ -102,6 +103,35 @@ async function build(stage) {
       Yaegi: await asset(join(yaegiModule, 'LICENSE')),
     },
   };
+  const lock = JSON.parse(
+    await readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),
+  );
+  const profiles = JSON.parse(
+    await readFile(join(root, 'runtime/python/profiles.json'), 'utf8'),
+  );
+  const installed = JSON.parse(
+    await readFile(join(pyodide, 'package.json'), 'utf8'),
+  );
+  if (installed.version !== profiles.pyodide_version)
+    throw new Error('Pyodide version mismatch');
+  const assets = {};
+  for (const [key, file] of Object.entries({
+    worker: manifest.worker,
+    ...manifest.python,
+  })) {
+    const bytes = await readFile(join(stage, file));
+    assets[key] = {
+      file,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length,
+    };
+  }
+  manifest.profiles = {};
+  for (const [name, profile] of Object.entries(profiles.profiles)) {
+    if (!profile.approved) continue;
+    await writeProfileManifest(lock, name, { stage, assets, profiles });
+    manifest.profiles[name] = `${name}.json`;
+  }
   await writeFile(
     join(stage, 'manifest.json'),
     JSON.stringify(manifest) + '\n',

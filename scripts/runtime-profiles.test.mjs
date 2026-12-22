@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// The script is runnable with node --test and participates in the normal Vitest gate.
+const { test } = await import(process.env.VITEST ? 'vitest' : 'node:test');
+
+// Synthetic bytes only; removing closure/integrity checks must fail these cases.
+const names = ['numpy', 'scipy', 'joblib', 'threadpoolctl', 'scikit-learn'];
+const versions = ['2.4.6', '1.18.0', '1.5.3', '3.6.0', '1.8.0'];
+const profiles = {
+  python_version: '3.14.2',
+  pyodide_version: '314.0.8',
+  abi_version: '2026_0',
+  profiles: {
+    'python-base': { approved: true, roots: [], packages: {} },
+    'python-numpy': {
+      approved: true,
+      roots: ['numpy'],
+      packages: { numpy: '2.4.6' },
+    },
+    'python-ml': {
+      approved: true,
+      roots: ['scikit-learn'],
+      packages: Object.fromEntries(names.map((n, i) => [n, versions[i]])),
+    },
+  },
+};
+async function fixture(t) {
+  const wheelDirectory = await mkdtemp(join(tmpdir(), 'profiles-'));
+  (t.after ?? t.onTestFinished).call(t, () =>
+    rm(wheelDirectory, { recursive: true, force: true }),
+  );
+  const lock = {
+    info: { python: '3.14.2', abi_version: '2026_0', arch: 'wasm32' },
+    packages: {},
+  };
+  for (const [i, name] of names.entries()) {
+    const bytes = Buffer.from(name);
+    const file_name = `${name.replaceAll('-', '_')}-${versions[i]}-${i === 2 || i === 3 ? 'py3-none-any' : 'cp314-cp314-pyemscripten_2026_0_wasm32'}.whl`;
+    await writeFile(join(wheelDirectory, file_name), bytes);
+    lock.packages[name] = {
+      name,
+      version: versions[i],
+      file_name,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      depends:
+        name === 'scipy'
+          ? ['numpy']
+          : name === 'scikit-learn'
+            ? ['scipy', 'joblib', 'threadpoolctl']
+            : [],
+    };
+  }
+  return { lock, options: { wheelDirectory, profiles } };
+}
+const api = await import('./runtime-profiles.mjs').catch(() => ({}));
+test('profile-closure: base is empty and needs no package directory', async () => {
+  assert.equal(
+    typeof api.resolveProfile,
+    'function',
+    'resolveProfile behavior is missing',
+  );
+  assert.deepEqual(
+    await api.resolveProfile(
+      {
+        info: { python: '3.14.2', abi_version: '2026_0', arch: 'wasm32' },
+        packages: {},
+      },
+      'python-base',
+      { profiles },
+    ),
+    [],
+  );
+});
+test('profile-closure: NumPy is pinned and ML resolves complete dependency-first closure', async (t) => {
+  const { lock, options } = await fixture(t);
+  assert.deepEqual(
+    (await api.resolveProfile(lock, 'python-numpy', options)).map((p) => [
+      p.name,
+      p.version,
+      p.bytes,
+    ]),
+    [['numpy', '2.4.6', 5]],
+  );
+  const packages = await api.resolveProfile(lock, 'python-ml', options);
+  assert.deepEqual(
+    packages.map((p) => p.name),
+    ['joblib', 'numpy', 'scipy', 'threadpoolctl', 'scikit-learn'],
+  );
+  assert.deepEqual(Object.keys(packages[0]), [
+    'name',
+    'version',
+    'file',
+    'sha256',
+    'bytes',
+  ]);
+});
+for (const [scenario, mutate, pattern] of [
+  [
+    'hash mismatch',
+    async (l, o) =>
+      writeFile(join(o.wheelDirectory, l.packages.numpy.file_name), 'altered'),
+    /hash/i,
+  ],
+  [
+    'missing wheel',
+    async (l, o) => rm(join(o.wheelDirectory, l.packages.numpy.file_name)),
+    /wheel/i,
+  ],
+  [
+    'ABI mismatch',
+    async (l) => {
+      l.info.abi_version = 'other';
+    },
+    /ABI/i,
+  ],
+  [
+    'wheel ABI mismatch',
+    async (l) => {
+      l.packages.numpy.file_name =
+        'numpy-2.4.6-cp313-cp313-pyemscripten_2026_0_wasm32.whl';
+    },
+    /ABI/i,
+  ],
+  [
+    'version mismatch',
+    async (l) => {
+      l.packages.numpy.version = '2.4.5';
+    },
+    /version/i,
+  ],
+  [
+    'missing transitive dependency',
+    async (l) => {
+      delete l.packages.scipy;
+    },
+    /missing/i,
+  ],
+  [
+    'unexpected transitive dependency',
+    async (l) => {
+      l.packages.numpy.depends = ['extra'];
+    },
+    /dependency/i,
+  ],
+  [
+    'dependency cycle',
+    async (l) => {
+      l.packages.numpy.depends = ['scipy'];
+    },
+    /cycle/i,
+  ],
+  [
+    'unsafe wheel path',
+    async (l) => {
+      l.packages.numpy.file_name = '../numpy.whl';
+    },
+    /filename/i,
+  ],
+])
+  test(`profile-closure rejects ${scenario}`, async (t) => {
+    const { lock, options } = await fixture(t);
+    await mutate(lock, options);
+    await assert.rejects(
+      api.resolveProfile(lock, 'python-ml', options),
+      pattern,
+    );
+  });
+test('unreviewed profiles cannot be published', async (t) => {
+  const { lock, options } = await fixture(t);
+  const unapproved = structuredClone(profiles);
+  unapproved.profiles['python-ml'].approved = false;
+  await assert.rejects(
+    api.resolveProfile(lock, 'python-ml', { ...options, profiles: unapproved }),
+    /review/i,
+  );
+});
+test('manifest binds core assets and package bytes to a deterministic digest', async (t) => {
+  const { lock, options } = await fixture(t);
+  const stage = options.wheelDirectory;
+  const assets = {
+    loader: { file: 'loader-abc.mjs', sha256: 'a'.repeat(64), bytes: 10 },
+  };
+  const manifest = await api.writeProfileManifest(lock, 'python-ml', {
+    ...options,
+    stage,
+    assets,
+  });
+  assert.equal(manifest.profile_id, 'python-ml');
+  assert.equal(manifest.python_version, '3.14.2');
+  assert.equal(manifest.pyodide_version, '314.0.8');
+  assert.match(manifest.digest, /^[a-f0-9]{64}$/);
+  assert.equal(manifest.packages.length, 5);
+  assert.deepEqual(manifest.assets.loader, assets.loader);
+  const wheel = manifest.packages.find((p) => p.name === 'numpy');
+  assert.equal(await readFile(join(stage, wheel.file), 'utf8'), 'numpy');
+  assert.ok(wheel.file.includes(wheel.sha256));
+  assert.deepEqual(
+    JSON.parse(await readFile(join(stage, 'python-ml.json'), 'utf8')),
+    manifest,
+  );
+  assert.equal(
+    (
+      await api.writeProfileManifest(lock, 'python-ml', {
+        ...options,
+        stage,
+        assets,
+      })
+    ).digest,
+    manifest.digest,
+  );
+  assert.notEqual(
+    (
+      await api.writeProfileManifest(lock, 'python-ml', {
+        ...options,
+        stage,
+        assets: {
+          ...assets,
+          wasm: { file: 'wasm', sha256: 'b'.repeat(64), bytes: 1 },
+        },
+      })
+    ).digest,
+    manifest.digest,
+  );
+});
+
+test('default build publishes only base with verified core assets and no ML payload', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/build-runtime.mjs'], {
+    cwd: new URL('../', import.meta.url),
+    stdio: 'pipe',
+  });
+  const directory = new URL('../public/runtime/', import.meta.url);
+  const index = JSON.parse(
+    await readFile(new URL('manifest.json', directory), 'utf8'),
+  );
+  assert.deepEqual(Object.keys(index.profiles), ['python-base']);
+  const base = JSON.parse(
+    await readFile(new URL(index.profiles['python-base'], directory), 'utf8'),
+  );
+  assert.deepEqual(base.packages, []);
+  for (const [key, asset] of Object.entries(base.assets)) {
+    assert.equal(
+      asset.file,
+      key === 'worker' ? index.worker : index.python[key],
+    );
+    const bytes = await readFile(new URL(asset.file, directory));
+    assert.equal(asset.bytes, bytes.length);
+    assert.equal(
+      asset.sha256,
+      createHash('sha256').update(bytes).digest('hex'),
+    );
+  }
+});
