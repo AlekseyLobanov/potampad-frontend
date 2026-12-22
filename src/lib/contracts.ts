@@ -44,6 +44,9 @@ export interface RoomPolicy {
     group_max_age_ms: number;
   };
   analytics?: {
+    edits_bucket_seconds?: number;
+    timeline_minor_tick_seconds?: number;
+    timeline_major_tick_seconds?: number;
     version: string;
     large_addition_chars: number;
     large_paste_chars: number;

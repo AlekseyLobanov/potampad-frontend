@@ -112,6 +112,33 @@ describe('classroom-contract', () => {
     expect(result.sync_metrics_enabled).toBe(true);
   });
 
+  it('preserves public analytics intervals while dropping unknown private fields', async () => {
+    const analytics = {
+      version: 'heuristics.v1',
+      large_addition_chars: 200,
+      large_paste_chars: 200,
+      rapid_input_chars: 150,
+      rapid_input_window_ms: 3000,
+      large_deletion_ratio: 0.3,
+      inactivity_ms: 120000,
+      edits_bucket_seconds: 10,
+      timeline_minor_tick_seconds: 30,
+      timeline_major_tick_seconds: 120,
+    };
+    response({
+      ...examples.bootstrap,
+      settings: {
+        ...examples.bootstrap.settings,
+        analytics: {
+          ...analytics,
+          private_metadata: { notes: 'Private notes' },
+        },
+      },
+    });
+    const result = await bootstrap(alias);
+    expect(result.settings.analytics).toEqual(analytics);
+  });
+
   it('keeps an old ordinary v2 bootstrap free of invented preload defaults', async () => {
     response(examples.bootstrap);
     const result = await bootstrap(alias);

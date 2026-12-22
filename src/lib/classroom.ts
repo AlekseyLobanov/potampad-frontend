@@ -63,6 +63,9 @@ function publicPolicy(settings: RoomPolicy): RoomPolicy {
     ]);
   if (settings.analytics)
     policy.analytics = pick(settings.analytics, [
+      'edits_bucket_seconds',
+      'timeline_minor_tick_seconds',
+      'timeline_major_tick_seconds',
       'version',
       'large_addition_chars',
       'large_paste_chars',
