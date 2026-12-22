@@ -2,6 +2,7 @@ import { browserClientID, rememberDisplayName } from './browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from './api';
 import type { Bootstrap, RoomSession, Session } from './contracts';
 import { parseRoute } from './route';
+import { publicBootstrap, publicSession } from './classroom';
 
 interface FragmentPage {
   location: Pick<Location, 'pathname' | 'search' | 'hash'>;
@@ -39,7 +40,7 @@ export async function enterRoom(
       ...jsonBody({ secret: reviewer, display_name: displayName }),
     });
     if (displayName) rememberDisplayName(result.session.display_name);
-    return result.session;
+    return publicSession(result.session);
   }
   try {
     const session = await request<Session | { status: 'closed' }>(
@@ -48,7 +49,7 @@ export async function enterRoom(
     );
     if ('status' in session)
       throw new ApiError(410, 'room_closed', 'This room has ended.');
-    return session;
+    return publicSession(session);
   } catch (error) {
     if (
       !(error instanceof ApiError) ||
@@ -63,7 +64,7 @@ export async function enterRoom(
     ...jsonBody({ display_name: displayName }),
   });
   rememberDisplayName(result.session.display_name);
-  return result.session;
+  return publicSession(result.session);
 }
 
 const positive = (value: number | undefined) =>
@@ -131,5 +132,5 @@ export async function bootstrap(
   ) {
     throw new ApiError(0, 'invalid_bootstrap', 'Room policy is unavailable.');
   }
-  return result;
+  return publicBootstrap(result);
 }

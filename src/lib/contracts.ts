@@ -1,4 +1,8 @@
-import type { ExecutionBootstrap, ExecutionPolicy } from './execution/model';
+import type {
+  ExecutionBootstrap,
+  ExecutionPolicy,
+  PreloadPolicy,
+} from './execution/model';
 
 export interface AliasRules {
   allow_custom: boolean;
@@ -9,7 +13,7 @@ export interface AliasRules {
 }
 
 export interface RoomPolicy {
-  code_execution?: ExecutionPolicy;
+  code_execution?: ExecutionPolicy & Partial<PreloadPolicy>;
   settings_schema_version: number;
   settings_revision: number;
   policy_id: string;

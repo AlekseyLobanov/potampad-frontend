@@ -6,7 +6,8 @@ export interface ClosedRoom {
   room_id: string;
   status: 'closed';
   closed_at: string;
-  closed_by: string;
+  closed_by: string | null;
+  close_reason?: string;
   final_revision: number;
   final_event_seq: number;
 }
@@ -362,7 +363,23 @@ export function historyServices(alias: string): HistoryServices {
         `${room}/history/revisions/${revision}${atEvent === undefined ? '' : '?at_event_seq=' + atEvent}`,
         { signal },
       ),
-    close: (signal) => request(`${room}/close`, { method: 'POST', signal }),
+    close: async (signal) => {
+      const closed = await request<ClosedRoom>(`${room}/close`, {
+        method: 'POST',
+        signal,
+      });
+      return {
+        room_id: closed.room_id,
+        status: closed.status,
+        closed_at: closed.closed_at,
+        closed_by: closed.closed_by,
+        final_revision: closed.final_revision,
+        final_event_seq: closed.final_event_seq,
+        close_reason:
+          closed.close_reason ??
+          (closed.closed_by === null ? undefined : 'reviewer_closed'),
+      };
+    },
   };
 }
 
