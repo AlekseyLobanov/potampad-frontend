@@ -172,6 +172,7 @@ def test_rename(browser, base, observer_mode, author_mode):
     finally:
         author.context.close()
         observer.context.close()
+    transports.assert_setup_succeeded()
 
 
 if __name__ == "__main__":

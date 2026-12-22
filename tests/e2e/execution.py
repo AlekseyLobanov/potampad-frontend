@@ -7,10 +7,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
-def disable_room_websocket(page):
-    # Fail the handshake in the page to exercise the real SSE/polling fallback
-    # without waiting for a synthetic Playwright socket close to settle.
-    script = r"""() => {
+BLOCK_ROOM_WEBSOCKET = r"""() => {
       if (window.roomWebSocketBlocked) return;
       window.roomWebSocketBlocked = true;
       window.WebSocket = class extends window.WebSocket {
@@ -22,12 +19,7 @@ def disable_room_websocket(page):
         }
       };
     }"""
-    page.add_init_script(f"({script})()")
-    page.evaluate(script)
-
-
-def configure(page, mode, observed):
-    page.add_init_script(r"""
+OBSERVE_EXECUTION = r"""
       (() => {
         window.executionWire = new Set();
         const isExecution = type => typeof type === 'string' && type.startsWith('execution.');
@@ -50,17 +42,39 @@ def configure(page, mode, observed):
           }
         };
       })();
-    """)
-    if mode != "ws":
-        disable_room_websocket(page)
-    if mode == "http":
-        page.route("**/api/v1/rooms/*/events?*", lambda route: route.abort())
+    """
 
+
+def disable_room_websocket(page):
+    # Also affect the current document when testing an in-place fallback.
+    page.add_init_script(f"({BLOCK_ROOM_WEBSOCKET})()")
+    page.evaluate(BLOCK_ROOM_WEBSOCKET)
+
+
+def configure_transport(target, mode):
+    target.add_init_script(OBSERVE_EXECUTION)
+    if mode != "ws":
+        target.add_init_script(f"({BLOCK_ROOM_WEBSOCKET})()")
+    if mode == "http":
+        target.route("**/api/v1/rooms/*/events?*", lambda route: route.abort())
+
+
+def observe_execution(page, mode, observed):
     def websocket(socket):
         if mode == "ws":
-            socket.on("framereceived", lambda frame: observed.add("ws") if "execution.finished" in frame else None)
+            socket.on(
+                "framereceived",
+                lambda frame: observed.add("ws")
+                if isinstance(frame, str) and "execution.finished" in frame
+                else None,
+            )
 
     page.on("websocket", websocket)
+
+
+def configure(page, mode, observed):
+    configure_transport(page, mode)
+    observe_execution(page, mode, observed)
 
 
 def observed_delivery(page, mode, observed):

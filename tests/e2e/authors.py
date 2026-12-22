@@ -4,7 +4,7 @@ import re
 from time import sleep
 from uuid import uuid4
 
-from execution import configure, observed_delivery
+from execution import configure_transport, observe_execution, observed_delivery
 from history_run import open_room
 from playwright.sync_api import expect, sync_playwright
 from polling import roster
@@ -18,18 +18,27 @@ class TransportBrowser:
         self.initial_modes = iter((reviewer_mode, author_mode))
         self.modes = {}
         self.observed = {}
+        self.setup_errors = []
 
     def new_context(self, **options):
         context = self.browser.new_context(**options)
         mode = next(self.initial_modes, self.reviewer_mode)
+        configure_transport(context, mode)
 
         def setup(page):
             self.modes[page] = mode
             self.observed[page] = set()
-            configure(page, mode, self.observed[page])
+            try:
+                observe_execution(page, mode, self.observed[page])
+            except Exception as error:
+                self.setup_errors.append(error)
 
         context.on("page", setup)
         return context
+
+    def assert_setup_succeeded(self):
+        if self.setup_errors:
+            raise AssertionError("Could not observe the configured transport") from self.setup_errors[0]
 
 
 def history_panel(page):
@@ -234,7 +243,9 @@ if __name__ == "__main__":
         if mode in ("ws", "http"):
             browser = TransportBrowser(chromium, reviewer_mode, author_mode or reviewer_mode)
             test_departure(browser, base)
+            browser.assert_setup_succeeded()
             print(f"authors OK: {mode} departure, reload, late reviewer and closed room", flush=True)
         browser = TransportBrowser(chromium, reviewer_mode, author_mode or reviewer_mode)
         test_same_revision(browser, base)
+        browser.assert_setup_succeeded()
         print(f"authors OK: {mode} active bootstrap, same revision, rename, ID filter, playback and Final", flush=True)
