@@ -1,5 +1,6 @@
 """Live review under slow requests, large edit bursts and analytics failures."""
 import os
+import re
 import time
 import unittest
 from urllib.parse import parse_qs, urlparse
@@ -290,8 +291,11 @@ class ReviewLive(unittest.TestCase):
         with self.reviewer.expect_response("**/history/revisions/1"):
             self.button("Play").click()
         expect(self.button("Pause")).to_be_visible()
+        self.editor.fill("newer cut")
+        expect(self.participant.get_by_text("Synced", exact=True)).to_be_visible()
         self.reviewer.route("**/history/revisions?*", lambda route: route.fulfill(status=503))
         self.button("Refresh").click()
+        expect(self.panel.locator('[data-history-key="3"]')).to_be_visible()
         expect(self.panel.get_by_text("Unavailable: Playback", exact=False)).to_be_visible()
         expect(self.button("Play")).to_have_count(0)
         self.reviewer.wait_for_timeout(3300)
@@ -314,6 +318,45 @@ class ReviewLive(unittest.TestCase):
         expect(output.get_by_text("Run output is unavailable.", exact=False)).to_be_visible()
         self.button("Refresh").click()
         expect(output.get_by_label("Standard output")).to_have_text("hello")
+
+    def test_late_list_response_cannot_restore_an_old_filter(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Completed")
+        card.click()
+        expect(self.reviewer.get_by_label("Historical code")).to_be_visible()
+        self.reviewer.evaluate(r"""() => {
+            const fetch = window.fetch.bind(window);
+            const gate = new Promise(resolve => { window.releaseOldFilter = resolve; });
+            window.fetch = async (input, options) => {
+                if (!/history\/list\?.*&kind=notes(?:&|$)/.test(String(input)))
+                    return fetch(input, options);
+                window.oldFilterSignal = options.signal;
+                const response = await fetch(input, {...options, signal: undefined});
+                window.oldFilterWaiting = response.ok;
+                await gate;
+                window.oldFilterDelivered = true;
+                return response;
+            };
+        }""")
+        self.button("Notes").click()
+        self.reviewer.wait_for_function("() => window.oldFilterWaiting")
+        expect(self.button("Runs")).to_be_disabled()
+        self.button("Hide history").click()
+        self.reviewer.get_by_role("button", name="History", exact=True).click()
+        self.button("Runs").click()
+        expect(self.button("Runs")).to_have_attribute("aria-pressed", "true")
+        expect(card).to_be_visible()
+        self.assertTrue(self.reviewer.evaluate("() => window.oldFilterSignal.aborted"))
+        self.reviewer.evaluate("""async () => {
+            window.releaseOldFilter();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }""")
+        self.assertTrue(self.reviewer.evaluate("() => window.oldFilterDelivered"))
+        expect(card).to_be_visible()
+        expect(self.panel.get_by_text("No review notes yet.", exact=True)).to_have_count(0)
 
     def test_initial_completed_run_shows_code_before_refresh_replaces_stalled_output(self):
         run = start_run(self.participant, self.endpoint, self.headers, 0)
@@ -370,6 +413,153 @@ class ReviewLive(unittest.TestCase):
             self.button("Refresh").click()
         expect(self.panel.get_by_text("History is unavailable.", exact=True)).to_have_count(0)
         expect(self.button("Play")).to_be_visible()
+
+    def exercise_refresh_retries_stalled_playback(self, failed_first):
+        self.first_edit()
+        self.editor.press("End")
+        self.editor.press_sequentially("xy")
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        self.button("Hide history").click()
+        self.reviewer.evaluate(r"""() => {
+            const fetch = window.fetch.bind(window);
+            const gate = new Promise(resolve => { window.releaseOldPlayback = resolve; });
+            window.playbackRequests = [];
+            window.playbackStatuses = [];
+            window.fetch = async (input, options) => {
+                if (!/history\/revisions\?/.test(String(input))) return fetch(input, options);
+                const first = window.playbackRequests.push(options.signal) === 1;
+                const response = await fetch(input, options);
+                window.playbackStatuses.push(response.status);
+                if (!first) return response;
+                window.oldPlaybackWaiting = true;
+                await gate;
+                return new Response(null, {status: 503});
+            };
+        }""")
+        self.reviewer.get_by_role("button", name="History", exact=True).click()
+        self.reviewer.wait_for_function("() => window.oldPlaybackWaiting")
+        self.panel.get_by_label("History detail").press("End")
+        self.panel.locator('[data-history-key="2"]').click()
+        historical = self.reviewer.get_by_label("Historical code")
+        expect(historical).to_have_text("onex")
+        cut = tuple(int(self.panel.get_attribute("data-through-" + bound + "-seq")) for bound in ("event", "review"))
+        try:
+            if failed_first:
+                self.reviewer.route("**/history/list?detail=revisions*", lambda route: route.fulfill(status=503), times=1)
+                self.button("Refresh").click()
+                expect(self.panel.get_by_text("History is unavailable.", exact=True)).to_be_visible()
+                self.assertEqual(self.reviewer.evaluate("() => window.playbackRequests.length"), 1)
+                self.assertFalse(self.reviewer.evaluate("() => window.playbackRequests[0].aborted"))
+            self.pin_next_refresh()
+            with self.reviewer.expect_response("**/history/list?detail=revisions*") as reply:
+                self.button("Refresh").click()
+            self.assertEqual(reply.value.status, 200)
+            result = reply.value.json()
+            self.assertEqual((result["through_event_seq"], result["through_review_seq"]), cut)
+            expect(self.button("Play")).to_be_visible(
+                timeout=5000,
+            )
+            expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
+            self.assertEqual(self.reviewer.evaluate("() => window.playbackRequests.length"), 2)
+            self.assertTrue(self.reviewer.evaluate("() => window.playbackRequests[0].aborted"))
+        except AssertionError:
+            print("Playback requests and replies", self.reviewer.evaluate(
+                "() => [window.playbackRequests.map(signal => signal.aborted), window.playbackStatuses]"
+            ))
+            print(self.panel.inner_text())
+            raise
+        finally:
+            self.reviewer.evaluate("() => window.releaseOldPlayback()")
+        expect(self.panel.get_by_text("Unavailable: Playback", exact=False)).to_have_count(0)
+        self.button("Play").click()
+        expect(historical).to_have_text("onexy")
+
+    def test_successful_refresh_retries_stalled_playback(self):
+        self.exercise_refresh_retries_stalled_playback(failed_first=False)
+
+    def test_failed_then_successful_refresh_retries_stalled_playback_once(self):
+        self.exercise_refresh_retries_stalled_playback(failed_first=True)
+
+    def pin_next_refresh(self):
+        bounds = {
+            f"through_{bound}_seq": int(self.panel.get_attribute(f"data-through-{bound}-seq"))
+            for bound in ("event", "review")
+        }
+
+        def pin_refresh(route):
+            route.fulfill(response=route.fetch(url=route.request.url + "".join(
+                f"&{key}={value}" for key, value in bounds.items()
+            )))
+
+        self.reviewer.route("**/history/list?*", pin_refresh, times=1)
+        return bounds
+
+    def test_failed_detail_retry_keeps_playback_and_timeline_for_the_same_cut(self):
+        self.first_edit()
+        self.rows.first.click()
+        seek = self.panel.get_by_label("Playback time")
+        expect(seek).to_have_attribute("aria-valuetext", "Revision 1")
+        details_loading = self.panel.get_by_text("history details…", exact=False)
+        expect(details_loading).to_have_count(0)
+        bounds = self.pin_next_refresh()
+        self.reviewer.route("**/history/analytics?*", lambda route: route.fulfill(status=503), times=1)
+        self.reviewer.route("**/history/review?*", lambda route: route.fulfill(status=503), times=1)
+        self.reviewer.route("**/history/revisions?*", lambda route: route.fulfill(status=503), times=1)
+        with self.reviewer.expect_response("**/history/list?*") as reply:
+            with self.reviewer.expect_response("**/history/revisions?*") as retry:
+                self.button("Refresh").click()
+        self.assertEqual(reply.value.status, 200)
+        self.assertEqual({key: reply.value.json()[key] for key in bounds}, bounds)
+        self.assertEqual(retry.value.status, 503)
+        expect(details_loading).to_have_count(0)
+        expect(self.button("Play")).to_be_visible()
+        expect(seek).to_have_attribute("aria-valuetext", "Revision 1")
+        expect(self.timeline).to_have_attribute("data-last-revision", "1")
+        expect(self.panel.get_by_text("Unavailable:", exact=False)).to_have_count(0)
+
+    def test_refresh_retries_failed_playback_continuation_for_the_same_cut(self):
+        self.reviewer.route("**/history/revisions?*", lambda route: route.fulfill(
+            response=route.fetch(url=route.request.url + "&limit=2")
+        ))
+        self.first_edit()
+        self.editor.press("End")
+        self.editor.press_sequentially("wxyz")
+        expect(self.timeline).to_have_attribute("data-last-revision", "5")
+        self.panel.get_by_label("History detail").press("End")
+        continuation = re.compile(r"/history/revisions\?.*&after_revision=2$")
+        self.reviewer.route(continuation, lambda route: route.fulfill(status=503), times=1)
+        self.panel.locator('[data-history-key="5"]').click()
+        expect(self.reviewer.get_by_label("Historical code")).to_have_text("onewxyz")
+        failure = self.panel.get_by_text("Unavailable: Older playback revisions", exact=False)
+        expect(failure).to_be_visible()
+        seek = self.panel.get_by_label("Playback time")
+        expect(seek).to_have_count(0)
+        self.pin_next_refresh()
+        with self.reviewer.expect_response(continuation, timeout=5000) as retry:
+            self.button("Refresh").click()
+        self.assertEqual(retry.value.status, 200)
+        expect(failure).to_have_count(0)
+        expect(seek).to_have_attribute("aria-valuetext", "Revision 5")
+
+    def test_completed_output_can_wait_for_the_selected_document(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Completed")
+        held = self.hold_response("**/history/revisions/0?*")
+        with self.reviewer.expect_response("**/history/feed?*") as reply:
+            card.click()
+        self.assertIn("hello", reply.value.text())
+        response = self.wait_for_held_response(held)
+        historical = self.reviewer.get_by_label("Historical code")
+        try:
+            expect(historical).to_have_count(0)
+            expect(self.reviewer.get_by_label("Standard output")).to_have_count(0)
+        finally:
+            release_history_response(response)
+        expect(historical).to_be_visible()
+        expect(self.reviewer.get_by_label("Standard output")).to_have_text("hello")
 
     def test_metric_survives_live_update(self):
         self.first_edit()
@@ -434,6 +624,7 @@ class ReviewLive(unittest.TestCase):
                 for query in windows
             }
             self.assertTrue(windows)
+            self.assertTrue(all("list_version" not in query for query in windows))
             self.assertEqual(len(windows), len(cuts), requests)
             self.assertEqual(len(requests), 2 * len(cuts), requests)
             print(f"Revision {head}: {before} → {anchor()}, two list requests per cut", flush=True)
@@ -472,6 +663,19 @@ class ReviewLive(unittest.TestCase):
         self.assertEqual(after["key"], before["key"])
         self.assertLessEqual(abs(after["offset"] - before["offset"]), 3)
         print(f"Note outside the filter: retained {len(keys)} rows and anchor {after}", flush=True)
+        with self.reviewer.expect_response(
+            lambda reply: "/history/list?" in reply.url and "after_item=" in reply.url
+        ) as more:
+            self.button("Load more").click()
+        query = parse_qs(urlparse(more.value.url).query)
+        self.assertNotIn("list_version", query)
+        self.assertEqual(query["after_item"], [str(len(keys))])
+        expect(self.rows).to_have_count(min(head, len(keys) + 50))
+        extended = self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))")
+        self.assertEqual(extended, list(range(head, head - len(extended), -1)))
+        self.editor.press("z")
+        expect(self.rows.first).to_contain_text(f"Revision {head + 1} ", timeout=15000)
+
 
     @staticmethod
     def record_revision_list(request, requests):

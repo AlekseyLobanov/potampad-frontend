@@ -454,6 +454,7 @@ export class HistoryModel {
     const listed = summaries.find((item) => item.run_id === run.run_id);
     let feedPending = true;
     let pendingShown = false;
+    let readyOutput: HistoryRun | undefined;
 
     const publish = (candidate: HistoryRun, pending: boolean) => {
       const shown = this.shown;
@@ -501,8 +502,15 @@ export class HistoryModel {
     const readOutput = async () => {
       try {
         const output = await readRun(run, cut.through_event_seq, signal);
+        if (
+          !signal.aborted &&
+          output?.result &&
+          output.run_id === run.run_id &&
+          output.finished_at
+        )
+          readyOutput = output;
         if ((await selecting) === false) return;
-        if (output?.result && !signal.aborted) publish(output, false);
+        if (readyOutput) publish(readyOutput, false);
       } finally {
         feedPending = false;
         await selecting;
@@ -516,7 +524,7 @@ export class HistoryModel {
           ? run
           : await this.services.readRunSummary?.(run, cut, signal));
       if ((await selecting) === false) return;
-      if (summary) publish(summary, feedPending);
+      if (summary && !readyOutput) publish(summary, feedPending);
     };
 
     try {

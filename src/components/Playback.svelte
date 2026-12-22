@@ -50,6 +50,11 @@
     pausePlayback();
   }
 
+  export async function retryOlderRevisions() {
+    if (showSeek && revision && !selectedPoint) await prepare(revision);
+    else await loadMore?.();
+  }
+
   function pausePlayback() {
     if (loading) cancelSelection();
     pause();

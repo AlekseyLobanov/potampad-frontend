@@ -74,18 +74,36 @@ export function reviewItemKey(item: ReviewItem): string {
   }
 }
 
+// A continuation or window can inherit the version only from the same
+// pinned list query. Filter and detail changes always request a new version.
+export function inheritReviewListVersion(
+  reference: ReviewPage,
+  next: ReviewPage,
+): ReviewPage {
+  if (
+    !sameReviewCut(reference, next) ||
+    (reference.list_version &&
+      next.list_version &&
+      reference.list_version !== next.list_version)
+  )
+    throw new Error('Review page changed cuts or list version');
+  return next.list_version || !reference.list_version
+    ? next
+    : { ...next, list_version: reference.list_version };
+}
+
 // Join adjacent or overlapping ranges from a single pinned, filtered list.
 export function joinReviewPages(
   first: ReviewPage,
   second: ReviewPage,
 ): ReviewPage {
   const overlap = first.next - (second.next - second.items.length);
-  if (!sameReviewCut(first, second) || overlap < 0)
-    throw new Error('Review pages are not contiguous');
+  if (overlap < 0) throw new Error('Review pages are not contiguous');
+  const following = inheritReviewListVersion(first, second);
   return second.next <= first.next
     ? first
     : {
-        ...second,
+        ...following,
         items: [...first.items, ...second.items.slice(overlap)],
       };
 }

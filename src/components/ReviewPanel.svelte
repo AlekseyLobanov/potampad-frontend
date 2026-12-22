@@ -15,6 +15,7 @@
   import {
     editRange,
     joinReviewPages,
+    inheritReviewListVersion,
     rebaseReviewPage,
     reviewItemKey as itemKey,
     ReviewDetailsQueue,
@@ -143,6 +144,7 @@
   let playbackFailure = $state(false);
   let playbackRequest: AbortController | undefined;
   let displayedChart: TimelineData | undefined;
+  let displayedRuns: HistoryRun[] | undefined;
   let listRequest: AbortController | undefined;
   let selectionGeneration = 0;
   let playback = $state<ReturnType<typeof Playback>>();
@@ -340,10 +342,10 @@
       if (mode === 'final') {
         detailsQueue.cancel();
         loadingExtras = false;
+        playbackRequest?.abort();
+        playbackFailure = false;
       }
       playback?.stop();
-      playbackRequest?.abort();
-      playbackFailure = false;
     }
     busy = true;
     failure = '';
@@ -352,7 +354,7 @@
       const cursor = mode === 'more' ? (older ?? page) : page;
       const pinned = mode === 'filter' || append ? cursor : undefined;
       const query = reviewListQuery(detail, filter, pinned, append, author);
-      query.set('list_version', 'true');
+      if (!append) query.set('list_version', 'true');
       const first = await reviewList(alias, signal, query);
       if (!current() || (mode === 'auto' && !isLive)) return;
       if (
@@ -389,12 +391,10 @@
           author,
         );
         windowQuery.set('anchor_item', anchor.key);
-        windowQuery.set('list_version', 'true');
         const result = await reviewList(alias, signal, windowQuery);
         if (!current() || !isLive) return;
-        if (!sameReviewCut(first, result))
-          throw new Error('Review window changed cuts');
-        if (result.anchor_found) window = result;
+        const pinnedWindow = inheritReviewListVersion(first, result);
+        if (pinnedWindow.anchor_found) window = pinnedWindow;
         if (reviewContent.scrollTop !== anchor.scrollTop) {
           // The reader moved while the window was loading. Try again on the next poll.
           return;
@@ -442,9 +442,15 @@
         ) {
           if (!isLive) selectedDetails = first;
           extrasTask =
-            mode === 'auto'
-              ? detailsQueue.offer(first, true)
+            mode === 'auto' || mode === 'refresh'
+              ? detailsQueue.offer(first, mode === 'auto')
               : detailsQueue.pin(first);
+          if (
+            mode === 'refresh' &&
+            playbackFailure &&
+            sameReviewCut(playbackCut, first)
+          )
+            void playback?.retryOlderRevisions();
         } else if (selectedDetails) {
           pinDetails(selectedDetails);
         }
@@ -501,26 +507,38 @@
       if (!sameReviewCut(result, cut)) throw new Error('Review cut changed');
       return result;
     });
-    const [, playback, review] = await Promise.allSettled([
+    const [, playbackResult, review] = await Promise.allSettled([
       chartTask,
       playbackTask,
       reviewTask,
     ]);
     if (!current()) return;
     settledDetails = cut;
-    extra = review.status === 'fulfilled' ? review.value : undefined;
+    if (review.status === 'fulfilled') extra = review.value;
+    else if (!sameReviewCut(extra, cut)) extra = undefined;
+
+    // A retry can only replace data from another cut or fill missing data.
+    // Keep already loaded playback pages and successful details for this cut.
+    if (sameReviewCut(chartCut, cut)) {
+      chart ??= displayedChart;
+      runs ??= displayedRuns;
+    }
     displayedChart = chart;
+    displayedRuns = runs;
     chartCut = chart ? cut : undefined;
     markers = chart?.markers ?? [];
     showTimeline(chart, runs ?? [], chart ? extra : undefined, chartCut);
-    showPlayback(
-      playback.status === 'fulfilled' ? playback.value : undefined,
-      cut,
-    );
+    if (!playbackPage || !sameReviewCut(playbackCut, cut))
+      showPlayback(
+        playbackResult.status === 'fulfilled'
+          ? playbackResult.value
+          : undefined,
+        cut,
+      );
     partialFailure = reviewExtrasFailures(
       chart !== undefined,
-      playback.status === 'fulfilled',
-      review.status === 'fulfilled',
+      playbackPage !== undefined,
+      extra !== undefined,
       runs !== undefined,
     );
     loadingExtras = false;

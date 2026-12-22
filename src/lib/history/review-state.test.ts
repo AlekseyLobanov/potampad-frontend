@@ -5,6 +5,7 @@ import {
   needsFinalReview,
   editRange,
   joinReviewPages,
+  inheritReviewListVersion,
   rebaseReviewPage,
   reviewItemKey,
   ReviewDetailsQueue,
@@ -136,7 +137,7 @@ it('joins pages using their positions on the same pair of journal boundaries', (
     'not contiguous',
   );
   expect(() => joinReviewPages(page, { ...overlap, ...cut(5, 6) })).toThrow(
-    'not contiguous',
+    'changed cuts',
   );
 });
 
@@ -360,4 +361,68 @@ it('rebases retained ranges only on server confirmation of all filtered rows', (
   expect(
     rebaseReviewPage(page, { ...newHead, list_version: undefined }),
   ).toBeUndefined();
+});
+
+it('forces a same-cut Refresh while selecting that cut reuses the active task', async () => {
+  const { queue, requests, completed } = delayedDetails();
+  const active = queue.offer(cut(1), true);
+  expect(queue.pin(cut(1))).toBe(active);
+  expect(requests).toHaveLength(1);
+  queue.offer(cut(2), true);
+  expect(requests).toHaveLength(1);
+
+  const refresh = queue.offer(cut(1), false);
+  expect(requests).toHaveLength(2);
+  expect(requests[0].signal.aborted).toBe(true);
+  expect(requests[1].signal.aborted).toBe(false);
+  requests[1].release();
+  await refresh;
+
+  const live = queue.offer(cut(3), true);
+  requests[0].release();
+  await active;
+  expect(queue.pin(cut(3))).toBe(live);
+  requests[2].release();
+  await live;
+  expect(completed).toEqual([cut(1), cut(3)]);
+});
+
+it('carries list versions through pinned ranges and revalidates the full projection on a new Live cut', () => {
+  const item: ReviewItem = {
+    kind: 'note',
+    note,
+    recorded_at: time,
+    event_seq: 5,
+  };
+  const head: ReviewPage = {
+    ...cut(5, 1),
+    items: [item],
+    next: 1,
+    has_more: true,
+    list_version: 'sam-revisions',
+  };
+  const continuation = { ...head, next: 2, list_version: undefined };
+  const longer = joinReviewPages(head, continuation);
+  expect(longer.list_version).toBe(head.list_version);
+  expect(longer.items).toHaveLength(2);
+  const window = inheritReviewListVersion(head, { ...continuation, next: 7 });
+  expect(window.list_version).toBe(head.list_version);
+  for (const updatedCut of [cut(5, 2), cut(6, 1)]) {
+    expect(() =>
+      inheritReviewListVersion(head, { ...window, ...updatedCut }),
+    ).toThrow('changed cuts');
+    expect(rebaseReviewPage(longer, { ...head, ...updatedCut })?.items).toBe(
+      longer.items,
+    );
+    expect(
+      rebaseReviewPage(longer, { ...continuation, ...updatedCut }),
+    ).toBeUndefined();
+  }
+  for (const version of ['alex-revisions', 'sam-groups']) {
+    const changedQuery = { ...head, list_version: version };
+    expect(rebaseReviewPage(longer, changedQuery)).toBeUndefined();
+    expect(() => inheritReviewListVersion(longer, changedQuery)).toThrow(
+      'list version',
+    );
+  }
 });
