@@ -63,7 +63,7 @@ def release_snapshot(page):
 
 def test_rename(browser, base, observer_mode, author_mode):
     transports = TransportBrowser(browser, observer_mode, author_mode)
-    observer, author, endpoint, headers = open_room(transports, base)
+    observer, author, endpoint, headers, _ = open_room(transports, base)
     try:
         # A second tab shares Sam's session, while a second Sam joins independently.
         tab = author.context.new_page()

@@ -50,6 +50,7 @@ export interface HistoryRun {
   started_at: string;
   finished_at: string | null;
   result: RecordedRun | null;
+  status?: RecordedRun['status'];
 }
 
 type FeedItem =
@@ -121,6 +122,12 @@ export interface ReviewNote {
   text: string;
   before?: string;
 }
+
+export type ReviewNoteDraft = { text: string } & (
+  | { kind: 'live' }
+  | { kind: 'revision'; revision: number; event?: number }
+  | { kind: 'edit'; original: ReviewNote }
+);
 
 export interface ContextInterval {
   id: string;
@@ -216,7 +223,7 @@ export function reviewListQuery(
   more = false,
   author = '',
 ): URLSearchParams {
-  const query = new URLSearchParams({ detail });
+  const query = new URLSearchParams({ detail, compact_runs: 'true' });
   if (filter) query.set('kind', filter);
   if (author) query.set('author', author);
   if (page) {
@@ -298,6 +305,11 @@ interface HistoryServices {
     atEvent?: number,
   ): Promise<RoomDocument>;
   close(signal: AbortSignal): Promise<ClosedRoom>;
+  readRun?(
+    run: HistoryRun,
+    through: number,
+    signal: AbortSignal,
+  ): Promise<HistoryRun | undefined>;
 }
 
 export function historyServices(alias: string): HistoryServices {
@@ -329,6 +341,7 @@ export class HistoryModel {
   private closing?: Promise<ClosedRoom>;
   private shown?: HistoryRevision;
   private requestedRun?: HistoryRun;
+  private readonly completedRuns = new Map<string, HistoryRun>();
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -344,14 +357,40 @@ export class HistoryModel {
     return this.select(revision, undefined, atEvent);
   }
 
-  selectRun(run: HistoryRun): Promise<boolean> {
-    return this.select(run.revision, run);
+  selectRun(run: HistoryRun, through?: number): Promise<boolean> {
+    return this.select(run.revision, run, undefined, through);
+  }
+
+  private async loadRunOutput(
+    run: HistoryRun | undefined,
+    through: number | undefined,
+    signal: AbortSignal,
+  ) {
+    if (
+      !run?.status ||
+      run.result ||
+      through === undefined ||
+      !this.services.readRun
+    )
+      return run;
+    const cached = this.completedRuns.get(run.run_id);
+    if (cached?.finished_at === run.finished_at) return cached;
+    const loaded = await this.services.readRun(run, through, signal);
+    if (!loaded?.result || loaded.finished_at !== run.finished_at)
+      throw new Error('Missing execution output for this history version');
+    if (!signal.aborted) {
+      this.completedRuns.set(run.run_id, loaded);
+      if (this.completedRuns.size > 16)
+        this.completedRuns.delete(this.completedRuns.keys().next().value!);
+    }
+    return loaded;
   }
 
   private async select(
     revision: number,
     run?: HistoryRun,
     anchor?: number,
+    through?: number,
   ): Promise<boolean> {
     if (
       !Number.isSafeInteger(revision) ||
@@ -367,17 +406,20 @@ export class HistoryModel {
     const atEvent = run?.start_seq ?? anchor;
     this.show({ kind: 'loading', revision, document: this.shown?.document });
     try {
-      const document = await (atEvent === undefined
-        ? this.services.read(revision, signal)
-        : this.services.read(revision, signal, atEvent));
+      const [document, resolvedRun] = await Promise.all([
+        atEvent === undefined
+          ? this.services.read(revision, signal)
+          : this.services.read(revision, signal, atEvent),
+        this.loadRunOutput(run, through, signal),
+      ]);
       if (signal.aborted) return false;
       if (
         document.revision !== revision ||
         (atEvent !== undefined && document.event_seq !== atEvent)
       )
         throw new Error('Unexpected history revision');
-      this.shown = run
-        ? { kind: 'revision', document, run }
+      this.shown = resolvedRun
+        ? { kind: 'revision', document, run: resolvedRun }
         : { kind: 'revision', document };
       this.show(this.shown);
       return true;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { request, roomEndpoint } from '../lib/api';
+  import { ApiError, request, roomEndpoint } from '../lib/api';
 
   interface Chunk {
     type: 'equal' | 'insert' | 'delete';
@@ -50,8 +50,14 @@
         { signal: lifetime.signal },
       );
       if (!lifetime.signal.aborted) chunks = result.chunks;
-    } catch {
-      if (!lifetime.signal.aborted) failure = 'Diff is unavailable.';
+    } catch (error) {
+      if (!lifetime.signal.aborted)
+        failure =
+          error instanceof ApiError &&
+          error.status === 404 &&
+          through !== undefined
+            ? 'This revision is outside the current history. Refresh to include recent edits.'
+            : 'Diff is unavailable.';
     } finally {
       busy = false;
     }

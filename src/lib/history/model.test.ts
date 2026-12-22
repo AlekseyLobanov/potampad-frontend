@@ -291,6 +291,53 @@ describe('history isolation', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(liveDraft.text).toBe('not yet acknowledged');
   });
+
+  it('hydrates finished summaries once and does not expose their output at an older cut', async () => {
+    const pending = recordedRun('summary', 3);
+    const summary: HistoryRun = {
+      ...pending,
+      finished_at: '2026-12-19T10:00:02Z',
+      status: 'completed',
+    };
+    const full: HistoryRun = {
+      ...summary,
+      result: {
+        run_id: summary.run_id,
+        status: 'completed',
+        stdout: 'output',
+        stderr: '',
+        duration_ms: 2,
+      },
+    };
+    const readRun = vi.fn().mockResolvedValue(full);
+    const show = vi.fn();
+    const model = new HistoryModel(
+      {
+        read: async () => runDocument(summary),
+        readRun,
+        close: async () => closed,
+      },
+      show,
+    );
+    expect(await model.selectRun(summary, 4)).toBe(true);
+    expect(await model.selectRun(summary, 5)).toBe(true);
+    expect(readRun).toHaveBeenCalledExactlyOnceWith(
+      summary,
+      4,
+      expect.any(AbortSignal),
+    );
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: runDocument(summary),
+      run: full,
+    });
+    expect(await model.selectRun(pending, 3)).toBe(true);
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: runDocument(summary),
+      run: pending,
+    });
+  });
 });
 
 it('pins both cuts when changing detail and uses the next cursor only on load more', () => {
@@ -299,6 +346,7 @@ it('pins both cuts when changing detail and uses the next cursor only on load mo
   expect(Object.fromEntries(changed)).toEqual({
     detail: 'revisions',
     kind: 'run',
+    compact_runs: 'true',
     through_event_seq: '42',
     through_review_seq: '7',
   });

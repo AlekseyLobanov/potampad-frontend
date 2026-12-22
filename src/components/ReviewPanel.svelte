@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
   import { runStatusLabels } from '../lib/execution/model';
   import Diff from './Diff.svelte';
@@ -12,6 +12,12 @@
     timelineData,
     type TimelineData,
   } from '../lib/history/timeline';
+  import {
+    loadReviewPageDepth,
+    noteMutation,
+    reviewAuthorOptions,
+    reviewExtrasFailures,
+  } from '../lib/history/review-state';
   import { exportHistory } from '../lib/history/download';
   import {
     authorLabel,
@@ -22,6 +28,7 @@
     type ReviewData,
     type ReviewItem,
     type ReviewNote,
+    type ReviewNoteDraft,
     historyRevisions,
     reviewList,
     reviewListQuery,
@@ -48,6 +55,11 @@
     showTimeline,
     showClock,
     isLive,
+    finalEvent,
+    atFinal,
+    noteDraft = $bindable(),
+    noteFocus = 0,
+    addLiveNote,
     canWriteNotes,
     canCreateNote,
   }: {
@@ -59,7 +71,10 @@
     reviewReset: number;
     authors: ReadonlyMap<string, string>;
     select: (revision: number, atEvent?: number) => Promise<boolean>;
-    selectRun: (run: HistoryRun) => Promise<boolean>;
+    selectRun: (
+      run: HistoryRun,
+      through: number | undefined,
+    ) => Promise<boolean>;
     cancelSelection: () => void;
     live: () => void;
     hide: () => void;
@@ -70,6 +85,11 @@
     ) => void;
     showClock: (status: ReviewStatus) => void;
     isLive: boolean;
+    finalEvent?: number;
+    atFinal: boolean;
+    noteDraft?: ReviewNoteDraft;
+    noteFocus?: number;
+    addLiveNote?: () => void;
     canWriteNotes: boolean;
     canCreateNote: boolean;
   } = $props();
@@ -90,8 +110,18 @@
   let markers = $state.raw<TimelineData['markers']>([]);
   let filter = $state<ReviewFilter>('');
   let selected = $state<{ first_revision: number; last_revision: number }>();
+  const currentGroup = $derived(
+    selected &&
+      revision !== undefined &&
+      revision >= selected.first_revision &&
+      revision <= selected.last_revision
+      ? selected
+      : undefined,
+  );
   let busy = $state(false);
   let failure = $state('');
+  let partialFailure = $state('');
+  let reviewContent: HTMLDivElement;
   let author = $state('');
   let loadedFilter = {
     detail: 'episodes' as HistoryDetail,
@@ -103,47 +133,11 @@
   let exporting = $state(false);
   let exportError = $state('');
   let extra = $state.raw<ReviewData>();
-  let draft = $state('');
   let writing = $state(false);
-  let creating = $state(false);
-  let draftAnchor = $state<{ revision: number; event?: number }>();
-  let editing = $state<ReviewNote>();
+  let noteInput = $state<HTMLTextAreaElement>();
   let noteError = $state('');
   let noteConflict = $state(false);
-  const authorOptions = $derived.by(() => {
-    const options = new Map(authors);
-    for (const item of items) {
-      if (item.kind === 'run') {
-        const { participant_id: id, author_display_name: name } = item.run;
-        options.set(id, authorLabel(id, name, options.get(id)));
-      } else if (item.kind === 'edit') {
-        const group =
-          item.episode ??
-          item.group ??
-          item.pending_group ??
-          item.revision_detail;
-        if (group) {
-          options.set(
-            group.author,
-            authorLabel(
-              group.author,
-              'author_display_name' in group
-                ? group.author_display_name
-                : undefined,
-              options.get(group.author),
-            ),
-          );
-        }
-      } else if (item.kind === 'context') {
-        options.set(item.interval.participant_id, item.interval.display_name);
-      } else if (item.kind === 'note') {
-        options.set(item.note.author_id, item.note.author_name);
-      } else if (item.kind === 'note_change') {
-        options.set(item.note.editor_id, item.note.editor_name);
-      }
-    }
-    return options;
-  });
+  const authorOptions = $derived(reviewAuthorOptions(authors, items));
   const points = $derived(
     revisions.map((item) => ({
       revision: item.revision,
@@ -189,6 +183,26 @@
     }
   }
 
+  $effect(() => {
+    if (
+      finalEvent !== undefined &&
+      page &&
+      page.through_event_seq < finalEvent &&
+      !busy &&
+      !writing &&
+      !failure
+    )
+      untrack(() => void load('refresh'));
+  });
+
+  function obsolete(mode: string, cut: number) {
+    return (
+      lifetime.signal.aborted ||
+      (mode === 'auto' && !isLive) ||
+      (finalEvent !== undefined && cut < finalEvent)
+    );
+  }
+
   async function load(
     mode: 'refresh' | 'filter' | 'more' | 'auto',
     afterWrite = false,
@@ -198,32 +212,86 @@
     failure = '';
     try {
       const pinned = mode === 'refresh' || mode === 'auto' ? undefined : page;
-      const result = await reviewList(
+      let result = await reviewList(
         alias,
         lifetime.signal,
         reviewListQuery(detail, filter, pinned, mode === 'more', author),
       );
       if (lifetime.signal.aborted) return;
+      const tail = items.at(-1);
+      const tailKey = tail && itemKey(tail);
+      const loaded =
+        mode === 'auto'
+          ? await loadReviewPageDepth(
+              result,
+              items.length,
+              (cursor) =>
+                reviewList(
+                  alias,
+                  lifetime.signal,
+                  reviewListQuery(detail, filter, cursor, true, author),
+                ),
+              tailKey ? (item) => itemKey(item) === tailKey : undefined,
+            )
+          : { page: result, items: result.items };
+      result = loaded.page;
       if (!pinned) {
         const through = result.through_event_seq;
-        const [chart, playback, additional] = await Promise.all([
+        const [chart, playback, additional] = await Promise.allSettled([
           timelineData(alias, lifetime.signal, through),
           historyRevisions(alias, lifetime.signal, through),
           reviewData(alias, lifetime.signal, result),
         ]);
-        if (lifetime.signal.aborted) return;
-        const timelineRuns = await loadTimelineRuns(chart, result);
-        if (lifetime.signal.aborted || (mode === 'auto' && !isLive)) return;
+        if (obsolete(mode, result.through_event_seq)) return;
+        const timelineRuns =
+          chart.status === 'fulfilled'
+            ? await loadTimelineRuns(chart.value, result).catch(() => undefined)
+            : undefined;
+        if (obsolete(mode, result.through_event_seq)) return;
         resetKey++;
-        playbackPage = playback;
-        revisions = playback.revisions;
-        markers = chart.markers;
-        extra = additional;
-        showTimeline(chart, timelineRuns, additional);
+        playbackPage =
+          playback.status === 'fulfilled' ? playback.value : undefined;
+        revisions = playbackPage?.revisions ?? [];
+        markers = chart.status === 'fulfilled' ? chart.value.markers : [];
+        extra =
+          additional.status === 'fulfilled' ? additional.value : undefined;
+        partialFailure = reviewExtrasFailures(
+          chart.status === 'fulfilled',
+          playback.status === 'fulfilled',
+          additional.status === 'fulfilled',
+          timelineRuns !== undefined,
+        );
+        showTimeline(
+          chart.status === 'fulfilled' ? chart.value : undefined,
+          timelineRuns ?? [],
+          extra,
+        );
       }
+      if (obsolete(mode, result.through_event_seq)) return;
+      const anchor =
+        mode === 'auto' && reviewContent?.scrollTop > 0
+          ? [
+              ...reviewContent.querySelectorAll<HTMLElement>(
+                '[data-history-key]',
+              ),
+            ].find(
+              (row) =>
+                row.getBoundingClientRect().bottom >
+                reviewContent.getBoundingClientRect().top,
+            )
+          : undefined;
+      const anchorTop = anchor?.getBoundingClientRect().top;
       loadedFilter = { detail, filter, author };
       page = result;
-      items = mode === 'more' ? [...items, ...result.items] : result.items;
+      items = mode === 'more' ? [...items, ...loaded.items] : loaded.items;
+      if (anchor?.dataset.historyKey && anchorTop !== undefined) {
+        await tick();
+        const key = CSS.escape(anchor.dataset.historyKey);
+        const row = reviewContent?.querySelector(`[data-history-key="${key}"]`);
+        if (row)
+          reviewContent.scrollTop +=
+            row.getBoundingClientRect().top - anchorTop;
+      }
     } catch {
       if (!lifetime.signal.aborted && mode !== 'auto') {
         ({ detail, filter, author } = loadedFilter);
@@ -293,7 +361,7 @@
     selected = undefined;
     showDiff = false;
     resetKey++;
-    void selectRun(run);
+    void selectRun(run, page?.through_event_seq);
   }
 
   function viewLive() {
@@ -309,8 +377,9 @@
   function itemKey(item: ReviewItem): string {
     if (item.kind === 'run') return item.run.run_id;
     if (item.kind === 'context') return item.interval.id;
-    if (item.kind === 'note' || item.kind === 'note_change')
-      return `${item.kind}-${item.note.review_seq}`;
+    if (item.kind === 'note') return `note-${item.note.id}`;
+    if (item.kind === 'note_change')
+      return `note_change-${item.note.review_seq}`;
     return String(
       (item.episode ?? item.group ?? item.pending_group)?.first_revision ??
         item.revision_detail?.revision,
@@ -319,47 +388,45 @@
 
   function startNote(note: ReviewNote | undefined = undefined) {
     if (busy || writing) return;
-    if (!note && (!canCreateNote || revision === undefined)) return;
-    draftAnchor =
-      revision === undefined ? undefined : { revision, event: selectedEvent };
+    if (noteDraft) {
+      noteInput?.focus();
+      return;
+    }
     noteError = '';
     noteConflict = false;
-    creating = !note;
-    editing = note;
-    draft = note?.text ?? '';
+    if (note) noteDraft = { kind: 'edit', original: note, text: note.text };
+    else if (canCreateNote && revision !== undefined)
+      noteDraft = {
+        kind: 'revision',
+        revision,
+        event: selectedEvent,
+        text: '',
+      };
   }
 
   async function saveNote(event: SubmitEvent) {
     event.preventDefault();
+    const draft = noteDraft;
     if (
       writing ||
       busy ||
-      !draft.trim() ||
-      (creating && (closed || !draftAnchor))
+      noteConflict ||
+      !draft?.text.trim() ||
+      (draft.kind !== 'edit' && closed)
     )
       return;
     writing = true;
     noteError = '';
     const base = `${roomEndpoint(alias)}/history/notes`;
-    const note = editing;
+    const mutation = noteMutation(draft);
     try {
-      await request(note ? `${base}/${note.id}` : base, {
-        method: note ? 'PATCH' : 'POST',
+      await request(base + mutation.path, {
+        method: mutation.method,
         signal: lifetime.signal,
-        ...jsonBody(
-          note
-            ? { text: draft, expected_version: note.version }
-            : {
-                text: draft,
-                revision: draftAnchor?.revision,
-                event_seq: draftAnchor?.event,
-              },
-        ),
+        ...jsonBody(mutation.body),
       });
       if (lifetime.signal.aborted) return;
-      creating = false;
-      editing = undefined;
-      draft = '';
+      noteDraft = undefined;
       await load('refresh', true);
     } catch (error) {
       if (lifetime.signal.aborted) return;
@@ -374,20 +441,30 @@
   }
 
   async function updateDraftVersion() {
-    const id = editing?.id;
+    const draft = noteDraft;
+    if (draft?.kind !== 'edit') return;
     await load('refresh');
-    const latest = extra?.notes.find((note) => note.id === id);
+    const latest = extra?.notes.find((note) => note.id === draft.original.id);
     if (
       latest &&
-      editing &&
-      editing.id === id &&
-      latest.version !== editing.version
+      noteDraft === draft &&
+      latest.version !== draft.original.version
     ) {
-      editing = latest;
+      draft.original = latest;
       noteConflict = false;
       noteError = '';
     }
   }
+
+  function cancelNote() {
+    noteDraft = undefined;
+    noteConflict = false;
+    noteError = '';
+  }
+
+  $effect(() => {
+    if (noteFocus >= 0) noteInput?.focus();
+  });
 
   async function download() {
     if (exporting) return;
@@ -429,6 +506,11 @@
       />
       <span class="detail-name">{detailLabels[details.indexOf(detail)]}</span>
     </label>
+    {#if addLiveNote}
+      <button type="button" class="primary" onclick={addLiveNote}
+        >Add note</button
+      >
+    {/if}
     {#if canWriteNotes && canCreateNote && !closed && revision !== undefined}
       <button
         type="button"
@@ -442,6 +524,7 @@
       class="ghost icon-button close-history"
       aria-label="Hide history"
       title="Hide history"
+      disabled={writing}
       onclick={hide}
     >
       <svg
@@ -457,11 +540,13 @@
       </svg>
     </button>
   </div>
-  <div class="review-actions">
-    <button class="ghost" type="button" onclick={viewLive}
-      >{closed ? 'Final' : 'Live'}</button
-    >
-  </div>
+  {#if closed ? !atFinal : !isLive}
+    <div class="review-actions">
+      <button class="ghost" type="button" onclick={viewLive}
+        >{closed ? 'Final' : 'Live'}</button
+      >
+    </div>
+  {/if}
   {#if selected && revision !== undefined && revision >= selected.first_revision && revision <= selected.last_revision}
     <div class="review-navigation">
       <button
@@ -477,7 +562,7 @@
       >
     </div>
   {/if}
-  <div class="review-content">
+  <div class="review-content" bind:this={reviewContent}>
     <Playback
       {points}
       {revision}
@@ -523,6 +608,7 @@
         {#if item.kind === 'run'}
           <button
             class="history-event"
+            data-history-key={itemKey(item)}
             type="button"
             aria-pressed={selectedRunID === item.run.run_id}
             onclick={() => chooseRun(item.run)}
@@ -535,8 +621,10 @@
                   item.run.author_display_name,
                 )}</strong
               ><small
-                >{item.run.result
-                  ? runStatusLabels[item.run.result.status]
+                >{(item.run.status ?? item.run.result?.status)
+                  ? runStatusLabels[
+                      (item.run.status ?? item.run.result?.status)!
+                    ]
                   : 'Running'} · Revision {item.run.revision}</small
               ></span
             >
@@ -545,7 +633,7 @@
             >
           </button>
         {:else if item.kind === 'note'}
-          <div class="history-event note">
+          <div class="history-event note" data-history-key={itemKey(item)}>
             {@render eventIcon('◆', 'note-icon')}
             <button
               type="button"
@@ -572,7 +660,7 @@
             </div>
           </div>
         {:else if item.kind === 'note_change'}
-          <div class="history-event note">
+          <div class="history-event note" data-history-key={itemKey(item)}>
             {@render eventIcon('✎', 'note-icon')}
             <span class="event-info">
               <strong>Note edited · {item.note.editor_name}</strong>
@@ -586,6 +674,7 @@
           {@const interval = item.interval}
           <div
             class="history-event"
+            data-history-key={itemKey(item)}
             style:--context-color={contextColor(interval.participant_id)}
           >
             {@render eventIcon(
@@ -611,6 +700,7 @@
           <button
             type="button"
             class="history-event"
+            data-history-key={itemKey(item)}
             aria-pressed={!selectedRunID &&
               revision !== undefined &&
               revision >= group.first_revision &&
@@ -635,6 +725,7 @@
           <button
             type="button"
             class="history-event"
+            data-history-key={itemKey(item)}
             aria-pressed={!selectedRunID && revision === entry.revision}
             onclick={() =>
               choose({
@@ -657,6 +748,7 @@
           {@const pending = item.pending_group}
           <button
             class="history-event"
+            data-history-key={itemKey(item)}
             type="button"
             onclick={() => choose(pending)}
           >
@@ -695,6 +787,9 @@
     {/if}
     {#if busy}<p role="status">Loading history…</p>{/if}
     {#if failure}<p role="alert">{failure}</p>{/if}
+    {#if partialFailure}<p role="status">
+        Unavailable: {partialFailure}. Refresh to retry.
+      </p>{/if}
     {#if exportError}<p role="alert">{exportError}</p>{/if}
     {#if page?.has_more}<button
         type="button"
@@ -702,27 +797,40 @@
         onclick={() => void load('more')}>Load more</button
       >{/if}
     {#if revision !== undefined && showDiff}
-      {#key `${revision}:${selected?.first_revision}:${page?.through_event_seq}`}
+      {#key `${revision}:${currentGroup?.first_revision}:${atFinal ? finalEvent : page?.through_event_seq}`}
         <Diff
           {alias}
           {revision}
-          firstRevision={selected?.first_revision}
-          through={page?.through_event_seq}
+          firstRevision={currentGroup?.first_revision}
+          through={atFinal ? finalEvent : page?.through_event_seq}
         />
       {/key}
     {/if}
   </div>
-  {#if creating || editing}
+  {#if noteDraft}
     <form class="note-form" onsubmit={saveNote}>
-      <label
-        >{editing
-          ? `Edit note · revision ${editing.revision}`
-          : `Add note · revision ${draftAnchor?.revision}`}
+      <label>
+        {noteDraft.kind === 'edit'
+          ? 'Edit note'
+          : noteDraft.kind === 'live'
+            ? 'Add note · Live'
+            : `Add note · revision ${noteDraft.revision}`}
         <textarea
-          bind:value={draft}
-          disabled={writing || busy}
+          bind:this={noteInput}
+          bind:value={noteDraft.text}
+          disabled={writing}
           maxlength="4096"
-          rows="3"
+          rows="1"
+          onkeydown={(event) => {
+            if (
+              event.key === 'Enter' &&
+              !event.shiftKey &&
+              !event.isComposing
+            ) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
         ></textarea>
       </label>
       {#if noteError}<p role="alert">{noteError}</p>{/if}
@@ -738,16 +846,11 @@
         disabled={writing ||
           busy ||
           noteConflict ||
-          !draft.trim() ||
-          (creating && closed)}>Save note</button
+          !noteDraft.text.trim() ||
+          (noteDraft.kind !== 'edit' && closed)}>Save note</button
       >
-      <button
-        type="button"
-        disabled={writing || busy}
-        onclick={() => {
-          creating = false;
-          editing = undefined;
-        }}>Cancel</button
+      <button type="button" disabled={writing} onclick={cancelNote}
+        >Cancel</button
       >
     </form>
   {/if}

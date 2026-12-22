@@ -7,6 +7,7 @@
   import Participants from '../components/Participants.svelte';
   import Timeline from '../components/Timeline.svelte';
   import type { ReviewStatus, TimelineData } from '../lib/history/timeline';
+  import { isFinalReview } from '../lib/history/review-state';
   import ReviewPanel from '../components/ReviewPanel.svelte';
   import ReviewerAccess from '../components/ReviewerAccess.svelte';
   import RoomMenu from '../components/RoomMenu.svelte';
@@ -48,6 +49,7 @@
     type HistoryView,
     type HistoryRun,
     type ReviewData,
+    type ReviewNoteDraft,
   } from '../lib/history/model';
   import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
@@ -138,11 +140,17 @@
   let peers = $state.raw<PresenceEntry[]>([]);
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
+  let noteDraft = $state<ReviewNoteDraft>();
+  let noteFocus = $state(0);
   let historyButton = $state<HTMLButtonElement>();
   let compactFinal = $state(false);
   let reviewReset = $state(0);
   let review = $state.raw<HistoryView>({ kind: 'live' });
   let finalVersion = $state<{ revision: number; event: number }>();
+  const atFinal = $derived(
+    room?.room.status === 'closed' &&
+      isFinalReview(review, finalVersion?.event),
+  );
   let loadingLastVersion = $state(false);
   let showClose = $state(false);
   let pendingBeforeClose = $state(false);
@@ -178,6 +186,8 @@
       read: (revision, signal, atEvent) =>
         historyServices(alias).read(revision, signal, atEvent),
       close: (signal) => historyServices(alias).close(signal),
+      readRun: (run, through, signal) =>
+        historyRunAt(alias, signal, through, run),
     },
     (value) => (review = value),
   );
@@ -563,6 +573,11 @@
         finalVersion.event,
       );
     else historyView.returnToLive();
+  }
+
+  function startLiveNote() {
+    noteDraft ??= { kind: 'live', text: '' };
+    noteFocus++;
   }
 
   async function hideHistory() {
@@ -989,6 +1004,11 @@
           <Timeline
             data={reviewTimeline}
             clock={reviewClock}
+            addNote={role === 'reviewer' &&
+            room.room.status === 'open' &&
+            review.kind === 'live'
+              ? startLiveNote
+              : undefined}
             showSeek={review.kind !== 'live'}
             revision={review.kind === 'revision'
               ? review.document.revision
@@ -1003,7 +1023,10 @@
             }}
             selectRun={(run) => {
               reviewReset++;
-              void historyView.selectRun(run);
+              void historyView.selectRun(
+                run,
+                reviewTimeline?.through_event_seq,
+              );
             }}
           />
         {/if}
@@ -1256,6 +1279,16 @@
         <ReviewPanel
           {alias}
           {reviewReset}
+          {atFinal}
+          {noteFocus}
+          addLiveNote={!reviewTimeline &&
+          role === 'reviewer' &&
+          room.room.status === 'open' &&
+          review.kind === 'live'
+            ? startLiveNote
+            : undefined}
+          bind:noteDraft
+          finalEvent={finalVersion?.event}
           isLive={review.kind === 'live' && room.room.status === 'open'}
           showClock={(status) =>
             (reviewClock = { status, receivedAt: performance.now() })}
@@ -1266,6 +1299,7 @@
             if (
               data &&
               previousRun &&
+              !previousRun.finished_at &&
               reviewTimeline?.through_event_seq !== data.through_event_seq
             ) {
               void historyRunAt(
@@ -1307,7 +1341,7 @@
             : undefined}
           select={(revision, event) =>
             historyView.selectRevision(revision, event)}
-          selectRun={(run) => historyView.selectRun(run)}
+          selectRun={(run, through) => historyView.selectRun(run, through)}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}
           hide={() => void hideHistory()}

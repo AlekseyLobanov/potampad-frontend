@@ -3,10 +3,27 @@ import type { ContextInterval } from './model';
 import {
   formatInterviewElapsed,
   hasNewReviewCut,
+  timelineBounds,
   timelineContextTracks,
   timelineTooltipPosition,
   type InterviewClock,
 } from './timeline';
+
+it('gives live notes a position before any edit or after the last edit', () => {
+  const first = '2026-12-22T13:00:00Z';
+  const last = '2026-12-22T13:01:00Z';
+  const at = '2026-12-22T13:02:00Z';
+  expect(timelineBounds(null, null, [{ anchor_at: at }])).toEqual({
+    first: Date.parse(at),
+    last: Date.parse(at),
+  });
+  expect(
+    timelineBounds(first, last, [{ anchor_at: at }, { anchor_at: '' }]),
+  ).toEqual({
+    first: Date.parse(first),
+    last: Date.parse(at),
+  });
+});
 
 it('positions a tooltip above its anchor only when there is room above it', () => {
   expect(

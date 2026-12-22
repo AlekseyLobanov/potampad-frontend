@@ -52,7 +52,7 @@ def check_history(page):
 
 
 def test_departure(browser, base):
-    reviewer, participant, endpoint, headers = open_room(browser, base)
+    reviewer, participant, endpoint, headers, _ = open_room(browser, base)
     try:
         path = reviewer.url
         grant = reviewer.request.post(endpoint + "/reviewer-links", headers=headers)
@@ -83,7 +83,8 @@ def test_departure(browser, base):
         check_history(reviewer)
         check_fresh_reviewer(browser, path, endpoint, headers, secret)
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
-        expect(reviewer.get_by_role("button", name="Final", exact=True)).to_be_visible()
+        expect(reviewer.get_by_label("Historical code")).to_be_visible()
+        expect(reviewer.get_by_role("button", name="Final", exact=True)).to_have_count(0)
         check_history(reviewer)
         check_fresh_reviewer(browser, path, endpoint, headers, secret, closed=True)
     finally:
@@ -100,7 +101,8 @@ def check_fresh_reviewer(browser, path, endpoint, headers, secret, closed=False)
         assert response.ok, response.status
         page.goto(path)
         if closed:
-            expect(page.get_by_role("button", name="Final", exact=True)).to_be_visible()
+            expect(page.get_by_text("Closed", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Final", exact=True)).to_have_count(0)
         check_history(page)
     finally:
         context.close()
@@ -143,7 +145,7 @@ def check_run(page, card, name, stdout, text):
 
 
 def test_same_revision(browser, base):
-    reviewer, participant, endpoint, headers = open_room(browser, base)
+    reviewer, participant, endpoint, headers, _ = open_room(browser, base)
     new_name = "Casey <猫>"
     try:
         # Keep the first run in progress while the author changes their current name.
@@ -179,8 +181,8 @@ def test_same_revision(browser, base):
         same_name_cards = panel.get_by_role("button", name=re.compile("^Run · " + re.escape(new_name)))
         expect(same_name_cards).to_have_count(2)
         check_run(reviewer, first_card, "Sam", "first", "")
-        check_run(reviewer, same_name_cards.first, new_name, "second", "")
-        check_run(reviewer, same_name_cards.last, new_name, "third", "pass # edited")
+        check_run(reviewer, same_name_cards.last, new_name, "second", "")
+        check_run(reviewer, same_name_cards.first, new_name, "third", "pass # edited")
 
         feed = reviewer.request.get(endpoint + "/history/feed?kind=run")
         assert feed.ok, feed.status
@@ -203,9 +205,10 @@ def test_same_revision(browser, base):
 
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
         final = panel.get_by_role("button", name="Final", exact=True)
-        expect(final).to_be_visible()
+        expect(reviewer.get_by_label("Historical code")).to_have_text("pass # edited")
+        expect(final).to_have_count(0)
         check_run(reviewer, first_card, "Sam", "first", "")
-        check_run(reviewer, same_name_cards.first, new_name, "second", "")
+        check_run(reviewer, same_name_cards.last, new_name, "second", "")
         final.click()
         expect(reviewer.get_by_label("Historical code")).to_have_text("pass # edited")
         expect(reviewer.get_by_label("Output", exact=True)).to_have_count(0)

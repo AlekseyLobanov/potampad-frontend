@@ -4,6 +4,7 @@
   import {
     formatInterviewElapsed,
     timelineContextTracks,
+    timelineBounds,
     timelineTooltipPosition,
     type InterviewClock,
     type TimelineData,
@@ -29,6 +30,7 @@
     revision,
     showSeek,
     clock,
+    addNote,
   }: {
     data: TimelineData;
     runs?: readonly HistoryRun[];
@@ -40,6 +42,7 @@
     revision?: number;
     showSeek: boolean;
     clock?: InterviewClock;
+    addNote?: () => void;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -55,12 +58,11 @@
     above: boolean;
   }>();
   let timer: ReturnType<typeof setTimeout>;
-  const first = $derived(
-    data.range_start_at ? Date.parse(data.range_start_at) : NaN,
+  const bounds = $derived(
+    timelineBounds(data.range_start_at, data.range_end_at, notes),
   );
-  const last = $derived(
-    data.range_end_at ? Date.parse(data.range_end_at) : NaN,
-  );
+  const first = $derived(bounds.first);
+  const last = $derived(bounds.last);
   const duration = $derived(
     Number.isFinite(first + last) ? Math.max(0, last - first) : 0,
   );
@@ -103,7 +105,7 @@
         key: `run-${run.run_id}`,
         at: Date.parse(run.started_at),
         symbol: '▶',
-        label: `Run · ${run.author_display_name ?? 'Participant'} · ${run.result ? runStatusLabels[run.result.status] : 'Running'}`,
+        label: `Run · ${run.author_display_name ?? 'Participant'} · ${(run.status ?? run.result?.status) ? runStatusLabels[(run.status ?? run.result?.status)!] : 'Running'}`,
         select: () => selectRun(run),
       })),
       ...notes.map((note) => ({
@@ -149,8 +151,12 @@
     data.size
       .map((point, index) => {
         const at = x(Date.parse(point.at));
-        if (!index) return `M${at},${y(point.char_count)}`;
-        return `H${at}V${y(point.char_count)}`;
+        const position = index
+          ? `H${at}V${y(point.char_count)}`
+          : `M${at},${y(point.char_count)}`;
+        return index === data.size.length - 1
+          ? `${position}H${x(last)}`
+          : position;
       })
       .join(' '),
   );
@@ -252,6 +258,15 @@
       <span class="metric-icon {metric}" aria-hidden="true"></span>
     </button>
     <span class="spacer"></span>
+    {#if addNote}
+      <button
+        type="button"
+        class="ghost add-note"
+        aria-label="Add note"
+        title="Add note"
+        onclick={addNote}><span aria-hidden="true">＋</span></button
+      >
+    {/if}
     <strong
       class="duration"
       aria-label="Interview duration"
@@ -456,6 +471,11 @@
     font-size: 11px;
     min-height: 22px;
     padding: 2px 6px;
+  }
+  .timeline-head .add-note {
+    font-weight: 700;
+    font-size: 15px;
+    min-width: 28px;
   }
   .metric {
     width: 52px;

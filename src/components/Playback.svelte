@@ -92,14 +92,30 @@
     else pause();
   }
 
-  function play() {
+  async function play() {
     if (!current) return;
-    const start =
-      !loadMore && sequence.points.at(-1)?.revision === current.revision
-        ? sequence.points[0]
-        : current;
     playing = true;
-    void render(start, ++run);
+    const key = ++run;
+    let start =
+      revision === 0
+        ? sequence.points[0]
+        : sequence.points.find((point) => point.revision === revision);
+    while (revision !== undefined && !start && loadMore) {
+      const count = sequence.points.length;
+      await loadMore();
+      await tick();
+      if (key !== run) return;
+      start = sequence.points.find((point) => point.revision === revision);
+      if (sequence.points.length === count) break;
+    }
+    if (revision !== undefined && !start) {
+      pause();
+      return;
+    }
+    start ??= current;
+    if (!loadMore && sequence.points.at(-1)?.revision === start.revision)
+      start = sequence.points[0];
+    void render(start, key);
   }
 
   function seek(event: Event & { currentTarget: HTMLInputElement }) {

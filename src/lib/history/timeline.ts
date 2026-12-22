@@ -1,5 +1,5 @@
 import { request, roomEndpoint } from '../api';
-import type { ContextInterval } from './model';
+import type { ContextInterval, ReviewNote } from './model';
 
 export function timelineTooltipPosition(
   rect: Pick<DOMRect, 'left' | 'width' | 'top' | 'bottom'>,
@@ -10,6 +10,22 @@ export function timelineTooltipPosition(
     y: above ? rect.top - 5 : rect.bottom + 5,
     above,
   };
+}
+
+export function timelineBounds(
+  start: string | null,
+  end: string | null,
+  notes: readonly Pick<ReviewNote, 'anchor_at'>[],
+): { first: number; last: number } {
+  let first = start ? Date.parse(start) : Infinity;
+  let last = end ? Date.parse(end) : -Infinity;
+  for (const note of notes) {
+    const at = Date.parse(note.anchor_at);
+    if (!Number.isFinite(at)) continue;
+    first = Math.min(first, at);
+    last = Math.max(last, at);
+  }
+  return { first, last };
 }
 
 interface ContextSegment {

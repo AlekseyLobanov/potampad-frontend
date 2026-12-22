@@ -125,8 +125,13 @@ def test_history(browser, base):
         ):
             participant.get_by_label("Syntax language").select_option("javascript")
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
-        expect(final).to_be_visible()
         expect(historical_code).to_have_text("print('final')")
+        expect(final).to_have_count(0)
+        history.get_by_role("button", name="Diff", exact=True).click()
+        diff = history.get_by_role("region", name="Revision diff")
+        diff.get_by_label("From").fill("0")
+        diff.get_by_role("button", name="Compare", exact=True).click()
+        expect(diff.locator("pre .insert")).to_have_text("print('final')")
         expect(stdout, "Closing must clear the previously selected run's stdout").to_have_count(0)
         expect(output).to_have_count(0)
         expect(card).to_have_attribute("aria-pressed", "false")
@@ -183,7 +188,7 @@ def test_history(browser, base):
                 }).format(new Date(stamp)))""", stamps,
             )
             assert localized == expected, (localized, expected)
-            expect(second_history.get_by_role("button", name="Final", exact=True)).to_be_visible()
+            expect(second_history.get_by_role("button", name="Final", exact=True)).to_have_count(0)
             second_history.get_by_role("button", name="Edit note", exact=True).click()
             second_history.get_by_label("Edit note", exact=False).fill("Reviewed after close")
             second_history.get_by_role("button", name="Save note", exact=True).click()
@@ -229,6 +234,7 @@ def test_live_review(browser, base):
         expect(reviewer.get_by_label("Code editor")).to_have_text("print('second')")
         expect(history.get_by_role("slider", name="Playback time")).to_have_count(0)
         expect(timeline.get_by_role("slider", name="Timeline revision")).to_have_count(0)
+        expect(history.get_by_role("button", name="Live", exact=True)).to_have_count(0)
         if registration.get("report_context"):
             reviewer.set_viewport_size({"width": 390, "height": 844})
             bar = timeline.get_by_role("button", name="Sam · Window unfocused", exact=False).last
@@ -273,6 +279,72 @@ def test_live_review(browser, base):
             "textContent", "print('second')"
         )
         print("history_run OK: candidate clock, automatic history and Live controls", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_live_note(browser, base):
+    reviewer, participant, endpoint, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        timeline = reviewer.get_by_role("region", name="History timeline")
+        add_note = timeline.get_by_role("button", name="Add note", exact=True)
+        expect(history.get_by_role("button", name="Live", exact=True)).to_have_count(0)
+        expect(participant.get_by_role("button", name="Add note", exact=True)).to_have_count(0)
+        add_note.click()
+        draft = history.get_by_label("Add note · Live")
+        expect(draft).to_be_focused()
+        text = "Candidate moved to the harder version"
+        draft.fill(text)
+        history.get_by_role("button", name="Hide history", exact=True).click()
+        reviewer.get_by_role("button", name="History", exact=True).click()
+        expect(draft).to_have_value(text)
+        expect(history.get_by_role("button", name="Save note", exact=True)).to_be_enabled()
+        with reviewer.expect_response(lambda r: r.url == endpoint + "/history/notes") as result:
+            draft.press("Enter")
+        assert result.value.status == 201, result.value.text()
+        note = result.value.json()
+        assert note["revision"] == 0
+        assert note["anchor_at"] == note["recorded_at"]
+        expect(history.get_by_text(text, exact=True)).to_be_visible()
+        expect(timeline.get_by_role("button", name="Review note · " + text)).to_be_visible()
+        expect(reviewer.get_by_label("Code editor")).to_be_editable()
+        expect(history.get_by_role("button", name="Live", exact=True)).to_have_count(0)
+        history.get_by_role("button", name="Hide history", exact=True).click()
+        reviewer.route("**/history/analytics*", lambda route: route.fulfill(status=503))
+        reviewer.get_by_role("button", name="History", exact=True).click()
+        expect(history.get_by_text(text, exact=True)).to_be_visible()
+        expect(history.get_by_text("Unavailable: Timeline", exact=False)).to_be_visible()
+        expect(history.get_by_role("button", name="Add note", exact=True)).to_be_visible()
+        print("history_run OK: live note before first edit and draft survives hiding history", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
+def test_paged_playback(browser, base):
+    reviewer, participant, _, _, _ = open_room(browser, base)
+    try:
+        editor = participant.get_by_label("Code editor")
+        editor.press_sequentially("x" * 105)
+        expect(reviewer.get_by_label("Code editor")).to_have_text("x" * 105)
+        history = reviewer.get_by_role("complementary", name="Room history")
+        history.get_by_role("slider", name="History detail").press("End")
+        history.get_by_role("button", name="Load more", exact=True).click()
+        oldest = history.get_by_role("button", name="Revision 6 · Sam", exact=False)
+        expect(oldest).to_be_visible()
+        editor.press_sequentially("y")
+        expect(history.get_by_role("button", name="Revision 106 · Sam", exact=False)).to_be_visible()
+        expect(oldest).to_be_visible()
+        history.get_by_role("button", name="Revision 104 · Sam", exact=False).click()
+        historical = reviewer.get_by_label("Historical code")
+        expect(historical).to_have_text("x" * 104)
+        with reviewer.expect_request(lambda request: "/history/revisions/" in request.url) as first:
+            history.get_by_role("button", name="Play", exact=True).click()
+        assert first.value.url.endswith("/104")
+        expect(historical).to_have_text("x" * 105 + "y")
+        print("history_run OK: Live page depth and playback beyond the first page", flush=True)
     finally:
         participant.context.close()
         reviewer.context.close()
@@ -351,5 +423,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         test_live_review(browser, base)
+        test_live_note(browser, base)
+        test_paged_playback(browser, base)
         test_history(browser, base)
         test_late_permission(browser, base)
