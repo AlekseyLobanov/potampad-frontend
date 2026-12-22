@@ -90,6 +90,18 @@ export function joinReviewPages(
       };
 }
 
+export function rebaseReviewPage(
+  page: ReviewPage | undefined,
+  head: ReviewPage,
+): ReviewPage | undefined {
+  if (!page?.list_version || page.list_version !== head.list_version) return;
+  return {
+    ...page,
+    through_event_seq: head.through_event_seq,
+    through_review_seq: head.through_review_seq,
+  };
+}
+
 export class ReviewDetailsQueue {
   private active?: {
     cut: ReviewCut;

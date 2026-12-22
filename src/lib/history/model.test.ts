@@ -686,3 +686,241 @@ it('stops showing pending run output when History is hidden', async () => {
   await refreshing;
   expect(show).toHaveBeenLastCalledWith(revision);
 });
+
+it('publishes the selected document while a completed run feed is stalled, then ignores its late failure', async () => {
+  const run: HistoryRun = {
+    ...recordedRun('running', 3),
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const full: HistoryRun = {
+    ...run,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'hello',
+      stderr: '',
+      duration_ms: 2,
+    },
+  };
+  const document = deferred<RoomDocument>();
+  let rejectOld!: (reason: Error) => void;
+  const old = new Promise<HistoryRun>((_, reject) => {
+    rejectOld = reject;
+  });
+  const readRun = vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(full);
+  const show = vi.fn();
+  const model = new HistoryModel(
+    { read: () => document.promise, readRun, close: async () => closed },
+    show,
+  );
+  const selecting = model.selectRun(run, 6, true);
+  expect(readRun).toHaveBeenCalledTimes(1);
+  document.resolve(runDocument(run));
+  await expect(selecting).resolves.toBe(true);
+  await vi.waitFor(() =>
+    expect(show).toHaveBeenLastCalledWith({
+      kind: 'revision',
+      document: runDocument(run),
+      run,
+      runOutputPending: true,
+    }),
+  );
+  await model.refreshSelectedRun(reviewCut(7), new AbortController().signal, [
+    run,
+  ]);
+  expect(readRun.mock.calls[0][2].aborted).toBe(true);
+  rejectOld(new Error('late'));
+  await Promise.resolve();
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(run),
+    run: full,
+  });
+});
+
+it.each(['hide', 'Live', 'switch'] as const)(
+  'ignores a first-selection feed after %s',
+  async (operation) => {
+    const run: HistoryRun = {
+      ...recordedRun('running', 3),
+      status: 'completed',
+      finished_at: '2026-12-19T10:00:02Z',
+    };
+    const other = recordedRun('other', 8);
+    const delayed = deferred<HistoryRun>();
+    const show = vi.fn();
+    const model = new HistoryModel(
+      {
+        read: async (id, _, event) => ({
+          ...revision(id),
+          event_seq: event ?? id + 1,
+        }),
+        readRun: () => delayed.promise,
+        close: async () => closed,
+      },
+      show,
+    );
+    await model.selectRun(run, 6, true);
+    if (operation === 'hide') model.cancelPanelSelection();
+    if (operation === 'Live') model.returnToLive();
+    if (operation === 'switch') await model.selectRun(other, 8, true);
+    const count = show.mock.calls.length;
+    delayed.resolve({
+      ...run,
+      result: {
+        run_id: 'running',
+        status: 'completed',
+        stdout: 'late',
+        stderr: '',
+        duration_ms: 2,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(show).toHaveBeenCalledTimes(count);
+    if (operation === 'hide')
+      expect(show).toHaveBeenLastCalledWith({
+        kind: 'revision',
+        document: runDocument(run),
+        run,
+      });
+  },
+);
+
+it('does not replace a failed same-run document selection with its previous document', async () => {
+  const run: HistoryRun = {
+    ...recordedRun('running', 3),
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const output = deferred<HistoryRun>();
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(runDocument(run))
+    .mockRejectedValueOnce(new Error('document'));
+  const readRun = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('feed'))
+    .mockReturnValueOnce(output.promise);
+  const show = vi.fn();
+  const model = new HistoryModel(
+    { read, readRun, close: async () => closed },
+    show,
+  );
+  await model.selectRun(run, 6);
+  await expect(model.selectRun(run, 7)).resolves.toBe(false);
+  output.resolve({
+    ...run,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'late',
+      stderr: '',
+      duration_ms: 2,
+    },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  await model.refreshSelectedRun(reviewCut(8), new AbortController().signal, [
+    run,
+  ]);
+  expect(readRun).toHaveBeenCalledTimes(2);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'error',
+    revision: run.revision,
+    document: runDocument(run),
+  });
+});
+
+it('accepts a refreshed feed that arrives before the selected document', async () => {
+  const run: HistoryRun = {
+    ...recordedRun('running', 3),
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const full: HistoryRun = {
+    ...run,
+    result: {
+      run_id: 'running',
+      status: 'completed',
+      stdout: 'new',
+      stderr: '',
+      duration_ms: 2,
+    },
+  };
+  const document = deferred<RoomDocument>();
+  const first = deferred<HistoryRun>();
+  const readRun = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(full);
+  const show = vi.fn();
+  const model = new HistoryModel(
+    { read: () => document.promise, readRun, close: async () => closed },
+    show,
+  );
+  const selecting = model.selectRun(run, 6);
+  const refreshing = model.refreshSelectedRun(
+    reviewCut(7),
+    new AbortController().signal,
+    [run],
+  );
+  expect(readRun).toHaveBeenCalledTimes(2);
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'loading',
+    revision: run.revision,
+    document: undefined,
+  });
+  document.resolve(runDocument(run));
+  await selecting;
+  await refreshing;
+  expect(show).toHaveBeenLastCalledWith({
+    kind: 'revision',
+    document: runDocument(run),
+    run: full,
+  });
+  const updates = show.mock.calls.length;
+  first.resolve({ ...full, result: { ...full.result!, stdout: 'old' } });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(show).toHaveBeenCalledTimes(updates);
+});
+
+it('keeps the initial document and completed status after the output deadline', async () => {
+  const run: HistoryRun = {
+    ...recordedRun('running', 3),
+    status: 'completed',
+    finished_at: '2026-12-19T10:00:02Z',
+  };
+  const deadline = new AbortController();
+  const timeout = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValue(deadline.signal);
+  try {
+    const stalled = deferred<HistoryRun>();
+    const show = vi.fn();
+    const model = new HistoryModel(
+      {
+        read: async () => runDocument(run),
+        readRun: () => stalled.promise,
+        close: async () => closed,
+      },
+      show,
+    );
+    const selected = { kind: 'revision', document: runDocument(run), run };
+    await model.selectRun(run, 6);
+    await vi.waitFor(() =>
+      expect(show).toHaveBeenLastCalledWith({
+        ...selected,
+        runOutputPending: true,
+      }),
+    );
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    deadline.abort();
+    expect(show).toHaveBeenLastCalledWith(selected);
+    stalled.resolve(run);
+  } finally {
+    timeout.mockRestore();
+  }
+});

@@ -5,6 +5,7 @@ import {
   needsFinalReview,
   editRange,
   joinReviewPages,
+  rebaseReviewPage,
   reviewItemKey,
   ReviewDetailsQueue,
   noteMutation,
@@ -333,4 +334,30 @@ it('switches both selected boundaries and prevents earlier responses from revivi
   requests[3].release();
   await reopened;
   expect(completed).toEqual([cut(4, 3)]);
+});
+
+it('rebases retained ranges only on server confirmation of all filtered rows', () => {
+  const item: ReviewItem = {
+    kind: 'note',
+    note,
+    recorded_at: time,
+    event_seq: 5,
+  };
+  const page: ReviewPage = {
+    ...cut(5, 1),
+    items: [item],
+    next: 99,
+    has_more: true,
+    list_version: 'same',
+  };
+  const newHead = { ...page, ...cut(6, 2), next: 1, has_more: false };
+  const rebased = rebaseReviewPage(page, newHead);
+  expect(rebased).toEqual({ ...page, ...cut(6, 2) });
+  expect(rebased?.items).toBe(page.items);
+  expect(
+    rebaseReviewPage(page, { ...newHead, list_version: 'changed' }),
+  ).toBeUndefined();
+  expect(
+    rebaseReviewPage(page, { ...newHead, list_version: undefined }),
+  ).toBeUndefined();
 });

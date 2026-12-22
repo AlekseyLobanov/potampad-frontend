@@ -15,6 +15,7 @@
   import {
     editRange,
     joinReviewPages,
+    rebaseReviewPage,
     reviewItemKey as itemKey,
     ReviewDetailsQueue,
     needsFinalReview,
@@ -336,11 +337,13 @@
     const current = () => !lifetime.signal.aborted && listRequest === operation;
     if (mode === 'final' || mode === 'refresh') {
       attemptedFinal = finalEvent;
-      detailsQueue.cancel();
+      if (mode === 'final') {
+        detailsQueue.cancel();
+        loadingExtras = false;
+      }
       playback?.stop();
       playbackRequest?.abort();
       playbackFailure = false;
-      loadingExtras = false;
     }
     busy = true;
     failure = '';
@@ -349,6 +352,7 @@
       const cursor = mode === 'more' ? (older ?? page) : page;
       const pinned = mode === 'filter' || append ? cursor : undefined;
       const query = reviewListQuery(detail, filter, pinned, append, author);
+      query.set('list_version', 'true');
       const first = await reviewList(alias, signal, query);
       if (!current() || (mode === 'auto' && !isLive)) return;
       if (
@@ -361,8 +365,15 @@
         throw new Error('Review list cut changed');
 
       const anchor = scrollAnchor(mode);
+      const rebasedOlder =
+        mode === 'auto' ? rebaseReviewPage(older, first) : undefined;
+      const rebasedHead =
+        mode === 'auto' && (!older || rebasedOlder)
+          ? rebaseReviewPage(page, first)
+          : undefined;
       let window: ReviewPage | undefined;
       if (
+        !rebasedHead &&
         first.has_more &&
         anchor?.key &&
         !(
@@ -378,6 +389,7 @@
           author,
         );
         windowQuery.set('anchor_item', anchor.key);
+        windowQuery.set('list_version', 'true');
         const result = await reviewList(alias, signal, windowQuery);
         if (!current() || !isLive) return;
         if (!sameReviewCut(first, result))
@@ -396,7 +408,10 @@
       }
 
       const changedCut = !sameReviewCut(page, first);
-      if (append && cursor) {
+      if (rebasedHead) {
+        page = rebasedHead;
+        window = rebasedOlder;
+      } else if (append && cursor) {
         const extended = joinReviewPages(cursor, first);
         if (mode === 'more' && older) older = extended;
         else page = extended;
@@ -426,7 +441,10 @@
           (!startedLive && generation === selectionGeneration)
         ) {
           if (!isLive) selectedDetails = first;
-          extrasTask = detailsQueue.offer(first, mode === 'auto');
+          extrasTask =
+            mode === 'auto'
+              ? detailsQueue.offer(first, true)
+              : detailsQueue.pin(first);
         } else if (selectedDetails) {
           pinDetails(selectedDetails);
         }
@@ -721,7 +739,12 @@
   <span class="event-icon {type}" aria-hidden="true">{symbol}</span>
 {/snippet}
 
-<aside class="review" aria-label="Room history">
+<aside
+  class="review"
+  aria-label="Room history"
+  data-through-event-seq={page?.through_event_seq}
+  data-through-review-seq={page?.through_review_seq}
+>
   <div class="review-head">
     <h2>History</h2>
     <label class="detail">

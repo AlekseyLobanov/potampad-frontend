@@ -315,6 +315,62 @@ class ReviewLive(unittest.TestCase):
         self.button("Refresh").click()
         expect(output.get_by_label("Standard output")).to_have_text("hello")
 
+    def test_initial_completed_run_shows_code_before_refresh_replaces_stalled_output(self):
+        run = start_run(self.participant, self.endpoint, self.headers, 0)
+        finish_run(self.participant, self.endpoint, self.headers, run, "hello")
+        self.button("Refresh").click()
+        card = self.panel.get_by_role("button", name="Run · Sam", exact=False)
+        expect(card).to_contain_text("Completed")
+        held = self.hold_response("**/history/feed?*")
+        card.click()
+        first_feed = self.wait_for_held_response(held)
+        output = self.reviewer.get_by_role("region", name="Output")
+        try:
+            expect(self.reviewer.get_by_label("Historical code")).to_be_visible()
+            expect(output.locator(".run-status")).to_have_text("Completed")
+            expect(output.get_by_text("Loading run output…")).to_be_visible()
+            with self.reviewer.expect_response("**/history/feed?*") as reply:
+                self.button("Refresh").click()
+            self.assertEqual(reply.value.status, 200)
+            expect(output.get_by_label("Standard output")).to_have_text("hello")
+        finally:
+            release_history_response(first_feed)
+        expect(output.get_by_label("Standard output")).to_have_text("hello")
+
+    def test_failed_refresh_leaves_pending_details_active(self):
+        self.first_edit()
+        self.button("Hide history").click()
+        self.reviewer.evaluate(r"""() => {
+            const fetch = window.fetch.bind(window);
+            const gate = new Promise(resolve => { window.releaseRevisions = resolve; });
+            window.fetch = async (input, options) => {
+                const response = await fetch(input, options);
+                if (!window.heldRevisions && /history\/revisions\?/.test(String(input))) {
+                    window.heldRevisions = options.signal;
+                    await gate;
+                }
+                return response;
+            };
+        }""")
+        self.reviewer.get_by_role("button", name="History", exact=True).click()
+        self.reviewer.wait_for_function("() => Boolean(window.heldRevisions)")
+        try:
+            self.rows.first.click()
+            historical = self.reviewer.get_by_label("Historical code")
+            expect(historical).to_have_text("one")
+            self.reviewer.route("**/history/list?*", lambda route: route.fulfill(status=503), times=1)
+            self.button("Refresh").click()
+            expect(self.panel.get_by_text("History is unavailable.", exact=True)).to_be_visible()
+            self.assertFalse(self.reviewer.evaluate("() => window.heldRevisions.aborted"))
+        finally:
+            self.reviewer.evaluate("() => window.releaseRevisions()")
+        expect(self.button("Play")).to_be_visible()
+        expect(historical).to_have_text("one")
+        with self.reviewer.expect_response(lambda reply: "/history/list?" in reply.url and reply.ok):
+            self.button("Refresh").click()
+        expect(self.panel.get_by_text("History is unavailable.", exact=True)).to_have_count(0)
+        expect(self.button("Play")).to_be_visible()
+
     def test_metric_survives_live_update(self):
         self.first_edit()
         metric = self.timeline.get_by_role("button", name="Code size", exact=True)
@@ -388,9 +444,34 @@ class ReviewLive(unittest.TestCase):
                 break
             gap.click()
             expect(self.button("Refresh")).to_be_enabled()
+        keys = self.reviewer.wait_for_function("""head => {
+            const panel = document.querySelector('.review');
+            if ([...panel.querySelectorAll('button')].some(button => button.textContent.trim() === 'Load events between')) return false;
+            const keys = [...panel.querySelectorAll('[data-history-key]')].map(row => Number(row.dataset.historyKey));
+            return keys.length > 200 && keys.every((key, index) => key === head - index) && keys;
+        }""", arg=head).json_value()
+        target.evaluate("row => row.scrollIntoView({block: 'start'})")
+        scroller.evaluate("el => el.scrollTop += 5")
+        before = anchor()
+        event = int(self.panel.get_attribute("data-through-event-seq"))
+        review = int(self.panel.get_attribute("data-through-review-seq"))
+        note = self.reviewer.request.post(
+            self.endpoint + "/history/notes",
+            headers=self.headers,
+            data={"text": "Other reviewer activity", "live": True},
+        )
+        self.assertTrue(note.ok)
+        self.reviewer.wait_for_function("""cut => {
+            const panel = document.querySelector('.review');
+            return Number(panel.dataset.throughEventSeq) >= cut.event &&
+                   Number(panel.dataset.throughReviewSeq) >= cut.review;
+        }""", arg={"event": event, "review": max(review + 1, note.json()["review_seq"])})
         expect(gap).to_have_count(0)
-        keys = self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))")
-        self.assertEqual(keys, list(range(head, head - len(keys), -1)))
+        self.assertEqual(self.rows.evaluate_all("rows => rows.map(row => Number(row.dataset.historyKey))"), keys)
+        after = anchor()
+        self.assertEqual(after["key"], before["key"])
+        self.assertLessEqual(abs(after["offset"] - before["offset"]), 3)
+        print(f"Note outside the filter: retained {len(keys)} rows and anchor {after}", flush=True)
 
     @staticmethod
     def record_revision_list(request, requests):
