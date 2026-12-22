@@ -1,4 +1,6 @@
 import { frameSource } from './bridge';
+import { assets } from './assets';
+import type { ProgressSink, RuntimeKey } from './model';
 import { captureOutput, type OutputStream } from './output';
 import { startTimer } from './timer';
 
@@ -19,40 +21,19 @@ export type PreparedRun = {
 };
 
 let readyGeneration = 0;
-const manifestPath = '/runtime/manifest.json';
-const filesByLanguage = {
-  go: ['loader', 'wasm'],
-  python: ['loader', 'module', 'wasm', 'library', 'lock'],
-} as const;
-
-async function response(path: string, signal: AbortSignal) {
-  const result = await fetch(path, { signal, redirect: 'error' });
-  if (!result.ok) throw new Error('Runtime resources are unavailable');
-  return result;
-}
-
-async function assets(language: ExecutionLanguage, signal: AbortSignal) {
-  const manifest = await (await response(manifestPath, signal)).json();
-  const names = [
-    manifest?.worker,
-    ...filesByLanguage[language].map((key) => manifest?.[language]?.[key]),
-  ];
-  const files = names.map((name) => {
-    if (typeof name !== 'string' || !/^[\w.-]+-[a-f0-9]{16}\.[\w]+$/.test(name))
-      throw new Error('Invalid runtime manifest');
-    return '/runtime/' + name;
-  });
-  return Promise.all(
-    files.map(async (url) => (await response(url, signal)).arrayBuffer()),
-  );
-}
-
 export async function prepare(
-  language: ExecutionLanguage,
+  key: RuntimeKey | ExecutionLanguage,
   signal: AbortSignal,
+  onProgress: ProgressSink = () => undefined,
 ): Promise<PreparedRun> {
-  const [program, ...files] = await assets(language, signal);
+  const runtimeKey =
+    typeof key === 'string'
+      ? { language: key, digest: '', generation: 0 }
+      : key;
+  const { language } = runtimeKey;
+  const [program, ...files] = await assets(runtimeKey, signal, onProgress);
   signal.throwIfAborted();
+  onProgress({ phase: 'initializing', received: 0, expected: null });
   const channel = new MessageChannel();
   const id = crypto.randomUUID();
   const frame = document.createElement('iframe');
@@ -119,6 +100,7 @@ export async function prepare(
         const mark = 'potampad.runtime-ready.' + language;
         performance.clearMarks(mark);
         performance.mark(mark, { detail: ++readyGeneration });
+        onProgress({ phase: 'ready', received: 0, expected: null });
         resolve();
       } else if (phase === 'running' && data.type === 'output') {
         if (

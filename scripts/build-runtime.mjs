@@ -126,6 +126,22 @@ async function build(stage) {
       bytes: bytes.length,
     };
   }
+  const goAssets = {};
+  for (const [key, file] of Object.entries({
+    ...manifest.go,
+    worker: manifest.worker,
+  }).sort(([a], [b]) => a.localeCompare(b))) {
+    const bytes = await readFile(join(stage, file));
+    goAssets[key] = {
+      file,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length,
+    };
+  }
+  manifest.go.assets = goAssets;
+  manifest.go.digest = createHash('sha256')
+    .update(JSON.stringify({ assets: goAssets }))
+    .digest('hex');
   manifest.profiles = {};
   for (const [name, profile] of Object.entries(profiles.profiles)) {
     if (!profile.approved) continue;

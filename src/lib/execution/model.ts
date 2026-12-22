@@ -109,3 +109,23 @@ export function reduceExecution(
 }
 
 export type OutputMode = 'expanded' | 'collapsed' | 'hidden';
+
+/** Public runtime identity; generation changes when the room context changes. */
+export interface RuntimeKey {
+  language: ExecutionLanguage;
+  digest: string;
+  generation: number;
+}
+
+export interface PreloadPolicy {
+  preload_mode: 'lazy' | 'parallel' | 'before_join';
+  preload_timeout_ms: number;
+  preload_retries: number;
+}
+
+export interface PreparationProgress {
+  phase: 'downloading' | 'initializing' | 'ready';
+  received: number;
+  expected: number | null;
+}
+export type ProgressSink = (progress: PreparationProgress) => void;

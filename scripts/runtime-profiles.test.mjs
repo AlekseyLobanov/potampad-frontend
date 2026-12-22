@@ -286,3 +286,32 @@ test('content-addressed wheel URLs preserve Pyodide distribution and version ide
     assert.equal(createHash('sha256').update(bytes).digest('hex'), pkg.sha256);
   }
 });
+
+test('Go build manifest binds its worker and core bytes to a deterministic full digest', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['scripts/build-runtime.mjs'], {
+    cwd: new URL('../', import.meta.url),
+    stdio: 'pipe',
+  });
+  const directory = new URL('../public/runtime/', import.meta.url);
+  const index = JSON.parse(
+    await readFile(new URL('manifest.json', directory), 'utf8'),
+  );
+  assert.match(index.go.digest ?? '', /^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(index.go.assets), ['loader', 'wasm', 'worker']);
+  for (const [role, asset] of Object.entries(index.go.assets)) {
+    assert.equal(asset.file, role === 'worker' ? index.worker : index.go[role]);
+    const bytes = await readFile(new URL(asset.file, directory));
+    assert.equal(asset.bytes, bytes.length);
+    assert.equal(
+      asset.sha256,
+      createHash('sha256').update(bytes).digest('hex'),
+    );
+  }
+  assert.equal(
+    index.go.digest,
+    createHash('sha256')
+      .update(JSON.stringify({ assets: index.go.assets }))
+      .digest('hex'),
+  );
+});
