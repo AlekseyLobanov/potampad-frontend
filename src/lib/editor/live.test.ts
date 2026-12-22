@@ -125,6 +125,10 @@ it('preserves older editor settings and shares a saved font across room loads', 
     expect(loadEditorSettings().fontFamily).toBe('Fira Code');
     storage.set('potampad-editor', '{"fontFamily":"Unknown font"}');
     expect(loadEditorSettings().fontFamily).toBe('JetBrains Mono');
+    storage.set('potampad-editor', '{"tabSize":');
+    const restored = loadEditorSettings();
+    expect(restored.tabSize).toBe(4);
+    expect(getIndentUnit(createLive(live, restored))).toBe(4);
   } finally {
     vi.unstubAllGlobals();
   }

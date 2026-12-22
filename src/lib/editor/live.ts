@@ -73,6 +73,12 @@ export function createLive(
       basicSetup,
       documentSelection,
       keymap.of([indentWithTab]),
+      EditorView.domEventObservers({
+        blur(_, view) {
+          // Keyboard navigation that leaves the editor ends when it loses focus.
+          view.setTabFocusMode(false);
+        },
+      }),
       riverHighlighting,
       collab({
         clientID: bootstrap.client_id,

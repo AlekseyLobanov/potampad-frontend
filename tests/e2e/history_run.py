@@ -146,6 +146,11 @@ def test_history(browser, base):
         expect(historical_code).to_have_text("print('final')")
         expect(reviewer.get_by_text("main.js", exact=True)).to_be_visible()
         expect(reviewer.get_by_role("button", name="History", exact=True)).to_be_focused()
+        historical_code.press("Tab")
+        expect(historical_code).not_to_be_focused()
+        historical_code.press("Shift+Tab")
+        expect(historical_code).not_to_be_focused()
+        expect(historical_code).to_have_text("print('final')")
         expect(reviewer.locator(".recording-notice")).to_have_count(0)
         expect(last_version).to_have_count(0)
         expect(output).to_have_count(0)
@@ -251,10 +256,22 @@ def test_live_review(browser, base):
         last_version = reviewer.get_by_role("button", name="Last Version", exact=True)
         expect(last_version).to_be_visible()
         last_version.click()
-        expect(reviewer.get_by_label("Code editor")).to_have_text("print('second')")
+        live_editor = reviewer.get_by_label("Code editor")
+        expect(live_editor).to_have_text("print('second')")
         expect(reviewer.get_by_role("button", name="History", exact=True)).to_be_focused()
         expect(reviewer.locator(".recording-notice")).to_have_count(0)
         expect(last_version).to_have_count(0)
+        line = live_editor.locator(".cm-line")
+        live_editor.press("Tab")
+        expect(line).to_have_js_property("textContent", "    print('second')")
+        expect(participant.get_by_label("Code editor").locator(".cm-line")).to_have_js_property(
+            "textContent", "    print('second')"
+        )
+        live_editor.press("Shift+Tab")
+        expect(line).to_have_js_property("textContent", "print('second')")
+        expect(participant.get_by_label("Code editor").locator(".cm-line")).to_have_js_property(
+            "textContent", "print('second')"
+        )
         print("history_run OK: candidate clock, automatic history and Live controls", flush=True)
     finally:
         participant.context.close()

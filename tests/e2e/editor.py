@@ -105,6 +105,19 @@ def check_editor_keys(page):
     page.keyboard.press("Escape")
     page.keyboard.press("Tab")
     expect(page.get_by_label("Syntax language")).to_be_focused()
+
+    editor.focus()
+    page.keyboard.press("Tab")
+    expect(editor).to_be_focused()
+    expect(lines.first).to_have_js_property("textContent", "  replacement")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Shift+Tab")
+    expect(editor).not_to_be_focused()
+
+    editor.focus()
+    page.keyboard.press("Shift+Tab")
+    expect(editor).to_be_focused()
+    expect(lines.first).to_have_js_property("textContent", "replacement")
     wait_synced(page, "replacement")
 
 
