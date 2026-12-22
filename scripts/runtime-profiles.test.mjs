@@ -254,3 +254,35 @@ test('default build publishes only base with verified core assets and no ML payl
     );
   }
 });
+
+test('content-addressed wheel URLs preserve Pyodide distribution and version identity', async (t) => {
+  const { lock, options } = await fixture(t);
+  const manifest = await api.writeProfileManifest(lock, 'python-ml', {
+    ...options,
+    stage: options.wheelDirectory,
+    assets: {},
+  });
+  // Pyodide 314.0.8 uriToPackageData takes the URL basename, lowercases it,
+  // splits on '-' and uses fields zero/one as distribution/version.
+  const identities = manifest.packages.map(({ file }) => {
+    const basename = new URL(file, 'http://localhost/runtime/').pathname
+      .split('/')
+      .at(-1);
+    return basename.toLowerCase().split('-').slice(0, 2);
+  });
+  assert.deepEqual(identities, [
+    ['joblib', '1.5.3'],
+    ['numpy', '2.4.6'],
+    ['scipy', '1.18.0'],
+    ['threadpoolctl', '3.6.0'],
+    ['scikit_learn', '1.8.0'],
+  ]);
+  for (const pkg of manifest.packages) {
+    assert.equal(
+      pkg.file,
+      `${pkg.sha256}/${lock.packages[pkg.name].file_name}`,
+    );
+    const bytes = await readFile(join(options.wheelDirectory, pkg.file));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), pkg.sha256);
+  }
+});

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -94,7 +94,8 @@ export async function writeProfileManifest(lock, name, options) {
     const bytes = await readFile(join(wheelDirectory, pkg.file));
     if (digest(bytes) !== pkg.sha256 || bytes.length !== pkg.bytes)
       throw new Error(`Wheel hash mismatch: ${pkg.name}`);
-    const file = `${pkg.sha256}-${pkg.file}`;
+    const file = `${pkg.sha256}/${pkg.file}`;
+    await mkdir(join(stage, pkg.sha256), { recursive: true });
     await writeFile(join(stage, file), bytes);
     pkg.file = file;
   }
