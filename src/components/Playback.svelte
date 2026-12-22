@@ -10,6 +10,7 @@
     points,
     revision,
     resetKey,
+    showSeek,
     select,
     cancelSelection,
     loadMore,
@@ -17,6 +18,7 @@
     points: readonly PlaybackPoint[];
     revision?: number;
     resetKey: number;
+    showSeek: boolean;
     select: (revision: number) => Promise<boolean>;
     cancelSelection: () => void;
     loadMore?: () => Promise<void>;
@@ -121,14 +123,14 @@
         ><input type="checkbox" bind:checked={skipPauses} /> Skip long pauses</label
       >
     </div>
-    <input
-      type="range"
-      aria-label="Playback time"
-      min={sequence.points[0].atMs}
-      max={sequence.points.at(-1)?.atMs}
-      value={current.atMs}
-      oninput={seek}
-    />
+    {#if showSeek}<input
+        type="range"
+        aria-label="Playback time"
+        min={sequence.points[0].atMs}
+        max={sequence.points.at(-1)?.atMs}
+        value={current.atMs}
+        oninput={seek}
+      />{/if}
   </div>
 {/if}
 

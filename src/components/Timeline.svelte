@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
+    formatInterviewElapsed,
+    type InterviewClock,
     type TimelineData,
     type TimelineMetric,
   } from '../lib/history/timeline';
@@ -20,6 +22,9 @@
     intervals = [],
     selectRun,
     select,
+    revision,
+    showSeek,
+    clock,
   }: {
     data: TimelineData;
     runs?: readonly HistoryRun[];
@@ -28,6 +33,9 @@
     intervals?: readonly ContextInterval[];
     selectRun: (run: HistoryRun) => void;
     select: (revision: number, atEvent?: number) => void;
+    revision?: number;
+    showSeek: boolean;
+    clock?: InterviewClock;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -106,15 +114,12 @@
     second: '2-digit',
     timeZone: 'UTC',
   });
-  const durationLabel = $derived(
-    [
-      Math.floor(duration / 3_600_000),
-      Math.floor(duration / 60_000) % 60,
-      Math.floor(duration / 1000) % 60,
-    ]
-      .map((part) => String(part).padStart(2, '0'))
-      .join(':'),
-  );
+  let clockTick = $state(0);
+  onMount(() => {
+    const interval = setInterval(() => (clockTick = performance.now()), 250);
+    return () => clearInterval(interval);
+  });
+  const durationLabel = $derived(formatInterviewElapsed(clock, clockTick));
 
   const x = (at: number) => 2 + 96 * (duration ? (at - first) / duration : 0.5);
   const y = (value: number) => 40 - (36 * value) / maximum;
@@ -183,7 +188,12 @@
       aria-pressed={metric === 'size'}
       onclick={() => (metric = 'size')}>Size</button
     >
-    <strong class="duration">{durationLabel}</strong>
+    <strong
+      class="duration"
+      aria-label="Interview duration"
+      title="Elapsed time since the first candidate joined"
+      >{durationLabel}</strong
+    >
   </div>
   {#if Number.isFinite(first)}
     <div class="graph">
@@ -294,13 +304,14 @@
       {/each}
       {#if duration}<time>{time.format(last)}</time>{/if}
     </div>
-    {#if data.size.length}
+    {#if showSeek && data.size.length}
       <input
         type="range"
         class="seek"
         aria-label="Timeline revision"
         min={data.size[0].revision}
         max={data.size.at(-1)?.revision}
+        value={revision ?? data.size[0].revision}
         onchange={(event) => select(event.currentTarget.valueAsNumber)}
       />
     {/if}

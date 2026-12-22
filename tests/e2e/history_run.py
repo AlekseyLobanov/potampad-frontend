@@ -141,6 +141,39 @@ def test_history(browser, base):
         reviewer.context.close()
 
 
+
+def test_live_review(browser, base):
+    reviewer, participant, _, _ = open_room(browser, base)
+    try:
+        timeline = reviewer.get_by_role("region", name="History timeline")
+        clock = timeline.get_by_label("Interview duration")
+        expect(clock).not_to_have_text("00:00:00", timeout=6000)
+        elapsed = clock.inner_text()
+        expect(clock).not_to_have_text(elapsed, timeout=3000)
+        history = reviewer.get_by_role("complementary", name="Room history")
+        if not history.is_visible():
+            reviewer.get_by_role("button", name="History", exact=True).click()
+        participant.get_by_label("Code editor").fill("print('live')")
+        item = history.get_by_text("Sam · Episode", exact=True)
+        expect(item).to_be_visible(timeout=8000)
+        expect(timeline.get_by_text("No recorded edits.")).to_have_count(0)
+        item.click()
+        expect(reviewer.get_by_label("Historical code")).to_have_text("print('live')")
+        expect(history.get_by_role("slider", name="Playback time")).to_be_visible()
+        expect(timeline.get_by_role("slider", name="Timeline revision")).to_be_visible()
+        participant.get_by_label("Code editor").fill("print('second')")
+        expect(participant.get_by_text("Synced", exact=True)).to_be_visible()
+        expect(reviewer.get_by_label("Historical code")).to_have_text("print('live')")
+        history.get_by_role("button", name="Live", exact=True).click()
+        expect(reviewer.get_by_label("Code editor")).to_have_text("print('second')")
+        expect(history.get_by_role("slider", name="Playback time")).to_have_count(0)
+        expect(timeline.get_by_role("slider", name="Timeline revision")).to_have_count(0)
+        print("history_run OK: candidate clock, automatic history and Live controls", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
 def test_late_permission(browser, base):
     reviewer, participant, endpoint, _ = open_room(browser, base)
     try:
@@ -213,5 +246,6 @@ if __name__ == "__main__":
     base = os.environ["BASE_URL"].rstrip("/")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
+        test_live_review(browser, base)
         test_history(browser, base)
         test_late_permission(browser, base)

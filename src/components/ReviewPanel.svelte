@@ -4,7 +4,10 @@
   import Diff from './Diff.svelte';
   import Playback from './Playback.svelte';
   import {
+    hasNewReviewCut,
     markerLabel,
+    reviewStatus,
+    type ReviewStatus,
     timelineData,
     type TimelineData,
   } from '../lib/history/timeline';
@@ -40,6 +43,8 @@
     live,
     hide,
     showTimeline,
+    showClock,
+    isLive,
     canWriteNotes,
     canCreateNote,
   }: {
@@ -60,6 +65,8 @@
       runs: HistoryRun[],
       extra?: ReviewData,
     ) => void;
+    showClock: (status: ReviewStatus) => void;
+    isLive: boolean;
     canWriteNotes: boolean;
     canCreateNote: boolean;
   } = $props();
@@ -138,18 +145,45 @@
 
   onMount(() => {
     void load('refresh');
+    void pollStatus();
+    const poll = setInterval(() => void pollStatus(), 1500);
     return () => {
+      clearInterval(poll);
       lifetime.abort();
       showTimeline(undefined, []);
     };
   });
 
-  async function load(mode: 'refresh' | 'filter' | 'more', afterWrite = false) {
+  let polling = false;
+  async function pollStatus() {
+    if (polling || lifetime.signal.aborted) return;
+    polling = true;
+    try {
+      const current = await reviewStatus(
+        alias,
+        AbortSignal.any([lifetime.signal, AbortSignal.timeout(6000)]),
+      );
+      if (!current || lifetime.signal.aborted) return;
+      showClock(current);
+      if (isLive && hasNewReviewCut(current, page)) {
+        await load('auto');
+      }
+    } catch {
+      // Keep the last complete view while the room is reconnecting.
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function load(
+    mode: 'refresh' | 'filter' | 'more' | 'auto',
+    afterWrite = false,
+  ) {
     if (busy || (writing && !afterWrite)) return;
     busy = true;
     failure = '';
     try {
-      const pinned = mode === 'refresh' ? undefined : page;
+      const pinned = mode === 'refresh' || mode === 'auto' ? undefined : page;
       const result = await reviewList(
         alias,
         lifetime.signal,
@@ -165,7 +199,7 @@
         ]);
         if (lifetime.signal.aborted) return;
         const timelineRuns = await loadTimelineRuns(chart, result);
-        if (lifetime.signal.aborted) return;
+        if (lifetime.signal.aborted || (mode === 'auto' && !isLive)) return;
         resetKey++;
         playbackPage = playback;
         revisions = playback.revisions;
@@ -177,7 +211,7 @@
       page = result;
       items = mode === 'more' ? [...items, ...result.items] : result.items;
     } catch {
-      if (!lifetime.signal.aborted) {
+      if (!lifetime.signal.aborted && mode !== 'auto') {
         ({ detail, runsOnly, author } = loadedFilter);
         failure = 'History is unavailable.';
       }
@@ -400,6 +434,7 @@
     <Playback
       {points}
       {revision}
+      showSeek={!isLive}
       resetKey={resetKey + reviewReset}
       {select}
       {cancelSelection}

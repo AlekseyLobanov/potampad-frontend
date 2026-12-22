@@ -6,7 +6,7 @@
   import HistoryEditor from '../components/HistoryEditor.svelte';
   import Participants from '../components/Participants.svelte';
   import Timeline from '../components/Timeline.svelte';
-  import type { TimelineData } from '../lib/history/timeline';
+  import type { ReviewStatus, TimelineData } from '../lib/history/timeline';
   import ReviewPanel from '../components/ReviewPanel.svelte';
   import ReviewerAccess from '../components/ReviewerAccess.svelte';
   import RoomMenu from '../components/RoomMenu.svelte';
@@ -66,6 +66,7 @@
     onHome: () => void;
   } = $props();
   let reviewTimeline = $state.raw<TimelineData>();
+  let reviewClock = $state.raw<{ status: ReviewStatus; receivedAt: number }>();
   let timelineExtra = $state.raw<ReviewData>();
   let timelineRuns = $state.raw<HistoryRun[]>([]);
   let summary = $state({ lines: 1, line: 1, column: 1, chars: 0 });
@@ -933,6 +934,11 @@
         {#if reviewOpen && reviewTimeline}
           <Timeline
             data={reviewTimeline}
+            clock={reviewClock}
+            showSeek={review.kind !== 'live'}
+            revision={review.kind === 'revision'
+              ? review.document.revision
+              : undefined}
             runs={timelineRuns}
             notes={timelineExtra?.notes}
             changes={timelineExtra?.note_changes}
@@ -1184,6 +1190,9 @@
         <ReviewPanel
           {alias}
           {reviewReset}
+          isLive={review.kind === 'live' && room.room.status === 'open'}
+          showClock={(status) =>
+            (reviewClock = { status, receivedAt: performance.now() })}
           canWriteNotes={role === 'reviewer'}
           canCreateNote={review.kind === 'revision'}
           showTimeline={(data, runs, extra) => {

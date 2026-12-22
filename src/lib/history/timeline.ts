@@ -1,5 +1,65 @@
 import { request, roomEndpoint } from '../api';
 
+export interface ReviewStatus {
+  interview_started_at: string | null;
+  closed_at: string | null;
+  server_now: string;
+  through_event_seq: number;
+  through_review_seq: number;
+}
+
+export interface InterviewClock {
+  status: ReviewStatus;
+  receivedAt: number;
+}
+
+export function formatInterviewElapsed(
+  clock: InterviewClock | undefined,
+  now: number,
+): string {
+  const started = clock?.status.interview_started_at;
+  if (!clock || !started) return '00:00:00';
+  const end = clock.status.closed_at
+    ? Date.parse(clock.status.closed_at)
+    : Date.parse(clock.status.server_now) + Math.max(0, now - clock.receivedAt);
+  const elapsed = end - Date.parse(started);
+  if (!Number.isFinite(elapsed) || elapsed <= 0) return '00:00:00';
+  return [
+    Math.floor(elapsed / 3_600_000),
+    Math.floor(elapsed / 60_000) % 60,
+    Math.floor(elapsed / 1000) % 60,
+  ]
+    .map((part) => String(part).padStart(2, '0'))
+    .join(':');
+}
+
+type ReviewBoundary = Pick<
+  ReviewStatus,
+  'through_event_seq' | 'through_review_seq'
+>;
+
+export function hasNewReviewCut(
+  current: ReviewBoundary,
+  previous?: ReviewBoundary,
+): boolean {
+  return (
+    !previous ||
+    current.through_event_seq > previous.through_event_seq ||
+    current.through_review_seq > previous.through_review_seq
+  );
+}
+
+export async function reviewStatus(
+  alias: string,
+  signal: AbortSignal,
+): Promise<ReviewStatus | undefined> {
+  const session = await request<{ review_status?: ReviewStatus }>(
+    `${roomEndpoint(alias)}/session`,
+    { signal },
+  );
+  return session.review_status;
+}
+
 export interface TimelineBucket {
   first_revision: number;
   last_revision: number;
