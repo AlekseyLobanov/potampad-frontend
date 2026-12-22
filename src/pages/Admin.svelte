@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AdminRooms from '../components/AdminRooms.svelte';
   import AdminSettings from '../components/AdminSettings.svelte';
+  import AdminTokens from '../components/AdminTokens.svelte';
   import { ApiError } from '../lib/api';
   import { adminSession, login, logout } from '../lib/admin';
   import type { CreatedRoom } from '../lib/contracts';
@@ -18,7 +19,7 @@
   let submitting = $state(false);
   let token = $state('');
   let error = $state('');
-  let section = $state<'rooms' | 'settings'>('rooms');
+  let section = $state<'rooms' | 'settings' | 'tokens'>('rooms');
   let settingsOpened = $state(false);
   const lifetime = new AbortController();
 
@@ -144,6 +145,12 @@
           section = 'settings';
         }}>Settings</button
       >
+      <button
+        type="button"
+        aria-current={section === 'tokens' ? 'page' : undefined}
+        aria-controls="admin-tokens"
+        onclick={() => (section = 'tokens')}>API Tokens</button
+      >
     </nav>
     <div id="admin-rooms" hidden={section !== 'rooms'}>
       <AdminRooms {onNavigate} {onCreated} onExpired={expire} />
@@ -153,6 +160,11 @@
         <AdminSettings onExpired={expire} />
       {/if}
     </div>
+    {#if section === 'tokens'}
+      <div id="admin-tokens">
+        <AdminTokens onExpired={expire} signingOut={submitting} />
+      </div>
+    {/if}
   </main>
 {/if}
 

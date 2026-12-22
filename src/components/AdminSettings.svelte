@@ -9,6 +9,7 @@
     type SettingValue,
   } from '../lib/admin';
   import {
+    preloadModes,
     pendingSetting,
     reconcileDraft,
     sameSetting,
@@ -197,6 +198,12 @@
             <h3>{settingsGroups.find(({ key }) => key === group)?.label}</h3>
             <code>[{group}]</code>
           </div>
+          {#if group === 'code_execution'}
+            <p class="setting">
+              Environment preparation changes apply to new rooms. Existing rooms
+              keep their saved policy.
+            </p>
+          {/if}
           <fieldset disabled={busy}>
             {#each visible as { key, label } (key)}
               {@const current = settings.values[key]}
@@ -233,6 +240,16 @@
                         id={key}
                         class="field"
                         type="number"
+                        min={key === 'code_execution.preload_retries'
+                          ? 0
+                          : key === 'code_execution.preload_timeout'
+                            ? 1
+                            : undefined}
+                        max={key === 'code_execution.preload_retries'
+                          ? 5
+                          : key === 'code_execution.preload_timeout'
+                            ? 900000
+                            : undefined}
                         step={key.endsWith('_ratio') ? 'any' : 1}
                         value={typeof value === 'number' &&
                         Number.isFinite(value)
@@ -241,6 +258,18 @@
                         oninput={(event) =>
                           edit(key, event.currentTarget.valueAsNumber)}
                       />
+                    {:else if key === 'code_execution.preload_mode'}
+                      <select
+                        id={key}
+                        class="field"
+                        value={String(value)}
+                        onchange={(event) =>
+                          edit(key, event.currentTarget.value)}
+                      >
+                        {#each preloadModes as mode (mode.value)}
+                          <option value={mode.value}>{mode.label}</option>
+                        {/each}
+                      </select>
                     {:else if key === 'room_defaults.default_language'}
                       <select
                         id={key}

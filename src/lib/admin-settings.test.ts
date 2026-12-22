@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Settings } from './admin';
 import {
+  preloadModes,
+  readPreload,
   pendingSetting,
   reconcileDraft,
   savedSettings,
@@ -72,5 +74,41 @@ describe('admin settings', () => {
         [languages]: ['python'],
       }),
     ).toEqual({ [languages]: ['python'] });
+  });
+});
+
+describe('preload-policy', () => {
+  it.each([
+    ['lazy', 'Lazy'],
+    ['parallel', 'After entry'],
+    ['before_join', 'On name screen'],
+  ] as const)('reads %s with its exact label and retries=0', (mode, label) => {
+    const current: Settings = {
+      ...settings,
+      values: {
+        'code_execution.preload_mode': mode,
+        'code_execution.preload_timeout': 120000,
+        'code_execution.preload_retries': 0,
+      },
+    };
+    expect(readPreload(current)).toEqual({
+      preload_mode: mode,
+      preload_timeout_ms: 120000,
+      preload_retries: 0,
+    });
+    expect(preloadModes.find((item) => item.value === mode)?.label).toBe(label);
+  });
+  it('resets preload overrides with null without replacing zero retries', () => {
+    const key = 'code_execution.preload_retries';
+    const current: Settings = {
+      ...settings,
+      values: { [key]: 0 },
+      base_values: { [key]: 2 },
+      sources: { [key]: 'admin' },
+      base_sources: { [key]: 'toml' },
+    };
+    expect(pendingSetting(current, key, null)).toBeNull();
+    expect(reconcileDraft(current, { [key]: null })).toEqual({ [key]: null });
+    expect(savedSettings(current).map(({ key }) => key)).toEqual([key]);
   });
 });

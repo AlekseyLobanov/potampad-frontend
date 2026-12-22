@@ -1,3 +1,4 @@
+import type { PreloadPolicy } from './execution/model';
 import type { Overrides, Settings, SettingValue } from './admin';
 
 type SettingsGroup = {
@@ -6,7 +7,39 @@ type SettingsGroup = {
   fields: readonly (readonly [string, string])[];
 };
 
+export const preloadModes = [
+  { value: 'lazy', label: 'Lazy' },
+  { value: 'parallel', label: 'After entry' },
+  { value: 'before_join', label: 'On name screen' },
+] as const;
+
+export function readPreload(settings: Settings): PreloadPolicy {
+  const mode = settings.values['code_execution.preload_mode'];
+  const timeout = settings.values['code_execution.preload_timeout'];
+  const retries = settings.values['code_execution.preload_retries'];
+  if (
+    (mode !== 'lazy' && mode !== 'parallel' && mode !== 'before_join') ||
+    typeof timeout !== 'number' ||
+    typeof retries !== 'number'
+  )
+    throw new TypeError('Invalid preload settings');
+  return {
+    preload_mode: mode,
+    preload_timeout_ms: timeout,
+    preload_retries: retries,
+  };
+}
+
 export const settingsGroups = [
+  {
+    key: 'code_execution',
+    label: 'Code execution',
+    fields: [
+      ['preload_mode', 'Environment preparation'],
+      ['preload_timeout', 'Preparation timeout (ms)'],
+      ['preload_retries', 'Automatic retries'],
+    ],
+  },
   {
     key: 'creation',
     label: 'Room creation',

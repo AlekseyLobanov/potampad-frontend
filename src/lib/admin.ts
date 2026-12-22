@@ -187,3 +187,87 @@ export class AdminRoomList {
     this.lifetime.abort();
   }
 }
+
+export interface ApiToken {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  disabled_at: string | null;
+}
+
+export interface IssuedToken extends ApiToken {
+  secret: string;
+}
+export interface TokenPage {
+  items: ApiToken[];
+  next_cursor: string | null;
+}
+
+function tokenMetadata(token: ApiToken): ApiToken {
+  const { id, label, created_at, last_used_at, expires_at, disabled_at } =
+    token;
+  return { id, label, created_at, last_used_at, expires_at, disabled_at };
+}
+
+export async function listTokens(
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<TokenPage> {
+  const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  const page = await request<TokenPage>(`${admin}/api-tokens${query}`, {
+    signal,
+  });
+  return {
+    items: page.items.map(tokenMetadata),
+    next_cursor: page.next_cursor,
+  };
+}
+
+export function createToken(
+  label: string,
+  expiresAt: string | null,
+  signal?: AbortSignal,
+): Promise<IssuedToken> {
+  return request(`${admin}/api-tokens`, {
+    method: 'POST',
+    signal,
+    ...jsonBody({ label, expires_at: expiresAt }),
+  });
+}
+
+export function setTokenDisabled(
+  id: string,
+  disabled: boolean,
+  signal?: AbortSignal,
+): Promise<{ id: string; disabled: boolean }> {
+  return request(`${admin}/api-tokens/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    signal,
+    ...jsonBody({ disabled }),
+  });
+}
+
+export function deleteToken(id: string, signal?: AbortSignal): Promise<void> {
+  return request(`${admin}/api-tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
+/** Owns only the ephemeral dialog value; disposal rejects late issuance. */
+export class TokenSecret {
+  private disposed = false;
+  constructor(private readonly change: (secret: string) => void) {}
+  show(secret: string): void {
+    if (!this.disposed) this.change(secret);
+  }
+  clear(): void {
+    this.change('');
+  }
+  dispose(): void {
+    this.disposed = true;
+    this.clear();
+  }
+}

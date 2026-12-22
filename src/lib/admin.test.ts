@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AdminRoomList,
+  createToken,
+  listTokens,
+  setTokenDisabled,
+  deleteToken,
+  TokenSecret,
   deleteRoom,
   listRooms,
   login,
@@ -130,5 +135,94 @@ describe('administration flow', () => {
     ]);
     expect(change).toHaveBeenLastCalledWith({ rooms: [], next_cursor: null });
     list.dispose();
+  });
+});
+
+const tokenMetadata = {
+  id: 'token-1',
+  label: 'Automation',
+  created_at: '2026-12-22T10:00:00Z',
+  last_used_at: null,
+  expires_at: null,
+  disabled_at: null,
+};
+
+describe('API tokens', () => {
+  it('creates a token with nullable expiry and returns the one-time secret', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json(
+          { ...tokenMetadata, secret: 'api_fixture' },
+          { status: 201 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetch);
+    expect(await createToken('Automation', null)).toEqual({
+      ...tokenMetadata,
+      secret: 'api_fixture',
+    });
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/admin/api-tokens');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      label: 'Automation',
+      expires_at: null,
+    });
+    expect(fetch.mock.calls[0][1].headers.get('X-PotamPad-CSRF')).toBe('1');
+  });
+  it('keeps secrets out of the permanent paginated token model', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          items: [{ ...tokenMetadata, secret: 'must-be-discarded' }],
+          next_cursor: 'second',
+        }),
+      ),
+    );
+    expect(await listTokens('first')).toEqual({
+      items: [tokenMetadata],
+      next_cursor: 'second',
+    });
+  });
+  it.each([true, false])(
+    'sets disabled=%s by immutable ID',
+    async (disabled) => {
+      const fetch = vi
+        .fn()
+        .mockResolvedValue(Response.json({ id: 'token/1', disabled }));
+      vi.stubGlobal('fetch', fetch);
+      expect(await setTokenDisabled('token/1', disabled)).toEqual({
+        id: 'token/1',
+        disabled,
+      });
+      expect(fetch.mock.calls[0][0]).toBe('/api/v1/admin/api-tokens/token%2F1');
+      expect(fetch.mock.calls[0][1].method).toBe('PATCH');
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ disabled });
+    },
+  );
+  it('deletes a token', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    await deleteToken('token/1');
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/admin/api-tokens/token%2F1');
+    expect(fetch.mock.calls[0][1].method).toBe('DELETE');
+  });
+  it('clears the ephemeral secret on dialog close', () => {
+    const change = vi.fn();
+    const secret = new TokenSecret(change);
+    secret.show('api_fixture');
+    expect(change).toHaveBeenLastCalledWith('api_fixture');
+    secret.clear();
+    expect(change).toHaveBeenLastCalledWith('');
+  });
+  it('clears on destroy or logout and ignores late issuance', () => {
+    const change = vi.fn();
+    const secret = new TokenSecret(change);
+    secret.show('api_fixture');
+    secret.dispose();
+    secret.show('api_late');
+    expect(change).toHaveBeenLastCalledWith('');
   });
 });
