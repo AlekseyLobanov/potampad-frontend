@@ -112,3 +112,75 @@ export async function writeProfileManifest(lock, name, options) {
   await writeFile(join(stage, `${name}.json`), JSON.stringify(manifest) + '\n');
   return manifest;
 }
+
+export async function validateProfileBundle(lock, options = {}) {
+  const artifactLock =
+    options.artifactLock ??
+    JSON.parse(
+      await readFile(
+        new URL('../runtime/python/artifacts.json', import.meta.url),
+        'utf8',
+      ),
+    );
+  const noticeDirectory =
+    options.noticeDirectory ??
+    fileURLToPath(
+      new URL('../runtime/licenses/python-profiles/', import.meta.url),
+    );
+  const noticeIndex =
+    options.noticeIndex ??
+    JSON.parse(await readFile(join(noticeDirectory, 'index.json'), 'utf8'));
+  const artifactDirectory = options.artifactDirectory ?? wheels;
+  if (JSON.stringify(lock.info) !== JSON.stringify(artifactLock.abi)) {
+    for (const [key, value] of Object.entries(artifactLock.abi))
+      if (lock.info?.[key] !== value) throw new Error('Artifact ABI mismatch');
+  }
+  if (digest(JSON.stringify(noticeIndex)) !== artifactLock.notice_index_sha256)
+    throw new Error('Notice index hash mismatch');
+  const { readdir } = await import('node:fs/promises');
+  const expected = artifactLock.artifacts.map((p) => p.file_name).sort();
+  if (
+    JSON.stringify((await readdir(artifactDirectory)).sort()) !==
+    JSON.stringify(expected)
+  )
+    throw new Error('Artifact directory composition mismatch');
+  for (const artifact of artifactLock.artifacts) {
+    const pkg = lock.packages[artifact.name];
+    if (
+      !pkg ||
+      ['version', 'file_name', 'sha256'].some((k) => pkg[k] !== artifact[k]) ||
+      JSON.stringify(pkg.depends) !== JSON.stringify(artifact.depends)
+    )
+      throw new Error('Artifact lock mismatch');
+    const bytes = await readFile(join(artifactDirectory, artifact.file_name));
+    if (bytes.length !== artifact.bytes || digest(bytes) !== artifact.sha256)
+      throw new Error('Artifact hash mismatch');
+  }
+  for (const notice of noticeIndex.notices) {
+    if (
+      !notice.file ||
+      notice.file.split('/').some((p) => !p || p === '..' || p === '.') ||
+      notice.file.includes('\\') ||
+      notice.file.startsWith('/')
+    )
+      throw new Error('Unsafe notice path');
+    const bytes = await readFile(join(noticeDirectory, notice.file));
+    if (bytes.length !== notice.bytes || digest(bytes) !== notice.sha256)
+      throw new Error('Notice hash mismatch');
+    if (options.stage) {
+      const target = join(
+        options.stage,
+        'licenses/python-profiles',
+        notice.file,
+      );
+      await mkdir(join(target, '..'), { recursive: true });
+      await writeFile(target, bytes);
+    }
+  }
+  if (options.stage)
+    await writeFile(
+      join(options.stage, 'licenses/python-profiles/index.json'),
+      JSON.stringify(noticeIndex) + '\n',
+    );
+  return { artifacts: artifactLock.artifacts, notices: noticeIndex.notices };
+}

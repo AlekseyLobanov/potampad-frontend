@@ -226,7 +226,7 @@ test('manifest binds core assets and package bytes to a deterministic digest', a
   );
 });
 
-test('default build publishes only base with verified core assets and no ML payload', async () => {
+test('default build publishes approved profiles while base contains no ML payload', async () => {
   const { execFileSync } = await import('node:child_process');
   execFileSync(process.execPath, ['scripts/build-runtime.mjs'], {
     cwd: new URL('../', import.meta.url),
@@ -236,11 +236,46 @@ test('default build publishes only base with verified core assets and no ML payl
   const index = JSON.parse(
     await readFile(new URL('manifest.json', directory), 'utf8'),
   );
-  assert.deepEqual(Object.keys(index.profiles), ['python-base']);
+  assert.deepEqual(Object.keys(index.profiles), [
+    'python-base',
+    'python-numpy',
+    'python-ml',
+  ]);
   const base = JSON.parse(
     await readFile(new URL(index.profiles['python-base'], directory), 'utf8'),
   );
   assert.deepEqual(base.packages, []);
+  const notices = JSON.parse(
+    await readFile(new URL(index.licenses.PythonProfiles, directory), 'utf8'),
+  );
+  assert.equal(notices.notices.length, 96);
+  for (const notice of notices.notices) {
+    const bytes = await readFile(
+      new URL(`licenses/python-profiles/${notice.file}`, directory),
+    );
+    assert.equal(bytes.length, notice.bytes);
+    assert.equal(
+      createHash('sha256').update(bytes).digest('hex'),
+      notice.sha256,
+    );
+  }
+  const numpy = JSON.parse(
+    await readFile(new URL(index.profiles['python-numpy'], directory), 'utf8'),
+  );
+  const ml = JSON.parse(
+    await readFile(new URL(index.profiles['python-ml'], directory), 'utf8'),
+  );
+  assert.deepEqual(
+    numpy.packages.map((p) => p.name),
+    ['numpy'],
+  );
+  assert.equal(ml.packages.length, 5);
+  for (const pkg of ml.packages) {
+    const bytes = await readFile(new URL(pkg.file, directory));
+    assert.equal(bytes.length, pkg.bytes);
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), pkg.sha256);
+  }
+
   for (const [key, asset] of Object.entries(base.assets)) {
     assert.equal(
       asset.file,
@@ -315,3 +350,84 @@ test('Go build manifest binds its worker and core bytes to a deterministic full 
       .digest('hex'),
   );
 });
+
+test('approved product bundle matches pinned lock and preserves all 96 public notices', async () => {
+  const lock = JSON.parse(
+    await readFile(
+      new URL('../node_modules/pyodide/pyodide-lock.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const bundle = await api.validateProfileBundle(lock);
+  assert.equal(bundle.artifacts.length, 5);
+  assert.equal(bundle.notices.length, 96);
+  const packages = await api.resolveProfile(lock, 'python-ml');
+  assert.deepEqual(
+    packages.map((p) => p.bytes),
+    [180317, 2960568, 14029750, 18638, 4449204],
+  );
+});
+for (const scenario of [
+  'missing wheel',
+  'corrupt wheel',
+  'missing notice',
+  'corrupt notice',
+  'ABI',
+  'lock hash',
+]) {
+  test(`product bundle fails closed on ${scenario}`, async (t) => {
+    const { cp } = await import('node:fs/promises');
+    const directory = await mkdtemp(join(tmpdir(), 'product-bundle-'));
+    (t.after ?? t.onTestFinished).call(t, () =>
+      rm(directory, { recursive: true, force: true }),
+    );
+    await cp(
+      new URL('../runtime/python/', import.meta.url),
+      join(directory, 'python'),
+      { recursive: true },
+    );
+    await cp(
+      new URL('../runtime/licenses/python-profiles/', import.meta.url),
+      join(directory, 'notices'),
+      { recursive: true },
+    );
+    const artifactLock = JSON.parse(
+      await readFile(join(directory, 'python/artifacts.json'), 'utf8'),
+    );
+    const noticeIndex = JSON.parse(
+      await readFile(join(directory, 'notices/index.json'), 'utf8'),
+    );
+    const lock = JSON.parse(
+      await readFile(
+        new URL('../node_modules/pyodide/pyodide-lock.json', import.meta.url),
+        'utf8',
+      ),
+    );
+    if (scenario === 'missing wheel')
+      await rm(
+        join(directory, 'python/wheels', artifactLock.artifacts[0].file_name),
+      );
+    if (scenario === 'corrupt wheel')
+      await writeFile(
+        join(directory, 'python/wheels', artifactLock.artifacts[0].file_name),
+        'bad',
+      );
+    if (scenario === 'missing notice')
+      await rm(join(directory, 'notices', noticeIndex.notices[0].file));
+    if (scenario === 'corrupt notice')
+      await writeFile(
+        join(directory, 'notices', noticeIndex.notices[0].file),
+        'bad',
+      );
+    if (scenario === 'ABI') lock.info.abi_version = 'other';
+    if (scenario === 'lock hash') lock.packages.numpy.sha256 = '0'.repeat(64);
+    await assert.rejects(
+      api.validateProfileBundle(lock, {
+        artifactDirectory: join(directory, 'python/wheels'),
+        noticeDirectory: join(directory, 'notices'),
+        artifactLock,
+        noticeIndex,
+      }),
+    );
+  });
+}

@@ -11,7 +11,10 @@ import {
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { writeProfileManifest } from './runtime-profiles.mjs';
+import {
+  validateProfileBundle,
+  writeProfileManifest,
+} from './runtime-profiles.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runtime = join(root, 'runtime/yaegi');
@@ -142,6 +145,8 @@ async function build(stage) {
   manifest.go.digest = createHash('sha256')
     .update(JSON.stringify({ assets: goAssets }))
     .digest('hex');
+  await validateProfileBundle(lock, { stage });
+  manifest.licenses.PythonProfiles = 'licenses/python-profiles/index.json';
   manifest.profiles = {};
   for (const [name, profile] of Object.entries(profiles.profiles)) {
     if (!profile.approved) continue;

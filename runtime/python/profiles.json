@@ -3,14 +3,20 @@
   "pyodide_version": "314.0.8",
   "abi_version": "2026_0",
   "profiles": {
-    "python-base": { "approved": true, "roots": [], "packages": {} },
+    "python-base": {
+      "approved": true,
+      "roots": [],
+      "packages": {}
+    },
     "python-numpy": {
-      "approved": false,
+      "approved": true,
       "roots": ["numpy"],
-      "packages": { "numpy": "2.4.6" }
+      "packages": {
+        "numpy": "2.4.6"
+      }
     },
     "python-ml": {
-      "approved": false,
+      "approved": true,
       "roots": ["scikit-learn"],
       "packages": {
         "numpy": "2.4.6",

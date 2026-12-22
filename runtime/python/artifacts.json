@@ -1,0 +1,51 @@
+{
+  "abi": {
+    "abi_version": "2026_0",
+    "arch": "wasm32",
+    "platform": "emscripten_5_0_3",
+    "python": "3.14.2"
+  },
+  "artifacts": [
+    {
+      "name": "numpy",
+      "version": "2.4.6",
+      "file_name": "numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "sha256": "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf",
+      "bytes": 2960568,
+      "depends": []
+    },
+    {
+      "name": "scipy",
+      "version": "1.18.0",
+      "file_name": "scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "sha256": "17ee329a957863516d1bb6a6aaa0c60576fac027e9cd3d43de27f58b5b599b50",
+      "bytes": 14029750,
+      "depends": ["numpy"]
+    },
+    {
+      "name": "scikit-learn",
+      "version": "1.8.0",
+      "file_name": "scikit_learn-1.8.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "sha256": "432f560f54c5283d13e9d7c11dddc8bdf2f15aec326cc1d7314f600786154181",
+      "bytes": 4449204,
+      "depends": ["scipy", "joblib", "threadpoolctl"]
+    },
+    {
+      "name": "joblib",
+      "version": "1.5.3",
+      "file_name": "joblib-1.5.3-py3-none-any.whl",
+      "sha256": "fb2860ff70d0b6b43a3df5e3ce52d3a938ad2fcacd80a3f2f3f37e930843e607",
+      "bytes": 180317,
+      "depends": []
+    },
+    {
+      "name": "threadpoolctl",
+      "version": "3.6.0",
+      "file_name": "threadpoolctl-3.6.0-py3-none-any.whl",
+      "sha256": "3521783ffb6bf212e03fb67ec1955af206d6ba7ea09ac21f200875077bbbe7c2",
+      "bytes": 18638,
+      "depends": []
+    }
+  ],
+  "notice_index_sha256": "6b002f87f4a9821c49989faff025a542a4907f537900ab6c8471a43a8c9cf2ca"
+}
