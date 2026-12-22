@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { fade } from 'svelte/transition';
   import Dialog from '../components/Dialog.svelte';
   import Editor from '../components/Editor.svelte';
@@ -138,9 +138,12 @@
   let peers = $state.raw<PresenceEntry[]>([]);
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
+  let historyButton = $state<HTMLButtonElement>();
+  let compactFinal = $state(false);
   let reviewReset = $state(0);
   let review = $state.raw<HistoryView>({ kind: 'live' });
-  let finalRevision = $state<number>();
+  let finalVersion = $state<{ revision: number; event: number }>();
+  let loadingLastVersion = $state(false);
   let showClose = $state(false);
   let pendingBeforeClose = $state(false);
   let closeError = $state('');
@@ -153,7 +156,7 @@
   const finalUnavailable = $derived(
     room?.room.status === 'closed' &&
       room.rights.can_review &&
-      finalRevision === undefined,
+      finalVersion === undefined,
   );
   let error = $state('');
   let entry = $state<{ secret?: string }>();
@@ -268,8 +271,13 @@
       },
     });
     eventCursor = snapshot.initial_event_seq;
-    finalRevision =
-      snapshot.room.status === 'closed' ? snapshot.initial_revision : undefined;
+    finalVersion =
+      snapshot.room.status === 'closed'
+        ? {
+            revision: snapshot.initial_revision,
+            event: snapshot.initial_event_seq,
+          }
+        : undefined;
     syncStarted = false;
     syncStatus = snapshot.room.status === 'closed' ? 'Closed' : 'Reconnecting';
     historyView.returnToLive();
@@ -287,16 +295,17 @@
       recoveryDrafts = [...recoveryDrafts, { text, message }];
   }
 
-  async function reloadSyncedCode() {
+  async function reloadSyncedCode(shouldInstall = () => true) {
     if (reloading) return;
     reloading = true;
     try {
       const next = await bootstrap(alias, lifetime.signal);
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || !shouldInstall()) return;
       preservePending();
       installSnapshot(next);
     } catch (failure) {
-      if (!lifetime.signal.aborted) roomFeedback = roomError(failure);
+      if (!lifetime.signal.aborted && shouldInstall())
+        roomFeedback = roomError(failure);
     } finally {
       reloading = false;
     }
@@ -501,7 +510,7 @@
     if (value === 'Closed') showClosed(undefined);
   }
 
-  function showClosed(revision: number | undefined) {
+  function showClosed(version: typeof finalVersion) {
     if (!room || room.room.status === 'closed') return;
     executionController?.cancel();
     reviewReset++;
@@ -510,10 +519,10 @@
       room: { ...room.room, status: 'closed' },
       rights: { ...room.rights, can_edit: false, can_close: false },
     };
-    if (revision !== undefined) finalRevision = revision;
+    finalVersion = version;
     if (room.rights.can_review) {
-      if (finalRevision !== undefined)
-        void historyView.selectRevision(finalRevision);
+      if (version)
+        void historyView.selectRevision(version.revision, version.event);
       else {
         historyView.returnToLive();
         void reloadSyncedCode();
@@ -534,7 +543,10 @@
     try {
       const result = await historyView.closeRoom();
       if (lifetime.signal.aborted) return;
-      showClosed(result.final_revision);
+      showClosed({
+        revision: result.final_revision,
+        event: result.final_event_seq,
+      });
       showClose = false;
     } catch {
       if (!lifetime.signal.aborted) closeError = 'The room could not be ended.';
@@ -545,9 +557,45 @@
 
   function latest() {
     reviewReset++;
-    if (room?.room.status === 'closed' && finalRevision !== undefined)
-      void historyView.selectRevision(finalRevision);
+    if (room?.room.status === 'closed' && finalVersion)
+      return historyView.selectRevision(
+        finalVersion.revision,
+        finalVersion.event,
+      );
     else historyView.returnToLive();
+  }
+
+  async function hideHistory() {
+    reviewOpen = false;
+    await tick();
+    historyButton?.focus();
+  }
+
+  async function showLastVersion(event: MouseEvent) {
+    if (loadingLastVersion) return;
+    const button = event.currentTarget as HTMLButtonElement;
+    const hadFocus = document.activeElement === button;
+    loadingLastVersion = true;
+    try {
+      if (room?.room.status === 'closed' && finalVersion) {
+        const loaded = await latest();
+        if (loaded && !reviewOpen) compactFinal = true;
+      } else if (role === 'delegated_reviewer') {
+        const shown = review;
+        await reloadSyncedCode(() => !reviewOpen && review === shown);
+      } else {
+        latest();
+      }
+    } finally {
+      loadingLastVersion = false;
+    }
+    await tick();
+    if (
+      hadFocus &&
+      !button.isConnected &&
+      document.activeElement === document.body
+    )
+      historyButton?.focus();
   }
 
   function onDurableEvent(event: DurableEvent) {
@@ -595,7 +643,7 @@
       case 'room.closed':
         showClosed(
           typeof event.payload.final_revision === 'number'
-            ? event.payload.final_revision
+            ? { revision: event.payload.final_revision, event: event.event_seq }
             : undefined,
         );
         break;
@@ -827,8 +875,14 @@
       >
     {/if}
     {#if room?.rights.can_review && !reviewOpen}
-      <button type="button" class="ghost" onclick={() => (reviewOpen = true)}
-        >History</button
+      <button
+        type="button"
+        class="ghost"
+        bind:this={historyButton}
+        onclick={() => {
+          compactFinal = false;
+          reviewOpen = true;
+        }}>History</button
       >
     {/if}
     {#if role === 'participant' || canTryReviewer}
@@ -971,6 +1025,14 @@
             )}</span
           >
           <span class="spacer"></span>
+          {#if !reviewOpen && room.rights.can_review && review.kind !== 'live' && !compactFinal && !finalUnavailable}
+            <button
+              type="button"
+              aria-busy={loadingLastVersion}
+              onclick={(event) => void showLastVersion(event)}
+              >Last Version</button
+            >
+          {/if}
           {#if execution.enabled && room.room.status === 'open' && review.kind === 'live' && (runtimeLanguage || canStopRun)}
             <RunControls
               go={runtimeLanguage === 'go'}
@@ -1051,20 +1113,24 @@
             >
           </div>
         {:else if review.kind !== 'live'}
-          <div class="recording-notice">
-            <span
-              >{review.kind === 'revision'
-                ? `Revision ${review.document.revision} · Read-only`
-                : review.kind === 'error'
-                  ? 'Revision is unavailable.'
-                  : `Loading revision ${review.revision}…`}</span
+          {#if !compactFinal || review.kind !== 'revision'}<div
+              class="recording-notice"
             >
-            {#if room.room.status === 'open'}<button
-                type="button"
-                class="ghost"
-                onclick={latest}>Back to live</button
-              >{/if}
-          </div>
+              <span
+                >{review.kind === 'revision'
+                  ? `Revision ${review.document.revision} · Read-only`
+                  : review.kind === 'error'
+                    ? 'Revision is unavailable.'
+                    : loadingLastVersion
+                      ? 'Loading last version…'
+                      : `Loading revision ${review.revision}…`}</span
+              >
+              {#if reviewOpen && room.room.status === 'open'}<button
+                  type="button"
+                  class="ghost"
+                  onclick={latest}>Back to live</button
+                >{/if}
+            </div>{/if}
           {#if review.document}
             {#key `${review.document.revision}:${review.document.event_seq}`}<HistoryEditor
                 document={review.document}
@@ -1244,7 +1310,7 @@
           selectRun={(run) => historyView.selectRun(run)}
           cancelSelection={() => historyView.cancelSelection()}
           live={latest}
-          hide={() => (reviewOpen = false)}
+          hide={() => void hideHistory()}
         />
       {/if}
     </main>

@@ -4,6 +4,7 @@
   import {
     formatInterviewElapsed,
     timelineContextTracks,
+    timelineTooltipPosition,
     type InterviewClock,
     type TimelineData,
     type TimelineMetric,
@@ -42,7 +43,17 @@
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
+  const metricLabel = $derived(
+    metric === 'edits' ? 'Edit activity' : 'Code size',
+  );
   let legend = $state(false);
+  let tip = $state.raw<{
+    anchor: HTMLElement;
+    text: string;
+    x: number;
+    y: number;
+    above: boolean;
+  }>();
   let timer: ReturnType<typeof setTimeout>;
   const first = $derived(
     data.range_start_at ? Date.parse(data.range_start_at) : NaN,
@@ -149,42 +160,94 @@
     clearTimeout(timer);
   }
   function toggleLegend() {
+    tip = undefined;
     if (legend) return hideLegend();
     legend = true;
     timer = setTimeout(hideLegend, 5000);
   }
+
+  function showTip(event: Event, text: string) {
+    if (legend) return;
+    const anchor = event.currentTarget as HTMLElement;
+    tip = {
+      anchor,
+      text,
+      ...timelineTooltipPosition(anchor.getBoundingClientRect()),
+    };
+  }
+
+  function hideTip(event: Event) {
+    if (tip?.anchor === event.currentTarget) tip = undefined;
+  }
+
+  function tipKey(event: KeyboardEvent) {
+    if (event.key === 'Escape') hideTip(event);
+  }
   onDestroy(() => clearTimeout(timer));
 </script>
+
+<svelte:window onresize={() => (tip = undefined)} />
 
 <section class="timeline" aria-label="History timeline">
   <div class="timeline-head">
     <div class="legend">
       <button
         type="button"
-        class="ghost"
+        class="legend-button"
         aria-label="Timeline legend"
         aria-expanded={legend}
         onclick={toggleLegend}
         onblur={hideLegend}
         onkeydown={(event) => {
           if (event.key === 'Escape') hideLegend();
-        }}>ⓘ</button
+        }}
       >
-      {#if legend}<span class="legend-popup" role="status"
-          >Edit activity counts insertions and deletions. Code size shows the
-          total characters in each version. ▶ Run · ◆ Review note · dashed
-          outline: room connection lost.</span
-        >{/if}
+        <svg
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="10" cy="10" r="8" />
+          <path d="M10 9v5M10 6v.2" />
+        </svg>
+      </button>
+      {#if legend}
+        <div class="legend-popup" role="status">
+          <strong>Timeline legend</strong>
+          <dl>
+            <dt>Edit activity</dt>
+            <dd>Characters added and removed</dd>
+            <dt>Code size</dt>
+            <dd>Total characters in each revision</dd>
+            <dt><span aria-hidden="true">▶ </span>Run</dt>
+            <dd>Code execution</dd>
+            <dt><span aria-hidden="true">◆ </span>Review note</dt>
+            <dd>Note attached to a revision</dd>
+            <dt>Named bar</dt>
+            <dd>Participant context</dd>
+            <dt>Dashed outline</dt>
+            <dd>Room connection lost</dd>
+          </dl>
+        </div>
+      {/if}
     </div>
     <button
       type="button"
       class="metric"
       aria-label="Code size"
       aria-pressed={metric === 'size'}
-      title={metric === 'edits'
-        ? 'Edit activity · switch to code size'
-        : 'Code size · switch to edit activity'}
-      onclick={() => (metric = metric === 'edits' ? 'size' : 'edits')}
+      onpointerenter={(event) => showTip(event, metricLabel)}
+      onpointerleave={hideTip}
+      onfocus={(event) => showTip(event, metricLabel)}
+      onblur={hideTip}
+      onkeydown={tipKey}
+      onclick={(event) => {
+        metric = metric === 'edits' ? 'size' : 'edits';
+        showTip(event, metric === 'edits' ? 'Edit activity' : 'Code size');
+      }}
     >
       <span class="metric-icon {metric}" aria-hidden="true"></span>
     </button>
@@ -255,21 +318,39 @@
         class:scrollable={contextTracks.length > 6}
         role="group"
         aria-label="Participant context"
+        onscroll={() => {
+          tip =
+            tip && document.activeElement === tip.anchor
+              ? {
+                  ...tip,
+                  ...timelineTooltipPosition(
+                    tip.anchor.getBoundingClientRect(),
+                  ),
+                }
+              : undefined;
+        }}
       >
         {#each contextTracks as [key, track] (key)}
           <div class="context-row">
             {#each track as { interval, start, end } (interval.id)}
-              <span
+              {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)}`}
+              <button
+                type="button"
                 class="context"
                 class:connection={interval.kind === 'room_connection_lost'}
                 class:uncertain={!interval.started_at ||
                   (interval.finished && !interval.ended_at)}
-                role="img"
-                aria-label={`${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)}`}
+                aria-label={description}
                 style:--context-color={contextColor(interval.participant_id)}
                 style:left={`${x(start)}%`}
                 style:width={`${Math.max(0.5, x(end) - x(start))}%`}
-                >{interval.display_name}</span
+                onpointerenter={(event) => showTip(event, description)}
+                onpointerleave={hideTip}
+                onfocus={(event) => showTip(event, description)}
+                onblur={hideTip}
+                onkeydown={tipKey}
+                onclick={(event) => showTip(event, description)}
+                >{interval.display_name}</button
               >
             {/each}
           </div>
@@ -345,6 +426,15 @@
       {/each}
     </details>
   {/if}
+  {#if tip}
+    <span
+      class="timeline-tooltip"
+      class:above={tip.above}
+      role="tooltip"
+      style:--tip-x={`${tip.x}px`}
+      style:--tip-y={`${tip.y}px`}>{tip.text}</span
+    >
+  {/if}
 </section>
 
 <style>
@@ -392,7 +482,7 @@
     );
   }
   .metric-icon.size {
-    width: var(--marker-width);
+    width: 19px;
     clip-path: polygon(
       0 87%,
       34% 87%,
@@ -423,12 +513,60 @@
     position: absolute;
     z-index: 4;
     left: 0;
-    top: 100%;
-    width: min(230px, 60vw);
-    padding: 8px;
-    background: var(--panel);
+    top: calc(100% + 5px);
+    width: min(340px, calc(100vw - 28px));
+    padding: 10px 12px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .legend-button {
+    width: 28px;
+  }
+  .legend-button svg {
+    width: 16px;
+    height: 16px;
+  }
+  .legend-popup dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 5px 10px;
+    margin: 8px 0 0;
+  }
+  .legend-popup dt {
+    font-weight: 600;
+  }
+  .legend-popup dd {
+    color: var(--muted);
+    margin: 0;
+  }
+  .timeline-tooltip {
+    --tip-max: min(270px, calc(100vw - 16px));
+    z-index: 20;
+    position: fixed;
+    left: clamp(
+      8px,
+      calc(var(--tip-x) - 72px),
+      calc(100vw - var(--tip-max) - 8px)
+    );
+    top: var(--tip-y);
+    width: max-content;
+    max-width: var(--tip-max);
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  .timeline-tooltip.above {
+    transform: translateY(-100%);
   }
   .graph {
     height: clamp(66px, calc(18px + 15px * var(--context-rows)), 108px);
@@ -455,8 +593,11 @@
   }
   .context {
     position: absolute;
+    display: block;
     height: 13px;
     min-width: 7px;
+    min-height: 0;
+    padding-block: 0;
     padding-inline: 2px;
     border: 1px solid var(--context-color);
     border-radius: 3px;
@@ -465,6 +606,8 @@
     font-size: 9px;
     font-weight: 650;
     line-height: 11px;
+    text-align: left;
+    pointer-events: auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

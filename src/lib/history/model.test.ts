@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { RoomDocument } from '../contracts';
 import {
   authorLabel,
+  contextTimeRange,
   feedAuthor,
   reviewListQuery,
   HistoryModel,
   type ClosedRoom,
+  type ContextInterval,
   type HistoryRun,
 } from './model';
 
@@ -14,6 +16,37 @@ const revision = (id: number): RoomDocument => ({
   event_seq: id + 1,
   text: `edit ${id}\n`,
   language: 'python',
+});
+
+it('formats context bounds in the requested timezone and preserves unknown bounds', () => {
+  const interval: ContextInterval = {
+    id: 'interval',
+    participant_id: 'p',
+    display_name: 'Sam',
+    kind: 'window_unfocused',
+    source: 'browser',
+    observed_at: '2026-12-19T10:00:00Z',
+    started_at: '2026-12-19T10:00:00Z',
+    ended_at: null,
+    finished: false,
+    review_seq: 1,
+  };
+  const time = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    timeZone: 'Europe/Moscow',
+  });
+  expect(contextTimeRange(interval, time)).toBe('13:00:00 – Ongoing');
+  expect(
+    contextTimeRange({ ...interval, started_at: null, finished: true }, time),
+  ).toBe('Unknown start – Unknown end');
+  expect(
+    contextTimeRange(
+      { ...interval, ended_at: '2026-12-19T10:00:42Z', finished: true },
+      time,
+    ),
+  ).toBe('13:00:00 – 13:00:42');
 });
 const closed: ClosedRoom = {
   room_id: 'room',

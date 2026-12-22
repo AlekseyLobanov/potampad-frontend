@@ -4,8 +4,18 @@ import {
   formatInterviewElapsed,
   hasNewReviewCut,
   timelineContextTracks,
+  timelineTooltipPosition,
   type InterviewClock,
 } from './timeline';
+
+it('positions a tooltip above its anchor only when there is room above it', () => {
+  expect(
+    timelineTooltipPosition({ left: 20, width: 40, top: 60, bottom: 76 }),
+  ).toEqual({ x: 40, y: 81, above: false });
+  expect(
+    timelineTooltipPosition({ left: 20, width: 40, top: 90, bottom: 106 }),
+  ).toEqual({ x: 40, y: 85, above: true });
+});
 
 const clock: InterviewClock = {
   status: {

@@ -21,7 +21,12 @@ def open_room(browser, base):
     reviewer.goto(f"{base}/r/{alias}")
     participant.goto(f"{base}/r/{alias}")
     participant.get_by_label("Display name").fill("Sam")
-    participant.get_by_role("button", name="Join room", exact=True).click()
+    with participant.expect_response(
+        lambda response: response.url == endpoint + "/clients"
+        and response.request.method == "POST"
+        and response.ok
+    ) as registration:
+        participant.get_by_role("button", name="Join room", exact=True).click()
     for page in (reviewer, participant):
         expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
 
@@ -31,11 +36,11 @@ def open_room(browser, base):
     execution.press("Space")
     expect(execution).to_be_checked()
     execution.press("Escape")
-    return reviewer, participant, endpoint, headers
+    return reviewer, participant, endpoint, headers, registration.value.json()
 
 
 def test_history(browser, base):
-    reviewer, participant, endpoint, headers = open_room(browser, base)
+    reviewer, participant, endpoint, headers, _ = open_room(browser, base)
     try:
         editor = participant.get_by_label("Code editor")
         editor.fill("print('first')")
@@ -61,10 +66,16 @@ def test_history(browser, base):
         timeline = reviewer.get_by_role("region", name="History timeline")
         expect(timeline).to_be_visible()
         metric = timeline.get_by_role("button", name="Code size", exact=True)
+        tooltip = timeline.get_by_role("tooltip")
+        metric.hover()
+        expect(tooltip).to_have_text("Edit activity")
         expect(metric).to_have_attribute("aria-pressed", "false")
         metric.click()
         expect(timeline.get_by_role("img", name="Document size by time")).to_be_visible()
         expect(metric).to_have_attribute("aria-pressed", "true")
+        expect(tooltip).to_have_text("Code size")
+        metric.press("Escape")
+        expect(tooltip).to_have_count(0)
         metric.press("Space")
         expect(timeline.get_by_role("img", name="Characters edited by time")).to_be_visible()
         assert timeline.bounding_box()["y"] < reviewer.get_by_text("main.py", exact=True).bounding_box()["y"]
@@ -73,6 +84,7 @@ def test_history(browser, base):
         legend.focus()
         legend.press("Space")
         expect(legend).to_have_attribute("aria-expanded", "true")
+        expect(timeline.get_by_role("definition").filter(has_text="Room connection lost")).to_be_visible()
         history.get_by_role("slider", name="History detail").focus()
         expect(legend).to_have_attribute("aria-expanded", "false")
         reviewer.get_by_role("button", name="Hide output", exact=True).click()
@@ -107,6 +119,11 @@ def test_history(browser, base):
         expect(card).to_have_attribute("aria-pressed", "false")
         select_run()
 
+        with participant.expect_response(
+            lambda response: response.url == endpoint + "/document"
+            and response.request.method == "PATCH" and response.ok
+        ):
+            participant.get_by_label("Syntax language").select_option("javascript")
         assert reviewer.request.post(endpoint + "/close", headers=headers).ok
         expect(final).to_be_visible()
         expect(historical_code).to_have_text("print('final')")
@@ -121,6 +138,17 @@ def test_history(browser, base):
         expect(card).to_have_attribute("aria-pressed", "false")
         expect(participant.get_by_text("This room has ended.", exact=True)).to_be_visible()
         expect(history.get_by_role("button", name="Add note", exact=True)).to_have_count(0)
+        select_run()
+        history.get_by_role("button", name="Hide history", exact=True).click()
+        last_version = reviewer.get_by_role("button", name="Last Version", exact=True)
+        expect(last_version).to_be_visible()
+        last_version.click()
+        expect(historical_code).to_have_text("print('final')")
+        expect(reviewer.get_by_text("main.js", exact=True)).to_be_visible()
+        expect(reviewer.get_by_role("button", name="History", exact=True)).to_be_focused()
+        expect(reviewer.locator(".recording-notice")).to_have_count(0)
+        expect(last_version).to_have_count(0)
+        expect(output).to_have_count(0)
         grant = reviewer.request.post(endpoint + "/reviewer-links", headers=headers)
         assert grant.ok, grant.status
         second = browser.new_context(
@@ -165,7 +193,7 @@ def test_history(browser, base):
 
 
 def test_live_review(browser, base):
-    reviewer, participant, _, _ = open_room(browser, base)
+    reviewer, participant, endpoint, headers, registration = open_room(browser, base)
     try:
         timeline = reviewer.get_by_role("region", name="History timeline")
         clock = timeline.get_by_label("Interview duration")
@@ -183,6 +211,12 @@ def test_live_review(browser, base):
         expect(reviewer.get_by_label("Historical code")).to_have_text("print('live')")
         expect(history.get_by_role("slider", name="Playback time")).to_be_visible()
         expect(timeline.get_by_role("slider", name="Timeline revision")).to_be_visible()
+        if registration.get("report_context"):
+            for sequence, unfocused in ((100, False), (101, True)):
+                response = participant.request.post(endpoint + "/review-context", headers=headers, data={
+                    "client_id": registration["client_id"], "sequence": sequence, "window_unfocused": unfocused,
+                })
+                assert response.ok, response.status
         participant.get_by_label("Code editor").fill("print('second')")
         expect(participant.get_by_text("Synced", exact=True)).to_be_visible()
         expect(reviewer.get_by_label("Historical code")).to_have_text("print('live')")
@@ -190,6 +224,37 @@ def test_live_review(browser, base):
         expect(reviewer.get_by_label("Code editor")).to_have_text("print('second')")
         expect(history.get_by_role("slider", name="Playback time")).to_have_count(0)
         expect(timeline.get_by_role("slider", name="Timeline revision")).to_have_count(0)
+        if registration.get("report_context"):
+            reviewer.set_viewport_size({"width": 390, "height": 844})
+            bar = timeline.get_by_role("button", name="Sam · Window unfocused", exact=False).last
+            expect(bar).to_have_text("Sam")
+            bar.hover()
+            tip = timeline.get_by_role("tooltip")
+            expect(tip).to_contain_text("Sam · Window unfocused")
+            box = tip.bounding_box()
+            assert 0 <= box["x"] and box["x"] + box["width"] <= 390, box
+            reviewer.mouse.move(0, 0)
+            expect(timeline.get_by_role("tooltip")).to_have_count(0)
+            bar.focus()
+            expect(timeline.get_by_role("tooltip")).to_contain_text("Ongoing")
+            bar.press("Escape")
+            expect(timeline.get_by_role("tooltip")).to_have_count(0)
+        history.get_by_role("slider", name="History detail").press("End")
+        older = history.get_by_role("button", name="Revision 1 · Sam", exact=False).last
+        older.click()
+        expect(reviewer.get_by_label("Historical code")).to_be_visible()
+        hide = history.get_by_role("button", name="Hide history", exact=True)
+        assert hide.inner_text() == ""
+        hide.press("Space")
+        expect(reviewer.get_by_role("button", name="History", exact=True)).to_be_focused()
+        expect(history).to_have_count(0)
+        last_version = reviewer.get_by_role("button", name="Last Version", exact=True)
+        expect(last_version).to_be_visible()
+        last_version.click()
+        expect(reviewer.get_by_label("Code editor")).to_have_text("print('second')")
+        expect(reviewer.get_by_role("button", name="History", exact=True)).to_be_focused()
+        expect(reviewer.locator(".recording-notice")).to_have_count(0)
+        expect(last_version).to_have_count(0)
         print("history_run OK: candidate clock, automatic history and Live controls", flush=True)
     finally:
         participant.context.close()
@@ -197,7 +262,7 @@ def test_live_review(browser, base):
 
 
 def test_late_permission(browser, base):
-    reviewer, participant, endpoint, _ = open_room(browser, base)
+    reviewer, participant, endpoint, _, _ = open_room(browser, base)
     try:
         # Count actual execute messages sent to the sandbox, including any
         # execution that might never publish a result to the server.

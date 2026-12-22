@@ -437,12 +437,30 @@
         onclick={() => startNote()}>Add note</button
       >
     {/if}
+    <button
+      type="button"
+      class="ghost icon-button close-history"
+      aria-label="Hide history"
+      title="Hide history"
+      onclick={hide}
+    >
+      <svg
+        class="icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <path d="m6 6 12 12M18 6 6 18" />
+      </svg>
+    </button>
   </div>
   <div class="review-actions">
     <button class="ghost" type="button" onclick={viewLive}
       >{closed ? 'Final' : 'Live'}</button
     >
-    <button class="ghost" type="button" onclick={hide}>Hide history</button>
   </div>
   {#if selected && revision !== undefined && revision >= selected.first_revision && revision <= selected.last_revision}
     <div class="review-navigation">
@@ -773,6 +791,9 @@
   .review-actions {
     justify-content: space-between;
     padding-block: 4px;
+  }
+  .close-history {
+    flex-shrink: 0;
   }
   .note {
     overflow-wrap: anywhere;

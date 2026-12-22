@@ -1,6 +1,17 @@
 import { request, roomEndpoint } from '../api';
 import type { ContextInterval } from './model';
 
+export function timelineTooltipPosition(
+  rect: Pick<DOMRect, 'left' | 'width' | 'top' | 'bottom'>,
+) {
+  const above = rect.top >= 85;
+  return {
+    x: rect.left + rect.width / 2,
+    y: above ? rect.top - 5 : rect.bottom + 5,
+    above,
+  };
+}
+
 interface ContextSegment {
   interval: ContextInterval;
   start: number;
