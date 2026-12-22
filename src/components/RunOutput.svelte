@@ -1,5 +1,9 @@
 <script lang="ts">
-  import type { OutputMode, RunOutput } from '../lib/execution/model';
+  import {
+    runStatusLabels,
+    type OutputMode,
+    type RunOutput,
+  } from '../lib/execution/model';
   import { participantColor } from '../lib/editor/presence';
 
   let {
@@ -43,19 +47,11 @@
         : '',
   );
   const preview = $derived(sharedRun ? firstLine : diagnostic || firstLine);
-  const labels = {
-    completed: 'Completed',
-    error: 'Error',
-    output_limit: 'Output limit',
-    timed_out: 'Timed out',
-    interrupted: 'Interrupted',
-    stopped: 'Stopped',
-  } as const;
   const status = $derived(
     running
       ? 'Running'
       : result
-        ? labels[result.status]
+        ? runStatusLabels[result.status]
         : preparing
           ? 'Preparing runtime'
           : diagnostic

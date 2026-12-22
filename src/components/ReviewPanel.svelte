@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
+  import { runStatusLabels } from '../lib/execution/model';
   import Diff from './Diff.svelte';
   import Playback from './Playback.svelte';
   import {
@@ -16,6 +17,7 @@
     authorLabel,
     contextColor,
     contextLabel,
+    contextTimeRange,
     reviewData,
     type ReviewData,
     type ReviewItem,
@@ -25,6 +27,7 @@
     reviewListQuery,
     type HistoryDetail,
     type HistoryRun,
+    type ReviewFilter,
     type ReviewPage,
     type RevisionPage,
   } from '../lib/history/model';
@@ -73,20 +76,26 @@
 
   const details = ['episodes', 'groups', 'revisions'] as const;
   const detailLabels = ['Episodes', 'Groups', 'Revisions'];
+  const filters = [
+    { value: '', label: 'All', empty: 'No activity yet.' },
+    { value: 'run', label: 'Runs', empty: 'No runs yet.' },
+    { value: 'notes', label: 'Notes', empty: 'No review notes yet.' },
+    { value: 'context', label: 'Context', empty: 'No context events yet.' },
+  ] as const;
   let detail = $state<HistoryDetail>('episodes');
   let page = $state.raw<ReviewPage>();
   let items = $state.raw<ReviewPage['items']>([]);
   let playbackPage = $state.raw<RevisionPage>();
   let revisions = $state.raw<RevisionPage['revisions']>([]);
   let markers = $state.raw<TimelineData['markers']>([]);
-  let runsOnly = $state(false);
+  let filter = $state<ReviewFilter>('');
   let selected = $state<{ first_revision: number; last_revision: number }>();
   let busy = $state(false);
   let failure = $state('');
   let author = $state('');
   let loadedFilter = {
     detail: 'episodes' as HistoryDetail,
-    runsOnly: false,
+    filter: '' as ReviewFilter,
     author: '',
   };
   let showDiff = $state(false);
@@ -125,6 +134,12 @@
             ),
           );
         }
+      } else if (item.kind === 'context') {
+        options.set(item.interval.participant_id, item.interval.display_name);
+      } else if (item.kind === 'note') {
+        options.set(item.note.author_id, item.note.author_name);
+      } else if (item.kind === 'note_change') {
+        options.set(item.note.editor_id, item.note.editor_name);
       }
     }
     return options;
@@ -186,7 +201,7 @@
       const result = await reviewList(
         alias,
         lifetime.signal,
-        reviewListQuery(detail, runsOnly, pinned, mode === 'more', author),
+        reviewListQuery(detail, filter, pinned, mode === 'more', author),
       );
       if (lifetime.signal.aborted) return;
       if (!pinned) {
@@ -206,12 +221,12 @@
         extra = additional;
         showTimeline(chart, timelineRuns, additional);
       }
-      loadedFilter = { detail, runsOnly, author };
+      loadedFilter = { detail, filter, author };
       page = result;
       items = mode === 'more' ? [...items, ...result.items] : result.items;
     } catch {
       if (!lifetime.signal.aborted && mode !== 'auto') {
-        ({ detail, runsOnly, author } = loadedFilter);
+        ({ detail, filter, author } = loadedFilter);
         failure = 'History is unavailable.';
       }
     } finally {
@@ -228,7 +243,7 @@
     let prior = pinned;
     let more = false;
     do {
-      const query = reviewListQuery('groups', true, prior, more);
+      const query = reviewListQuery('groups', 'run', prior, more);
       query.set('start_at', chart.range_start_at);
       query.set('end_at', chart.range_end_at);
       prior = await reviewList(alias, lifetime.signal, query);
@@ -389,10 +404,15 @@
   }
 </script>
 
+{#snippet eventIcon(symbol: string, type = '')}
+  <span class="event-icon {type}" aria-hidden="true">{symbol}</span>
+{/snippet}
+
 <aside class="review" aria-label="Room history">
   <div class="review-head">
     <h2>History</h2>
     <label class="detail">
+      <span class="detail-icon" aria-hidden="true"></span>
       <input
         type="range"
         min="0"
@@ -407,8 +427,18 @@
           void load('filter');
         }}
       />
-      <span>{detailLabels[details.indexOf(detail)]}</span>
+      <span class="detail-name">{detailLabels[details.indexOf(detail)]}</span>
     </label>
+    {#if canWriteNotes && canCreateNote && !closed && revision !== undefined}
+      <button
+        type="button"
+        class="primary"
+        disabled={writing || busy}
+        onclick={() => startNote()}>Add note</button
+      >
+    {/if}
+  </div>
+  <div class="review-actions">
     <button class="ghost" type="button" onclick={viewLive}
       >{closed ? 'Final' : 'Live'}</button
     >
@@ -439,17 +469,19 @@
       {cancelSelection}
       loadMore={playbackPage?.has_more ? loadPlayback : undefined}
     />
-    <label class="filter">
-      <input
-        type="checkbox"
-        bind:checked={runsOnly}
-        disabled={busy || writing}
-        onchange={() => {
-          void load('filter');
-        }}
-      />
-      Runs only
-    </label>
+    <div class="history-filters" role="group" aria-label="History filters">
+      {#each filters as { value, label } (value)}
+        <button
+          type="button"
+          aria-pressed={filter === value}
+          disabled={busy || writing}
+          onclick={() => {
+            filter = value;
+            void load('filter');
+          }}>{label}</button
+        >
+      {/each}
+    </div>
     {#if author || authorOptions.size > 1}
       <label class="filter"
         >Author
@@ -468,143 +500,169 @@
         </select>
       </label>
     {/if}
-    {#each items as item (itemKey(item))}
-      {#if item.kind === 'run'}
-        <button
-          class="history-event"
-          type="button"
-          aria-pressed={selectedRunID === item.run.run_id}
-          onclick={() => chooseRun(item.run)}
-        >
-          <span
-            ><strong
-              >Run · {authorName(
-                item.run.participant_id,
-                item.run.author_display_name,
-              )}</strong
-            ><small>{item.run.language} · Revision {item.run.revision}</small
-            ></span
+    <div class="history-events">
+      {#each items as item (itemKey(item))}
+        {#if item.kind === 'run'}
+          <button
+            class="history-event"
+            type="button"
+            aria-pressed={selectedRunID === item.run.run_id}
+            onclick={() => chooseRun(item.run)}
           >
-          <time datetime={item.run.started_at}
-            >{time.format(new Date(item.run.started_at))}</time
+            {@render eventIcon('▶')}
+            <span class="event-info"
+              ><strong
+                >Run · {authorName(
+                  item.run.participant_id,
+                  item.run.author_display_name,
+                )}</strong
+              ><small
+                >{item.run.result
+                  ? runStatusLabels[item.run.result.status]
+                  : 'Running'} · Revision {item.run.revision}</small
+              ></span
+            >
+            <time datetime={item.run.started_at}
+              >{time.format(new Date(item.run.started_at))}</time
+            >
+          </button>
+        {:else if item.kind === 'note'}
+          <div class="history-event note">
+            {@render eventIcon('◆', 'note-icon')}
+            <button
+              type="button"
+              class="ghost event-info note-link"
+              onclick={() =>
+                selectManually(item.note.revision, item.note.event_seq)}
+            >
+              <strong>{item.note.text}</strong>
+              <small
+                >{item.note.author_name} · Revision {item.note.revision}</small
+              >
+            </button>
+            <div class="note-actions">
+              <time datetime={item.note.anchor_at}
+                >{time.format(new Date(item.note.anchor_at))}</time
+              >
+              {#if canWriteNotes}
+                <button
+                  type="button"
+                  class="ghost"
+                  onclick={() => startNote(item.note)}>Edit note</button
+                >
+              {/if}
+            </div>
+          </div>
+        {:else if item.kind === 'note_change'}
+          <div class="history-event note">
+            {@render eventIcon('✎', 'note-icon')}
+            <span class="event-info">
+              <strong>Note edited · {item.note.editor_name}</strong>
+              <small>{item.note.before} → {item.note.text}</small>
+            </span>
+            <time datetime={item.note.recorded_at}
+              >{time.format(new Date(item.note.recorded_at))}</time
+            >
+          </div>
+        {:else if item.kind === 'context'}
+          {@const interval = item.interval}
+          <div
+            class="history-event"
+            style:--context-color={contextColor(interval.participant_id)}
           >
-        </button>
-      {:else if item.kind === 'note'}
-        <div class="history-event note">
+            {@render eventIcon(
+              interval.kind === 'room_connection_lost'
+                ? '↔'
+                : interval.kind === 'page_hidden'
+                  ? '◐'
+                  : '↗',
+              'context-icon',
+            )}
+            <span class="event-info">
+              <strong>{contextLabel(interval.kind)}</strong>
+              <small
+                >{interval.display_name} · {contextTimeRange(
+                  interval,
+                  time,
+                )}</small
+              >
+            </span>
+          </div>
+        {:else if item.episode || item.group}
+          {@const group = item.episode ?? item.group!}
           <button
             type="button"
-            class="ghost"
-            onclick={() =>
-              selectManually(item.note.revision, item.note.event_seq)}
+            class="history-event"
+            aria-pressed={!selectedRunID &&
+              revision !== undefined &&
+              revision >= group.first_revision &&
+              revision <= group.last_revision}
+            onclick={() => choose(group)}
           >
-            <strong>◇ {item.note.author_name}</strong>
-            <small>{item.note.text}</small>
+            {@render eventIcon('≋')}
+            <span class="event-info"
+              ><strong
+                >{authorName(group.author, group.author_display_name)} · {group.type}</strong
+              ><small
+                >Revisions {group.first_revision}–{group.last_revision} · +{group.added}
+                −{group.deleted}</small
+              ></span
+            >
+            <time datetime={item.recorded_at}
+              >{time.format(new Date(item.recorded_at))}</time
+            >
           </button>
-          {#if canWriteNotes}<button
-              type="button"
-              class="ghost"
-              onclick={() => startNote(item.note)}>Edit note</button
-            >{/if}
-        </div>
-      {:else if item.kind === 'note_change'}
-        <div class="history-event note">
-          <span
-            ><strong>Note edited · {item.note.editor_name}</strong>
-            <small>{item.note.before} → {item.note.text}</small></span
+        {:else if item.revision_detail}
+          {@const entry = item.revision_detail}
+          <button
+            type="button"
+            class="history-event"
+            aria-pressed={!selectedRunID && revision === entry.revision}
+            onclick={() =>
+              choose({
+                first_revision: entry.revision,
+                last_revision: entry.revision,
+              })}
           >
-          <time datetime={item.note.recorded_at}
-            >{time.format(new Date(item.note.recorded_at))}</time
-          >
-        </div>
-      {:else if item.kind === 'context'}
-        <div
-          class="history-event note"
-          style:border-left-color={contextColor(item.interval.participant_id)}
-        >
-          <span
-            ><strong
-              >{contextLabel(item.interval.kind)} · {item.interval
-                .display_name}</strong
+            {@render eventIcon('≋')}
+            <span class="event-info"
+              ><strong
+                >Revision {entry.revision} · {authorName(entry.author)}</strong
+              >
+              <small>+{entry.added} −{entry.deleted}</small></span
             >
-            <small
-              >{item.interval.started_at
-                ? time.format(new Date(item.interval.started_at))
-                : 'Unknown start'}
-              – {item.interval.ended_at
-                ? time.format(new Date(item.interval.ended_at))
-                : 'Unknown end'}</small
-            ></span
-          >
-        </div>
-      {:else if item.episode || item.group}
-        {@const group = item.episode ?? item.group!}
-        <button
-          type="button"
-          class="history-event"
-          aria-pressed={!selectedRunID &&
-            revision !== undefined &&
-            revision >= group.first_revision &&
-            revision <= group.last_revision}
-          onclick={() => choose(group)}
-        >
-          <span
-            ><strong
-              >{authorName(group.author, group.author_display_name)} · {group.type}</strong
-            ><small
-              >Revisions {group.first_revision}–{group.last_revision} · +{group.added}
-              −{group.deleted}</small
-            ></span
-          >
-          <time datetime={item.recorded_at}
-            >{time.format(new Date(item.recorded_at))}</time
-          >
-        </button>
-      {:else if item.revision_detail}
-        {@const entry = item.revision_detail}
-        <button
-          type="button"
-          class="history-event"
-          aria-pressed={!selectedRunID && revision === entry.revision}
-          onclick={() =>
-            choose({
-              first_revision: entry.revision,
-              last_revision: entry.revision,
-            })}
-        >
-          <span
-            ><strong
-              >Revision {entry.revision} · {authorName(entry.author)}</strong
+            <time datetime={entry.recorded_at}
+              >{time.format(new Date(entry.recorded_at))}</time
             >
-            <small>+{entry.added} −{entry.deleted}</small></span
+          </button>
+        {:else if item.pending_group}
+          {@const pending = item.pending_group}
+          <button
+            class="history-event"
+            type="button"
+            onclick={() => choose(pending)}
           >
-          <time datetime={entry.recorded_at}
-            >{time.format(new Date(entry.recorded_at))}</time
-          >
-        </button>
-      {:else if item.pending_group}
-        {@const pending = item.pending_group}
-        <button
-          class="history-event"
-          type="button"
-          onclick={() => choose(pending)}
-        >
-          <span
-            ><strong
-              >In progress · {authorName(
-                pending.author,
-                pending.author_display_name,
-              )}</strong
-            ><small
-              >Revisions {pending.first_revision}–{pending.last_revision}</small
-            ></span
-          >
-          <span>+{pending.added} −{pending.deleted}</span>
-        </button>
-      {/if}
-    {:else}
-      {#if page}<p>{runsOnly ? 'No runs yet.' : 'No activity yet.'}</p>{/if}
-    {/each}
-    {#if markers.length}
+            {@render eventIcon('≋')}
+            <span class="event-info"
+              ><strong
+                >In progress · {authorName(
+                  pending.author,
+                  pending.author_display_name,
+                )}</strong
+              ><small
+                >Revisions {pending.first_revision}–{pending.last_revision}</small
+              ></span
+            >
+            <span>+{pending.added} −{pending.deleted}</span>
+          </button>
+        {/if}
+      {:else}
+        {#if page}<p>
+            {filters.find((entry) => entry.value === filter)?.empty}
+          </p>{/if}
+      {/each}
+    </div>
+    {#if markers.length && !filter}
       <details>
         <summary>Review signals</summary>
         {#each markers as marker, index (index)}
@@ -684,13 +742,6 @@
       disabled={busy || writing}
       onclick={() => void load('refresh')}>Refresh</button
     >
-    {#if canWriteNotes && canCreateNote && !closed && revision !== undefined}
-      <button
-        type="button"
-        disabled={writing || busy}
-        onclick={() => startNote()}>Add note</button
-      >
-    {/if}
     {#if revision !== undefined}<button
         type="button"
         aria-pressed={showDiff}
@@ -710,6 +761,7 @@
     background: var(--panel);
   }
   .review-head,
+  .review-actions,
   .review-navigation,
   .review-foot {
     padding: 10px 12px;
@@ -718,9 +770,30 @@
     align-items: center;
     border-bottom: 1px solid var(--border);
   }
+  .review-actions {
+    justify-content: space-between;
+    padding-block: 4px;
+  }
   .note {
-    border-left: 3px solid transparent;
     overflow-wrap: anywhere;
+  }
+  .note-link {
+    display: block;
+    text-align: left;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    font: inherit;
+  }
+  .note-actions {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+  }
+  .note-actions button {
+    min-height: 0;
+    padding: 2px;
+    font-size: 10px;
   }
   .note-form {
     padding: 8px 12px;
@@ -731,20 +804,49 @@
   }
   .detail {
     display: grid;
-    justify-items: center;
+    grid-template-columns: auto minmax(0, 76px);
+    justify-content: center;
+    align-items: center;
+    column-gap: 5px;
     font-size: 10px;
     flex: 1;
-    min-width: 40px;
+    min-width: 46px;
+  }
+  .detail-icon {
+    width: 14px;
+    height: 12px;
+    color: var(--muted);
+    background: currentColor;
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% 17%,
+      0 17%,
+      0 39%,
+      72% 39%,
+      72% 56%,
+      0 56%,
+      0 78%,
+      44% 78%,
+      44% 100%,
+      0 100%
+    );
   }
   .detail input {
-    width: min(100%, 92px);
+    width: 100%;
     margin: 0;
   }
+  .detail-name {
+    grid-column: 2;
+    text-align: center;
+    color: var(--muted);
+  }
   .review-head h2 {
-    font-size: 14px;
+    font-size: 17px;
     margin: 0;
   }
   .review-head button,
+  .review-actions button,
   .review-navigation button,
   .review-foot button {
     font-size: 12px;
@@ -774,15 +876,64 @@
     color: var(--text);
     padding: 3px 4px;
   }
+  .history-filters,
+  .history-events {
+    display: flex;
+    gap: 5px;
+  }
+  .history-filters {
+    flex-wrap: wrap;
+    margin-block: 8px;
+  }
+  .history-filters button {
+    min-height: 26px;
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+  .history-filters button[aria-pressed='true'] {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .history-events {
+    flex-direction: column;
+  }
   .history-event {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
     width: 100%;
-    padding: 8px;
-    border-color: transparent;
-    background: transparent;
-    justify-content: space-between;
+    padding: 7px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
     gap: 8px;
     text-align: left;
     font-size: 12px;
+  }
+  button.history-event:hover {
+    background: var(--soft);
+  }
+  .event-icon {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 12px;
+  }
+  .note-icon {
+    background: var(--soft);
+    color: var(--text);
+  }
+  .context-icon {
+    background: color-mix(in srgb, var(--context-color) 22%, var(--surface));
+    color: var(--text);
+  }
+  .event-info {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .history-event[aria-pressed='true'] {
     background: var(--accent-soft);

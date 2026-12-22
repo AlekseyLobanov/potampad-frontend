@@ -35,6 +35,15 @@ export interface RecordedRun {
   stderr: string;
   duration_ms: number | null;
 }
+
+export const runStatusLabels: Record<RecordedRun['status'], string> = {
+  completed: 'Completed',
+  error: 'Error',
+  output_limit: 'Output limit',
+  timed_out: 'Timed out',
+  interrupted: 'Interrupted',
+  stopped: 'Stopped',
+};
 export interface RunOutput extends RecordedRun {
   participant_id: string;
   author_display_name?: string;

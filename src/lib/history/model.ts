@@ -143,6 +143,21 @@ export function contextLabel(kind: ContextInterval['kind']): string {
   }[kind];
 }
 
+export function contextTimeRange(
+  interval: ContextInterval,
+  time: Intl.DateTimeFormat,
+): string {
+  const start = interval.started_at
+    ? time.format(new Date(interval.started_at))
+    : 'Unknown start';
+  const end = interval.ended_at
+    ? time.format(new Date(interval.ended_at))
+    : interval.finished
+      ? 'Unknown end'
+      : 'Ongoing';
+  return `${start} – ${end}`;
+}
+
 export function contextColor(id: string): string {
   let index = 0;
   for (const char of id) index = (index * 31 + char.charCodeAt(0)) % 24;
@@ -192,15 +207,17 @@ export interface ReviewPage extends ReviewCut {
   has_more: boolean;
 }
 
+export type ReviewFilter = '' | 'run' | 'notes' | 'context';
+
 export function reviewListQuery(
   detail: HistoryDetail,
-  runsOnly: boolean,
+  filter: ReviewFilter,
   page?: ReviewCut & { next: number },
   more = false,
   author = '',
 ): URLSearchParams {
   const query = new URLSearchParams({ detail });
-  if (runsOnly) query.set('kind', 'run');
+  if (filter) query.set('kind', filter);
   if (author) query.set('author', author);
   if (page) {
     query.set('through_event_seq', String(page.through_event_seq));

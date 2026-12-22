@@ -197,7 +197,7 @@ def test_river_execution(base, mode):
         if not reviewer.get_by_role("complementary", name="Room history").is_visible():
             reviewer.get_by_role("button", name="History", exact=True).click()
         reviewer.get_by_role("button", name="Refresh", exact=True).click()
-        reviewer.get_by_role("checkbox", name="Runs only").check()
+        reviewer.get_by_role("button", name="Runs", exact=True).click()
         history = reviewer.get_by_role("complementary", name="Room history")
         cards = history.get_by_role("button", name="Run ·", exact=False)
         expect(cards).to_have_count(2, timeout=10000)

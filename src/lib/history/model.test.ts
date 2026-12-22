@@ -262,17 +262,15 @@ describe('history isolation', () => {
 
 it('pins both cuts when changing detail and uses the next cursor only on load more', () => {
   const page = { through_event_seq: 42, through_review_seq: 7, next: 10 };
-  const changed = reviewListQuery('revisions', true, page, false);
+  const changed = reviewListQuery('revisions', 'run', page, false);
   expect(Object.fromEntries(changed)).toEqual({
     detail: 'revisions',
     kind: 'run',
     through_event_seq: '42',
     through_review_seq: '7',
   });
-  expect(reviewListQuery('groups', false, page, true).get('after_item')).toBe(
-    '10',
-  );
-  expect(reviewListQuery('episodes', false).has('through_event_seq')).toBe(
-    false,
-  );
+  const notes = reviewListQuery('groups', 'notes', page, true);
+  expect(notes.get('after_item')).toBe('10');
+  expect(notes.get('kind')).toBe('notes');
+  expect(reviewListQuery('episodes', '').has('through_event_seq')).toBe(false);
 });
