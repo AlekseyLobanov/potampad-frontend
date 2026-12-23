@@ -1,5 +1,10 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import {
+    putFile,
+    managementError,
+    validateAttachments,
+  } from '../lib/group-management';
   import Dialog from './Dialog.svelte';
   import { ApiError } from '../lib/api';
   import {
@@ -46,6 +51,10 @@
     prelude: '',
     postlude: '',
   });
+  let attachments = $state<File[]>([]),
+    preparedRoom = $state<ManagedRoom>(),
+    tab = $state<'task' | 'prelude' | 'postlude'>('task');
+  const uploaded = new Set<string>();
   let busy = $state(false),
     error = $state('');
   const python = $derived(!!(draft.runtime || draft.prelude || draft.postlude));
@@ -55,17 +64,32 @@
     if (busy) return;
     error = '';
     try {
+      validateAttachments(attachments);
       const input = roomInput(draft, policy, profiles);
       if (group) input.group_id = group;
       busy = true;
-      const result = await attempt.submit(input);
-      if (!lifetime.signal.aborted) onCreated(result);
+      if (!preparedRoom) preparedRoom = await attempt.submit(input);
+      if (lifetime.signal.aborted) return;
+      for (const file of attachments) {
+        if (uploaded.has(file.name)) continue;
+        await putFile(
+          'rooms',
+          preparedRoom.id,
+          file.name,
+          file,
+          undefined,
+          lifetime.signal,
+        );
+        uploaded.add(file.name);
+      }
+      if (!lifetime.signal.aborted) onCreated(preparedRoom);
     } catch (failure) {
       if (lifetime.signal.aborted) return;
       if (failure instanceof ApiError) {
         if (failure.status === 401) onExpired();
-        error =
-          failure.code === 'runtime_unavailable'
+        error = preparedRoom
+          ? `Room created; attachments are not ready. ${managementError(failure)} Retry to finish preparation.`
+          : failure.code === 'runtime_unavailable'
             ? 'The selected environment is unavailable. Choose another profile or retry.'
             : failure.code === 'idempotency_conflict'
               ? 'This request conflicts with an earlier creation. Check the room list before trying again.'
@@ -83,107 +107,158 @@
 
 <Dialog title="Create classroom room" {onClose} wide>
   <form onsubmit={(event) => void submit(event)}>
-    <label>Private title<input class="field" bind:value={draft.title} /></label>
-    <label
-      >Private notes<textarea class="field" bind:value={draft.notes}
-      ></textarea></label
-    >
-    <label
-      >Task content<textarea class="field code" bind:value={draft.content}
-      ></textarea></label
-    >
-    <p class="admin-note">
-      The task is visible to participants. Title and notes are private.
-    </p>
-    <div class="pair">
+    <fieldset disabled={busy || !!preparedRoom}>
       <label
-        >Window begins<input
-          class="field"
-          placeholder="2027-01-15T10:00+03:00"
-          bind:value={draft.begin}
-        /></label
+        >Private title<input class="field" bind:value={draft.title} /></label
       >
       <label
-        >Window ends<input
-          class="field"
-          placeholder="2027-01-15T11:00+03:00"
-          bind:value={draft.end}
-        /></label
+        >Private notes<textarea class="field" bind:value={draft.notes}
+        ></textarea></label
       >
-    </div>
-    <p class="admin-note">
-      Enter local date and time or include a UTC offset. Both window edges are
-      required together. Times are saved in UTC.
-    </p>
-    <div class="pair">
-      <label
-        >Time limit (minutes, optional)<input
-          class="field"
-          type="number"
-          min="0.0000166666667"
-          max="525600"
-          step="any"
-          bind:value={
-            () => draft.minutes, (v) => (draft.minutes = String(v ?? ''))
-          }
-        /></label
+      <nav aria-label="Task and private Python blocks">
+        <button
+          type="button"
+          aria-pressed={tab === 'task'}
+          onclick={() => (tab = 'task')}>Task</button
+        ><button
+          type="button"
+          aria-pressed={tab === 'prelude'}
+          onclick={() => (tab = 'prelude')}>Prelude</button
+        ><button
+          type="button"
+          aria-pressed={tab === 'postlude'}
+          onclick={() => (tab = 'postlude')}>Postlude</button
+        >
+      </nav>
+      <label hidden={tab !== 'task'}
+        >Task content<textarea class="field code" bind:value={draft.content}
+        ></textarea></label
       >
-      <label
-        >Seats (optional, at most {policy.maxParticipants})<input
-          class="field"
-          type="number"
-          min="1"
-          max={policy.maxParticipants}
-          step="1"
-          bind:value={
-            () => draft.maxUsers, (v) => (draft.maxUsers = String(v ?? ''))
-          }
-        /></label
-      >
-    </div>
-    {#if python}
       <p class="admin-note">
-        Language: Python. A Python profile or private block fixes this room to
-        Python.
+        The task is visible to participants. Title and notes are private.
       </p>
-    {:else}
-      <label for="classroom-language">Language</label>
-      <select id="classroom-language" class="field" bind:value={draft.language}>
-        {#each policy.languages as language}<option value={language}
-            >{language}</option
+      <div class="pair">
+        <label
+          >Window begins<input
+            class="field"
+            placeholder="2027-01-15T10:00+03:00"
+            bind:value={draft.begin}
+          /></label
+        >
+        <label
+          >Window ends<input
+            class="field"
+            placeholder="2027-01-15T11:00+03:00"
+            bind:value={draft.end}
+          /></label
+        >
+      </div>
+      <p class="admin-note">
+        Enter local date and time or include a UTC offset. Both window edges are
+        required together. Times are saved in UTC.
+      </p>
+      <div class="pair">
+        <label
+          >Time limit (minutes, optional)<input
+            class="field"
+            type="number"
+            min="0.0000166666667"
+            max="525600"
+            step="any"
+            bind:value={
+              () => draft.minutes, (v) => (draft.minutes = String(v ?? ''))
+            }
+          /></label
+        >
+        <label
+          >Seats (optional, at most {policy.maxParticipants})<input
+            class="field"
+            type="number"
+            min="1"
+            max={policy.maxParticipants}
+            step="1"
+            bind:value={
+              () => draft.maxUsers, (v) => (draft.maxUsers = String(v ?? ''))
+            }
+          /></label
+        >
+      </div>
+      {#if python}
+        <p class="admin-note">
+          Language: Python. A Python profile or private block fixes this room to
+          Python.
+        </p>
+      {:else}
+        <label for="classroom-language">Language</label>
+        <select
+          id="classroom-language"
+          class="field"
+          bind:value={draft.language}
+        >
+          {#each policy.languages as language}<option value={language}
+              >{language}</option
+            >{/each}
+        </select>
+      {/if}
+      <label for="classroom-profile">Python environment</label>
+      <select id="classroom-profile" class="field" bind:value={draft.runtime}>
+        <option value="">Use room policy</option
+        >{#each profiles as profile}<option value={profile}>{profile}</option
           >{/each}
       </select>
-    {/if}
-    <label for="classroom-profile">Python environment</label>
-    <select id="classroom-profile" class="field" bind:value={draft.runtime}>
-      <option value="">Use room policy</option
-      >{#each profiles as profile}<option value={profile}>{profile}</option
-        >{/each}
-    </select>
-    <label
-      >Private Python prelude<textarea
-        class="field code"
-        bind:value={draft.prelude}
-      ></textarea></label
-    >
-    <label
-      >Private Python postlude<textarea
-        class="field code"
-        bind:value={draft.postlude}
-      ></textarea></label
-    >
+      <label hidden={tab !== 'prelude'}
+        >Private Python prelude<textarea
+          class="field code"
+          bind:value={draft.prelude}
+        ></textarea></label
+      >
+      <label hidden={tab !== 'postlude'}
+        >Private Python postlude<textarea
+          class="field code"
+          bind:value={draft.postlude}
+        ></textarea></label
+      >
+      <label
+        >Personal files (optional)<input
+          type="file"
+          multiple
+          onchange={(event) =>
+            (attachments = Array.from(event.currentTarget.files ?? []))}
+        /></label
+      >
+      <p>
+        Addresses appear after the room and all selected files are ready. File
+        limits and freeze rules apply.
+      </p>
+    </fieldset>
+    {#if preparedRoom}<p role="status">
+        Room created. Complete attachment preparation to receive its address.
+      </p>{/if}
     {#if error}<p role="alert" class="danger">{error}</p>{/if}
     <div class="dialog-actions">
       <button type="button" onclick={onClose}>Cancel</button><button
         type="submit"
         class="primary"
-        disabled={busy}>{busy ? 'Creating…' : 'Create room'}</button
+        disabled={busy}
+        >{busy
+          ? 'Preparing…'
+          : preparedRoom
+            ? 'Retry attachments'
+            : 'Create room'}</button
       >
     </div>
   </form>
 </Dialog>
 
 <style>
+  label[hidden] {
+    display: none;
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
   label {
     display: block;
     font-size: 12px;

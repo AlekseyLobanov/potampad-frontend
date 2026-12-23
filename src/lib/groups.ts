@@ -24,7 +24,7 @@ export interface RoomDraft {
 export function utcInput(value: string): string | null {
   if (!value) return null;
   const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})?$/.exec(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?$/.exec(
       value,
     );
   if (!match)
@@ -49,7 +49,9 @@ export function utcInput(value: string): string | null {
   // Reject nonexistent local clock times during a daylight-saving transition.
   if (!offset && (result.getHours() !== +h || result.getMinutes() !== +n))
     throw new Error('This local time does not exist.');
-  return result.toISOString();
+  const iso = result.toISOString();
+  const tail = match[7]?.slice(3) ?? '';
+  return tail ? iso.replace('Z', `${tail}Z`) : iso;
 }
 function text(value: string, label: string, bytes: number) {
   if (
@@ -86,6 +88,14 @@ export function profileChoices(value: {
     ),
   ].sort();
 }
+export function utcBefore(begin: string, end: string): boolean {
+  const order = (value: string) =>
+    value.replace(
+      /\.(\d+)Z$/,
+      (_, fraction: string) => `.${fraction.padEnd(6, '0')}Z`,
+    );
+  return order(begin) < order(end);
+}
 export function roomInput(
   draft: RoomDraft,
   policy: CreationPolicy,
@@ -94,7 +104,10 @@ export function roomInput(
   const metadata = metadataInput(draft.title, draft.notes);
   const begin = utcInput(draft.begin),
     end = utcInput(draft.end);
-  if ((begin === null) !== (end === null) || (begin && end && begin >= end))
+  if (
+    (begin === null) !== (end === null) ||
+    (begin && end && !utcBefore(begin, end))
+  )
     throw new Error(
       'Provide both window edges, with the end after the beginning.',
     );
@@ -126,12 +139,16 @@ export function roomInput(
     throw new Error('Choose a permitted language.');
   return {
     ...metadata,
-    begin_at: begin,
-    end_at: end,
-    time_limit_ms: limit,
-    max_users: seats,
-    language,
-    content,
+    ...(begin && end ? { begin_at: begin, end_at: end } : {}),
+    ...(limit !== null ? { time_limit_ms: limit } : {}),
+    ...(seats !== null ? { max_users: seats } : {}),
+    ...(language !== policy.defaultLanguage ||
+    draft.runtime ||
+    draft.prelude ||
+    draft.postlude
+      ? { language }
+      : {}),
+    ...(content ? { content } : {}),
     ...(draft.runtime ? { runtime: draft.runtime } : {}),
     ...(draft.prelude ? { prelude: draft.prelude } : {}),
     ...(draft.postlude ? { postlude: draft.postlude } : {}),

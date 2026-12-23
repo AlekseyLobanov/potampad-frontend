@@ -1,0 +1,182 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { ApiError } from '../lib/api';
+  import { utcInput, utcBefore, CreationAttempt } from '../lib/groups';
+  import {
+    startAction,
+    OperationPages,
+    managementError,
+    type GroupAction,
+    type Operation,
+  } from '../lib/group-management';
+  let {
+    id,
+    onExpired,
+    onChanged,
+  }: { id: string; onExpired: () => void; onChanged: () => void } = $props();
+  const lifetime = new AbortController();
+  const attempt = new CreationAttempt<GroupAction, { operation_id: string }>(
+    (input, key, signal) => startAction(id, input, key, signal),
+    lifetime.signal,
+  );
+  const monitor = new OperationPages();
+  let action = $state<'close' | 'extend' | 'window'>('close'),
+    minutes = $state(''),
+    begin = $state(''),
+    end = $state(''),
+    confirmed = $state(false),
+    busy = $state(false),
+    polling = $state(false),
+    error = $state(''),
+    operation = $state<Operation>(),
+    cursor = $state<string>(),
+    pages = $state<Operation['items']>([]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+  onDestroy(() => {
+    generation++;
+    clearTimeout(timer);
+    lifetime.abort();
+    monitor.dispose();
+  });
+  function fail(failure: unknown) {
+    if (lifetime.signal.aborted) return;
+    if (failure instanceof ApiError && failure.status === 401) onExpired();
+    error = managementError(failure);
+  }
+  async function poll(op: string, more = false) {
+    if (polling) return;
+    polling = true;
+    const stamp = ++generation;
+    try {
+      if (more) await monitor.more(op);
+      else await monitor.refresh(op);
+      if (lifetime.signal.aborted || stamp !== generation || !monitor.value)
+        return;
+      const value = monitor.value;
+      operation = value;
+      pages = value.items;
+      cursor = value.next_cursor ?? undefined;
+      if (!['completed', 'failed'].includes(value.state))
+        timer = setTimeout(() => void poll(op), 1500);
+      else onChanged();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      polling = false;
+    }
+  }
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy || polling || !confirmed) return;
+    error = '';
+    try {
+      let input: GroupAction;
+      if (action === 'close') input = { action: 'close' };
+      else if (action === 'extend') {
+        const delta = Number(minutes) * 60000;
+        if (!Number.isSafeInteger(delta) || delta <= 0 || delta > 31536000000)
+          throw new Error('Choose a positive extension of at most365 days.');
+        input = { action: 'extend', delta_ms: delta };
+      } else {
+        const begin_at = utcInput(begin),
+          end_at = utcInput(end);
+        if (
+          (begin_at === null) !== (end_at === null) ||
+          (begin_at && end_at && !utcBefore(begin_at, end_at))
+        )
+          throw new Error(
+            'Provide both window edges in chronological order, or clear both.',
+          );
+        input = { action: 'window', begin_at, end_at };
+      }
+      busy = true;
+      const accepted = await attempt.submit(input);
+      if (lifetime.signal.aborted) return;
+      attempt.reset();
+      monitor.reset();
+      clearTimeout(timer);
+      await poll(accepted.operation_id);
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<section aria-label="Group actions">
+  <h3>Group actions</h3>
+  <p>
+    Actions capture room IDs and versions when accepted. Later rooms are
+    excluded. Signing out does not cancel accepted work.
+  </p>
+  <form onsubmit={(event) => void submit(event)}>
+    <label for="group-action">Action</label><select
+      id="group-action"
+      bind:value={action}
+      ><option value="close">End rooms</option><option value="extend"
+        >Extend time limits</option
+      ><option value="window">Change window</option></select
+    >{#if action === 'extend'}<label
+        >Additional minutes<input class="field" bind:value={minutes} /></label
+      >
+      <p>
+        No-limit rooms are skipped. Existing windows still cap deadlines.
+      </p>{:else if action === 'window'}<label
+        >Window begins<input class="field" bind:value={begin} /></label
+      ><label>Window ends<input class="field" bind:value={end} /></label>
+      <p>
+        Use local time or a UTC offset. A started room's beginning cannot
+        change.
+      </p>{/if}<label
+      ><input type="checkbox" bind:checked={confirmed} />I confirm this action
+      for the captured rooms.</label
+    ><button
+      type="submit"
+      disabled={busy ||
+        polling ||
+        !confirmed ||
+        (!!operation && !['completed', 'failed'].includes(operation.state))}
+      >Apply group action</button
+    >
+  </form>
+  {#if operation}<p role="status">
+      {operation.state}: {operation.counters.total} rooms, {operation.counters
+        .pending} pending, {operation.counters.succeeded} succeeded, {operation
+        .counters.skipped} skipped, {operation.counters.conflict} conflicts, {operation
+        .counters.stopped} stopped.
+    </p>
+    <p>Each poll shows current results; pages may observe later progress.</p>
+    {#each pages as item (item.room_id)}<p>
+        <code>{item.room_id}</code>: {item.status}
+        {item.code
+          ? ((
+              {
+                applied: 'Applied',
+                capped_by_window: 'Window caps the deadline',
+                closed: 'Already closed',
+                deleted: 'Deleted',
+                no_time_limit: 'No time limit',
+                version_conflict: 'Changed since acceptance',
+                begin_locked: 'Beginning is fixed after admission',
+                invalid_time: 'Time change is invalid',
+                authorization_revoked: 'Authority revoked',
+                group_unavailable: 'Group unavailable',
+              } as Record<string, string>
+            )[item.code] ?? 'Could not apply')
+          : ''} · version {item.version ?? '—'}
+      </p>{/each}{#if cursor}<button
+        disabled={polling}
+        onclick={() => {
+          clearTimeout(timer);
+          void poll(operation!.operation_id, true);
+        }}>More outcomes</button
+      >{/if}<button
+      disabled={polling}
+      onclick={() => {
+        clearTimeout(timer);
+        void poll(operation!.operation_id);
+      }}>Refresh operation</button
+    >{/if}{#if error}<p role="alert">{error}</p>{/if}
+</section>

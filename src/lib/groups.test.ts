@@ -248,3 +248,22 @@ describe('authoritative paging metadata', () => {
     pages.dispose();
   });
 });
+it('omits untouched optional creation fields so server defaults remain authoritative', () => {
+  expect(
+    roomInput({ ...draft, language: policy.defaultLanguage }, policy),
+  ).not.toHaveProperty('max_users');
+  expect(
+    roomInput({ ...draft, language: policy.defaultLanguage }, policy),
+  ).not.toHaveProperty('time_limit_ms');
+  expect(
+    roomInput({ ...draft, language: policy.defaultLanguage }, policy),
+  ).not.toHaveProperty('begin_at');
+  expect(
+    roomInput({ ...draft, language: policy.defaultLanguage }, policy),
+  ).not.toHaveProperty('language');
+});
+it('accepts and preserves microseconds in server UTC timestamps and explicit offsets', () => {
+  expect(utcInput('2027-01-15T10:00:00.123456+03:00')).toBe(
+    '2027-01-15T07:00:00.123456Z',
+  );
+});

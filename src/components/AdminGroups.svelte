@@ -1,5 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import GroupActions from './GroupActions.svelte';
+  import ManagedFiles from './ManagedFiles.svelte';
+  import ManagedDownload from './ManagedDownload.svelte';
+  import ManagedRoomTools from './ManagedRoomTools.svelte';
+  import {
+    deleteGroup,
+    managementError,
+    resource,
+  } from '../lib/group-management';
   import Dialog from './Dialog.svelte';
   import RoomPolicyDialog from './RoomPolicyDialog.svelte';
   import { ApiError, getCapabilities } from '../lib/api';
@@ -46,6 +55,11 @@
   const address = new ReviewerAddress();
   let groups = $state.raw(groupPages.page),
     rooms = $state.raw(roomPages.page);
+  let tools = $state<string>();
+  let deletionConfirm = $state(''),
+    deletionAccepted = $state(false),
+    expiryDraft = $state('');
+  let deletionKey = '';
   let expanded = $state<ClassroomGroup>();
   let summary = $state.raw<GroupSummary>();
   const stamp = new Intl.DateTimeFormat('en', {
@@ -191,6 +205,10 @@
   function expand(group: ClassroomGroup | undefined = undefined) {
     roomPages.dispose();
     expanded = group;
+    deletionConfirm = '';
+    deletionAccepted = false;
+    deletionKey = '';
+    expiryDraft = group?.expires_at ?? '';
     void refreshSummary();
     roomSearch = '';
     roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
@@ -306,6 +324,61 @@
       busy = false;
     }
   }
+  async function saveExpiry() {
+    if (!expanded || busy) return;
+    busy = true;
+    error = '';
+    try {
+      const value = await patchGroup(
+        expanded.id,
+        {
+          expected_version: expanded.version,
+          expires_at: utcInput(expiryDraft),
+        },
+        lifetime.signal,
+      );
+      if (!lifetime.signal.aborted) reconcileGroup(value);
+    } catch (failure) {
+      failed(failure);
+      if (expanded && failure instanceof ApiError && failure.status === 409) {
+        try {
+          reconcileGroup(await getGroup(expanded.id, lifetime.signal));
+        } catch (readFailure) {
+          failed(readFailure);
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }
+  async function removeGroup() {
+    if (
+      !expanded ||
+      busy ||
+      deletionConfirm.toLowerCase() !== expanded.id.toLowerCase()
+    )
+      return;
+    busy = true;
+    error = '';
+    try {
+      deletionKey ||= crypto.randomUUID();
+      await deleteGroup(
+        expanded.id,
+        deletionConfirm,
+        deletionKey,
+        lifetime.signal,
+      );
+      if (lifetime.signal.aborted) return;
+      expand();
+      deletionAccepted = true;
+      await loadGroups();
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) onExpired();
+      error = managementError(failure);
+    } finally {
+      busy = false;
+    }
+  }
   function clearSecret() {
     secretOpen = false;
     address.clear();
@@ -366,6 +439,46 @@
       onclick={() => void loadGroups(true)}>Load more groups</button
     >{/if}
 </section>
+{#if deletionAccepted}<p role="status">
+    Group deletion accepted. The group is unavailable while cleanup proceeds.
+  </p>{/if}
+{#if expanded}{#key expanded.id}<section
+      class="admin-card"
+      aria-label="Selected group controls"
+    >
+      <GroupActions
+        id={expanded.id}
+        {onExpired}
+        onChanged={() => void Promise.all([loadRooms(), refreshSummary()])}
+      />
+      <ManagedFiles scope="groups" id={expanded.id} {onExpired} />
+      <ManagedDownload
+        path={`${resource('groups', expanded.id)}/artifacts.zip`}
+        label="Download ZIP"
+        {onExpired}
+      />
+      <label
+        >Deletion date (empty removes date)<input
+          class="field"
+          bind:value={expiryDraft}
+        /></label
+      ><button disabled={busy} onclick={() => void saveExpiry()}
+        >Save deletion date</button
+      >
+      <p>
+        Deletion removes this group and all its rooms, including active work.
+        Type group ID: <code>{expanded.id}</code>
+      </p>
+      <input
+        class="field"
+        aria-label="Confirm group ID"
+        bind:value={deletionConfirm}
+      /><button
+        disabled={busy ||
+          deletionConfirm.toLowerCase() !== expanded.id.toLowerCase()}
+        onclick={() => void removeGroup()}>Delete group permanently</button
+      >
+    </section>{/key}{/if}
 <section class="admin-card" aria-label="Classroom rooms">
   <div class="admin-card-head">
     <h2>{expanded ? `Rooms in ${expanded.title}` : 'All rooms'}</h2>
@@ -422,6 +535,10 @@
             ><td class="actions"
               ><button
                 type="button"
+                disabled={busy}
+                onclick={() => (tools = room.id)}>Manage room</button
+              ><button
+                type="button"
                 disabled={busy || loadingRooms || loadingGroups}
                 onclick={() => edit(room, 'room')}>Edit metadata</button
               ><button
@@ -454,6 +571,12 @@
     >{/if}
 </section>
 {#if error}<p role="alert" class="danger">{error}</p>{/if}
+{#if tools}{#key tools}<ManagedRoomTools
+      id={tools}
+      {onExpired}
+      onClose={() => (tools = undefined)}
+      onChanged={() => void Promise.all([loadRooms(), refreshSummary()])}
+    />{/key}{/if}
 {#if createRoom && policy}<RoomPolicyDialog
     group={expanded?.id}
     {policy}
