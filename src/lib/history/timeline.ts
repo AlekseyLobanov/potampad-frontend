@@ -18,6 +18,7 @@ export function timelineBounds(
   notes: readonly Pick<ReviewNote, 'anchor_at'>[],
   intervals: readonly ContextInterval[] = [],
   liveNow?: number,
+  closedAt?: string,
 ): { first: number; last: number } {
   let first = start ? Date.parse(start) : Infinity;
   let last = end ? Date.parse(end) : -Infinity;
@@ -36,6 +37,8 @@ export function timelineBounds(
     if (!interval.finished && liveNow !== undefined && Number.isFinite(liveNow))
       last = Math.max(last, liveNow);
   }
+  if (closedAt && Number.isFinite(first))
+    last = Math.max(last, Date.parse(closedAt));
   return { first, last };
 }
 
@@ -78,6 +81,7 @@ export function timelineContextTracks(
   intervals: readonly ContextInterval[],
   first: number,
   last: number,
+  closedAt?: string,
 ): [string, ContextSegment[]][] {
   if (!Number.isFinite(first + last) || last < first) return [];
   const tracks = new Map<string, ContextSegment[]>();
@@ -86,7 +90,9 @@ export function timelineContextTracks(
     const end = interval.ended_at
       ? Date.parse(interval.ended_at)
       : interval.finished
-        ? start
+        ? closedAt
+          ? Date.parse(closedAt)
+          : start
         : last;
     if (!Number.isFinite(start + end) || start > last || end < first) continue;
     const key = `${interval.participant_id}:${interval.kind}`;
@@ -99,7 +105,39 @@ export function timelineContextTracks(
     if (track) track.push(segment);
     else tracks.set(key, [segment]);
   }
-  return [...tracks];
+  // The graph presents effective participant context. A connection loss takes
+  // precedence over the same client’s browser observations; the journal stays intact.
+  const losses = new Map<string, ContextSegment[]>();
+  const clientKey = (interval: ContextInterval) =>
+    `${interval.participant_id}:${interval.client_id ?? 'legacy'}`;
+  for (const track of tracks.values()) {
+    for (const segment of track) {
+      if (segment.interval.kind !== 'room_connection_lost') continue;
+      const key = clientKey(segment.interval);
+      const gaps = losses.get(key) ?? [];
+      gaps.push(segment);
+      losses.set(key, gaps);
+    }
+  }
+  return [...tracks].flatMap(([key, track]) => {
+    if (track[0].interval.kind === 'room_connection_lost')
+      return [[key, track] as [string, ContextSegment[]]];
+    const visible = track.flatMap((segment) => {
+      const gaps = losses.get(clientKey(segment.interval)) ?? [];
+      let fragments = [segment];
+      for (const gap of gaps) {
+        fragments = fragments.flatMap((part) => {
+          if (gap.end <= part.start || gap.start > part.end) return [part];
+          const result: ContextSegment[] = [];
+          if (part.start < gap.start) result.push({ ...part, end: gap.start });
+          if (part.end > gap.end) result.push({ ...part, start: gap.end });
+          return result;
+        });
+      }
+      return fragments;
+    });
+    return visible.length ? [[key, visible] as [string, ContextSegment[]]] : [];
+  });
 }
 
 export interface ReviewStatus {

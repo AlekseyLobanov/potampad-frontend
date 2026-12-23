@@ -62,6 +62,12 @@
   }>();
   let timer: ReturnType<typeof setTimeout>;
   let clockTick = $state(0);
+  // Current room status must not extend an earlier, pinned review cut.
+  const closedAt = $derived(
+    data && clock && data.through_event_seq >= clock.status.through_event_seq
+      ? (clock.status.closed_at ?? undefined)
+      : undefined,
+  );
   const bounds = $derived(
     timelineBounds(
       data?.range_start_at ?? null,
@@ -69,11 +75,9 @@
       notes,
       intervals,
       live && clock
-        ? Date.parse(clock.status.closed_at ?? clock.status.server_now) +
-            (clock.status.closed_at
-              ? 0
-              : Math.max(0, clockTick - clock.receivedAt))
+        ? Date.parse(clock.status.closed_at ?? clock.status.server_now)
         : undefined,
+      closedAt,
     ),
   );
   const first = $derived(bounds.first);
@@ -94,7 +98,9 @@
       (note) => !Number.isFinite(last) || Date.parse(note.recorded_at) > last,
     ),
   );
-  const contextTracks = $derived(timelineContextTracks(intervals, first, last));
+  const contextTracks = $derived(
+    timelineContextTracks(intervals, first, last, closedAt),
+  );
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
@@ -256,7 +262,9 @@
             <dt>Named bar</dt>
             <dd>Participant context</dd>
             <dt>Dashed outline</dt>
-            <dd>Room connection lost</dd>
+            <dd>
+              Room connection lost; overrides browser context for the same tab
+            </dd>
           </dl>
         </div>
       {/if}
@@ -372,7 +380,7 @@
       >
         {#each contextTracks as [key, track] (key)}
           <div class="context-row">
-            {#each track as { interval, start, end } (interval.id)}
+            {#each track as { interval, start, end } (`${interval.id}:${start}`)}
               {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)}`}
               <button
                 type="button"

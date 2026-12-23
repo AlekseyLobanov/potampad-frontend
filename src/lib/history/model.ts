@@ -130,6 +130,7 @@ export type ReviewNoteDraft = { text: string } & (
 );
 
 export interface ContextInterval {
+  client_id?: string;
   id: string;
   participant_id: string;
   display_name: string;

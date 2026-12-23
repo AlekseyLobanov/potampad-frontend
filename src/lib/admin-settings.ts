@@ -193,6 +193,7 @@ export const settingsGroups = [
     key: 'room_defaults.history',
     label: 'History',
     fields: [
+      ['refresh_interval', 'History and timeline refresh interval (ms)'],
       ['snapshot_every_revisions', 'Snapshot interval (revisions)'],
       ['group_pause', 'History group pause X (ms)'],
       ['group_max_age', 'History group maximum Y (ms)'],

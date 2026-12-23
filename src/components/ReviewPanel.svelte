@@ -48,6 +48,7 @@
 
   let {
     alias,
+    refreshIntervalMS,
     closed,
     revision,
     selectedRunID,
@@ -73,6 +74,7 @@
     canCreateNote,
   }: {
     alias: string;
+    refreshIntervalMS: number;
     closed: boolean;
     revision?: number;
     selectedRunID?: string;
@@ -193,7 +195,7 @@
   onMount(() => {
     if (finalEvent === undefined) void load('refresh');
     void pollStatus();
-    const poll = setInterval(() => void pollStatus(), 1500);
+    const poll = setInterval(() => void pollStatus(), refreshIntervalMS);
     return () => {
       clearInterval(poll);
       lifetime.abort();

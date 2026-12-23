@@ -35,6 +35,7 @@ export interface RoomPolicy {
     cursor_idle_timeout_ms: number;
   };
   history?: {
+    refresh_interval_ms: number;
     snapshot_every_revisions: number;
     group_pause_ms: number;
     group_max_age_ms: number;

@@ -209,3 +209,114 @@ it('distributes readable axis labels across the complete 174-minute range', asyn
     ).toBe(true);
   }
 });
+
+const contextFixture: ContextInterval = {
+  id: 'blur',
+  participant_id: 'p',
+  display_name: 'Candidate',
+  kind: 'window_unfocused',
+  source: 'browser',
+  observed_at: '2026-01-01T13:57:12Z',
+  started_at: '2026-01-01T13:57:12Z',
+  ended_at: null,
+  finished: false,
+  review_seq: 1,
+};
+
+it('keeps ongoing context widths at End Room, including legacy unknown ends', () => {
+  const closedAt = '2026-01-01T13:58:02Z';
+  const first = '2026-01-01T13:55:43Z';
+  const lastEdit = '2026-01-01T13:56:40Z';
+  const legacy = { ...contextFixture, finished: true };
+  const before = timelineBounds(
+    first,
+    lastEdit,
+    [],
+    [contextFixture],
+    Date.parse(closedAt),
+  );
+  const after = timelineBounds(
+    first,
+    lastEdit,
+    [],
+    [legacy],
+    undefined,
+    closedAt,
+  );
+  expect(after).toEqual(before);
+  expect(
+    timelineContextTracks([legacy], after.first, after.last, closedAt)[0][1][0]
+      .end,
+  ).toBe(Date.parse(closedAt));
+  const ended = { ...legacy, ended_at: '2026-01-01T13:57:20Z' };
+  expect(
+    timelineContextTracks([ended], after.first, after.last, closedAt)[0][1][0]
+      .end,
+  ).toBe(Date.parse(ended.ended_at));
+});
+
+it('shows connection loss instead of overlapping browser context and resumes context after recovery', () => {
+  const first = Date.parse(contextFixture.started_at!);
+  const last = first + 60_000;
+  const loss = {
+    ...contextFixture,
+    id: 'loss',
+    kind: 'room_connection_lost' as const,
+    source: 'server' as const,
+    started_at: new Date(first + 1000).toISOString(),
+    ended_at: new Date(first + 40_000).toISOString(),
+    finished: true,
+  };
+  const tracks = timelineContextTracks(
+    [
+      contextFixture,
+      loss,
+      { ...contextFixture, id: 'hidden', kind: 'page_hidden' },
+      { ...contextFixture, id: 'other', participant_id: 'other' },
+    ],
+    first,
+    last,
+  );
+  const ranges = (key: string) =>
+    tracks
+      .find(([k]) => k === key)![1]
+      .map(({ start, end }) => [start - first, end - first]);
+  expect(ranges('p:window_unfocused')).toEqual([
+    [0, 1000],
+    [40_000, 60_000],
+  ]);
+  expect(ranges('p:page_hidden')).toEqual([
+    [0, 1000],
+    [40_000, 60_000],
+  ]);
+  expect(ranges('p:room_connection_lost')).toEqual([[1000, 40_000]]);
+  expect(ranges('other:window_unfocused')).toEqual([[0, 60_000]]);
+  expect(contextFixture.ended_at).toBeNull();
+  const ongoing = { ...loss, ended_at: null, finished: false };
+  const covered = {
+    ...contextFixture,
+    started_at: new Date(first + 2000).toISOString(),
+  };
+  expect(
+    timelineContextTracks([covered, ongoing], first, last).map(([key]) => key),
+  ).toEqual(['p:room_connection_lost']);
+});
+
+it('does not hide a new connected tab behind a previous tab’s connection loss', () => {
+  const first = Date.parse(contextFixture.started_at!);
+  const last = first + 60_000;
+  const old = { ...contextFixture, client_id: 'old' };
+  const rejoined = { ...contextFixture, id: 'rejoined', client_id: 'new' };
+  const loss = {
+    ...old,
+    id: 'loss',
+    kind: 'room_connection_lost' as const,
+    source: 'server' as const,
+  };
+  const tracks = timelineContextTracks([old, rejoined, loss], first, last);
+  expect(
+    tracks
+      .find(([key]) => key === 'p:window_unfocused')![1]
+      .map(({ interval }) => interval.id),
+  ).toEqual(['rejoined']);
+});

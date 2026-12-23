@@ -1300,6 +1300,7 @@
       {#if room.rights.can_review && reviewOpen}
         <ReviewPanel
           {alias}
+          refreshIntervalMS={room.settings.history!.refresh_interval_ms}
           {reviewReset}
           {atFinal}
           {noteFocus}
