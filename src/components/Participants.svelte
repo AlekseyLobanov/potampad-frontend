@@ -1,12 +1,93 @@
 <script lang="ts">
   import { participantColor, type PresenceEntry } from '../lib/editor/presence';
-  let { entries }: { entries: readonly PresenceEntry[] } = $props();
+  import type { Admission } from '../lib/classroom';
+  import type { ReviewerExamState } from '../lib/contracts';
+  let {
+    entries,
+    admissions,
+    quota,
+    canReset = false,
+    busy = false,
+    nextCursor,
+    onMore,
+    onReset,
+  }: {
+    entries: readonly PresenceEntry[];
+    admissions?: readonly Admission[];
+    quota?: ReviewerExamState;
+    canReset?: boolean;
+    busy?: boolean;
+    nextCursor?: string | null;
+    onMore?: () => void;
+    onReset?: (id: string) => void;
+  } = $props();
+  let resetting = $state<string>();
   const participants = $derived([
     ...new Map(entries.map((entry) => [entry.participant_id, entry])).values(),
   ]);
 </script>
 
-{#if participants.length}
+{#if admissions !== undefined}
+  <section class="admissions" aria-label="Room admissions">
+    <h3>Admissions</h3>
+    {#if quota}
+      <p>
+        Occupied seats: {quota.active_seats}{quota.max_users === null
+          ? ''
+          : ` / ${quota.max_users}`}
+      </p>
+    {:else}<p>Seat count unavailable</p>{/if}
+    <p>
+      Admissions include offline participants and revoked seats. Online presence
+      is shown separately.
+    </p>
+    <ol>
+      {#each admissions as admission (admission.participant_id)}
+        <li>
+          <strong>{admission.display_name}</strong>
+          <small
+            >{admission.revoked_at ? 'Revoked' : 'Admitted'} · {admission.admitted_at}</small
+          >
+          {#if canReset && !admission.revoked_at}
+            {#if resetting === admission.participant_id}
+              <div role="alert">
+                <p>
+                  Reset admission for {admission.display_name}? All their
+                  sessions will be revoked and the seat freed. Their history and
+                  authorship are preserved. The room timer continues; rejoining
+                  gives no new start or extra time.
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onclick={() => {
+                    onReset?.(admission.participant_id);
+                    resetting = undefined;
+                  }}>Confirm reset admission</button
+                >
+                <button
+                  type="button"
+                  disabled={busy}
+                  onclick={() => (resetting = undefined)}>Cancel reset</button
+                >
+              </div>
+            {:else}
+              <button
+                type="button"
+                disabled={busy}
+                onclick={() => (resetting = admission.participant_id)}
+                >Reset admission for {admission.display_name}</button
+              >
+            {/if}
+          {/if}
+        </li>
+      {:else}<li>No admissions loaded.</li>{/each}
+    </ol>
+    {#if nextCursor}<button type="button" disabled={busy} onclick={onMore}
+        >Load more admissions</button
+      >{/if}
+  </section>
+{:else if participants.length}
   <ul class="participants" aria-label="Online participants">
     {#each participants as participant (participant.participant_id)}
       <li
@@ -25,7 +106,24 @@
 {/if}
 
 <style>
-  ul {
+  .admissions h3 {
+    font-size: 14px;
+  }
+  .admissions ol {
+    padding-left: 20px;
+  }
+  .admissions li {
+    margin-block: 10px;
+    overflow-wrap: anywhere;
+  }
+  .admissions small {
+    display: block;
+    color: var(--muted);
+  }
+  .admissions p {
+    font-size: 12px;
+  }
+  .participants {
     display: flex;
     min-width: 0;
     overflow-x: auto;
@@ -34,7 +132,7 @@
     margin: 0 3px 0 0;
     list-style: none;
   }
-  li {
+  .participants li {
     flex-shrink: 0;
     width: 26px;
     height: 26px;
@@ -47,7 +145,7 @@
     font-size: 11px;
     font-weight: 700;
   }
-  li + li {
+  .participants li + li {
     margin-left: -4px;
   }
   .visually-hidden {
@@ -60,7 +158,7 @@
     white-space: nowrap;
   }
   @media (max-width: 650px) {
-    ul {
+    .participants {
       display: none;
     }
   }

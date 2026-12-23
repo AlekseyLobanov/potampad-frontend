@@ -5,6 +5,7 @@
   import Editor from '../components/Editor.svelte';
   import HistoryEditor from '../components/HistoryEditor.svelte';
   import Participants from '../components/Participants.svelte';
+  import ReviewerMetadata from '../components/ReviewerMetadata.svelte';
   import Timeline from '../components/Timeline.svelte';
   import type { ReviewStatus, TimelineData } from '../lib/history/timeline';
   import { isFinalReview } from '../lib/history/review-state';
@@ -169,6 +170,14 @@
     };
   });
   let role = $state<Session['role']>();
+  let reviewerMetadata = $state<ReturnType<typeof ReviewerMetadata>>();
+  const reviewerContext = $derived(
+    room &&
+      room.rights.can_review &&
+      (role === 'reviewer' || role === 'delegated_reviewer')
+      ? `${alias}:${room.client_id}:${role}`
+      : undefined,
+  );
   let languagePending = $state(false);
   let execution = $state.raw(initialExecution());
   let executionController: ExecutionController | undefined;
@@ -1067,6 +1076,16 @@
         <span>Editor</span>
       </button>
     {/if}
+    {#if reviewerContext && role}
+      {#key reviewerContext}
+        <ReviewerMetadata
+          bind:this={reviewerMetadata}
+          {alias}
+          {role}
+          canReview={!!room?.rights.can_review}
+        />
+      {/key}
+    {/if}
     <Participants entries={peers} />
     {#if role === 'reviewer' || role === 'delegated_reviewer'}
       <span class="review-role"
@@ -1298,7 +1317,10 @@
                 syncStatus !== 'Update required' &&
                 syncStatus !== 'Closed' &&
                 room.rights.can_edit}
-              onExamStateChanged={() => void refreshExamState?.()}
+              onExamStateChanged={() => {
+                void refreshExamState?.();
+                void reviewerMetadata?.refreshAdmissions();
+              }}
               {onSyncStatus}
               {onDurableEvent}
               onPeers={(entries, count) => {

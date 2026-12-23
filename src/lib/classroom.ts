@@ -491,9 +491,12 @@ export function listAdmissions(
   signal: AbortSignal,
   cursor?: string,
 ): Promise<ClassroomPage<Admission>> {
-  return request(`${roomEndpoint(alias)}/admissions${pageQuery(cursor)}`, {
-    signal,
-  });
+  return request(
+    `${roomEndpoint(alias)}/admissions?${new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })}`,
+    {
+      signal,
+    },
+  );
 }
 export function revokeAdmission(
   alias: string,
@@ -615,3 +618,171 @@ export function issueManagedReviewerLink(
     signal,
   });
 }
+
+export interface ReviewerWorkspaceState {
+  metadata?: RoomMetadata;
+  draft?: Pick<RoomMetadata, 'title' | 'notes'>;
+  quota?: ReviewerExamState;
+  admissions: Admission[];
+  nextCursor: string | null;
+  busy: boolean;
+  conflict: boolean;
+  error: string;
+}
+
+/** Private state scoped to a verified reviewer session, never to document revisions. */
+export function createReviewerWorkspace(
+  alias: string,
+  role: Session['role'],
+  canReview: boolean,
+  signal: AbortSignal,
+  changed: (state: ReviewerWorkspaceState) => void,
+) {
+  if (!canReview || !['reviewer', 'delegated_reviewer'].includes(role)) return;
+  const canWrite = role === 'reviewer';
+  let dirty = false;
+  let state: ReviewerWorkspaceState = {
+    admissions: [],
+    nextCursor: null,
+    busy: false,
+    conflict: false,
+    error: '',
+  };
+  const empty = () => ({
+    admissions: [],
+    nextCursor: null,
+    busy: false,
+    conflict: false,
+    error: '',
+  });
+  signal.addEventListener(
+    'abort',
+    () => {
+      state = empty();
+      changed(state);
+    },
+    { once: true },
+  );
+  function update(patch: Partial<ReviewerWorkspaceState>) {
+    if (!signal.aborted) {
+      state = { ...state, ...patch };
+      changed(state);
+    }
+  }
+  async function operation(action: () => Promise<void>) {
+    if (signal.aborted || state.busy) return;
+    update({ busy: true, error: '' });
+    try {
+      await action();
+    } catch (error) {
+      if (!signal.aborted)
+        update({
+          error:
+            error instanceof ApiError
+              ? error.message
+              : 'Reviewer information is unavailable. Try again.',
+        });
+    } finally {
+      update({ busy: false });
+    }
+  }
+  async function completeReads(reads: Promise<void>[]) {
+    const results = await Promise.allSettled(reads);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
+  }
+  async function admissions(cursor?: string) {
+    const page = await listAdmissions(alias, signal, cursor);
+    if (signal.aborted) return;
+    const rows = cursor ? [...state.admissions, ...page.items] : page.items;
+    update({
+      admissions: [
+        ...new Map(rows.map((row) => [row.participant_id, row])).values(),
+      ],
+      nextCursor: page.next_cursor,
+    });
+  }
+  async function quota() {
+    const value = await getReviewerExamState(alias, signal);
+    update({ quota: value });
+  }
+  async function latestMetadata(force = false) {
+    const value = await getRoomMetadata(alias, signal);
+    if (force || !dirty)
+      update({
+        metadata: value,
+        ...(!dirty
+          ? { draft: { title: value.title, notes: value.notes } }
+          : {}),
+      });
+  }
+  async function write() {
+    if (!canWrite || !state.metadata || !state.draft) return;
+    const draft = { ...state.draft };
+    try {
+      const value = await patchRoomMetadata(
+        alias,
+        { expected_version: state.metadata.version, ...draft },
+        signal,
+      );
+      if (signal.aborted) return;
+      dirty = false;
+      update({
+        metadata: value,
+        draft: { title: value.title, notes: value.notes },
+        conflict: false,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        update({
+          conflict: true,
+          error:
+            'Metadata changed elsewhere. Your draft is preserved. Refresh the version, then explicitly retry to apply your draft.',
+        });
+        await latestMetadata(true);
+      } else throw error;
+    }
+  }
+  return {
+    get state() {
+      return state;
+    },
+    canWrite,
+    refresh: () =>
+      operation(async () => {
+        await completeReads([latestMetadata(), admissions(), quota()]);
+      }),
+    refreshQuota: () => operation(quota),
+    refreshAdmissions: () =>
+      operation(async () => {
+        await completeReads([admissions(), quota()]);
+      }),
+    edit(patch: Partial<Pick<RoomMetadata, 'title' | 'notes'>>) {
+      if (!canWrite || state.busy || !state.draft || signal.aborted) return;
+      dirty = true;
+      update({ draft: { ...state.draft, ...patch } });
+    },
+    save: () => (!state.conflict ? operation(write) : Promise.resolve()),
+    retry: () =>
+      canWrite && state.conflict
+        ? operation(async () => {
+            await latestMetadata(true);
+            await write();
+          })
+        : Promise.resolve(),
+    loadMore: () =>
+      operation(async () => {
+        if (state.nextCursor) await admissions(state.nextCursor);
+      }),
+    revoke: (participantID: string) =>
+      !canWrite
+        ? Promise.resolve()
+        : operation(async () => {
+            await revokeAdmission(alias, participantID, signal);
+            if (!signal.aborted) await completeReads([admissions(), quota()]);
+          }),
+  };
+}
+export type ReviewerWorkspace = NonNullable<
+  ReturnType<typeof createReviewerWorkspace>
+>;

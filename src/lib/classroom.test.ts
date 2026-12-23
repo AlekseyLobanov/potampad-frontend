@@ -467,7 +467,7 @@ describe('classroom management contract', () => {
       `/api/v1/manage/groups/${group.id}`,
       '/api/v1/manage/rooms',
       `/api/v1/rooms/${alias}/metadata`,
-      `/api/v1/rooms/${alias}/admissions?cursor=opaque+%2B+cursor`,
+      `/api/v1/rooms/${alias}/admissions?limit=50&cursor=opaque+%2B+cursor`,
       `/api/v1/rooms/${alias}/admissions/participant`,
     ]);
     expect(fetch.mock.calls[0][1]).toMatchObject({
@@ -635,3 +635,220 @@ it.each(['closed-state', '410'])(
     }
   },
 );
+
+describe('reviewer-metadata', () => {
+  const metadata = { title: 'Task', notes: 'Private', version: 1 };
+  const exam = {
+    protocol_version: 3,
+    state: 'closed',
+    server_now: '2026-12-22T13:00:00Z',
+    opens_at: null,
+    end_at: null,
+    first_join_at: '2026-12-22T12:00:00Z',
+    deadline_at: null,
+    closed_at: '2026-12-22T13:00:00Z',
+    close_reason: 'reviewer_closed',
+    version: 1,
+    admission_locked: false,
+    max_users: 2,
+    active_seats: 1,
+  };
+  const admission = {
+    participant_id: 'author-1',
+    display_name: 'Student',
+    admitted_at: '2026-12-22T12:00:00Z',
+    revoked_at: null,
+  };
+  function wire(conflict = false, paginated = false) {
+    let saved = metadata,
+      revoked = false,
+      patches = 0;
+    const calls: { path: string; method: string; body: any }[] = [];
+    vi.stubGlobal('location', new URL('https://potampad.test'));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit) => {
+        const method = init.method ?? 'GET',
+          body = init.body ? JSON.parse(String(init.body)) : undefined;
+        calls.push({ path, method, body });
+        if (path.endsWith('/metadata')) {
+          if (method === 'PATCH') {
+            patches++;
+            if (conflict && patches === 1) {
+              saved = { ...metadata, notes: 'Other edit', version: 3 };
+              return Response.json(
+                { error: { code: 'version_conflict', message: 'Conflict' } },
+                { status: 409 },
+              );
+            }
+            saved = {
+              title: body.title,
+              notes: body.notes,
+              version: saved.version + 1,
+            };
+          }
+          return Response.json(saved);
+        }
+        if (path.endsWith('/exam-state'))
+          return Response.json({ ...exam, active_seats: revoked ? 0 : 1 });
+        if (method === 'DELETE') {
+          revoked = true;
+          return new Response(null, { status: 204 });
+        }
+        const more = path.includes('cursor=');
+        return Response.json({
+          items: [
+            {
+              ...admission,
+              participant_id: more ? 'author-2' : 'author-1',
+              revoked_at: revoked || more ? '2026-12-22T13:00:00Z' : null,
+            },
+          ],
+          next_cursor: paginated && !more ? 'opaque+cursor' : null,
+        });
+      }),
+    );
+    return calls;
+  }
+  async function workspace(
+    role: 'reviewer' | 'delegated_reviewer' | 'participant' = 'reviewer',
+    canReview = true,
+    signal = new AbortController().signal,
+  ) {
+    const { createReviewerWorkspace } = await import('./classroom');
+    return createReviewerWorkspace(alias, role, canReview, signal, () => {});
+  }
+  it('postclose reviewer edits private Notes without a document revision or history write', async () => {
+    const calls = wire(),
+      state = (await workspace())!;
+    await state.refresh();
+    state.edit({ notes: 'After closure' });
+    await state.save();
+    expect(state.state.metadata).toEqual({
+      title: 'Task',
+      notes: 'After closure',
+      version: 2,
+    });
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([
+      {
+        path: `/api/v1/rooms/${alias}/metadata`,
+        method: 'PATCH',
+        body: { expected_version: 1, title: 'Task', notes: 'After closure' },
+      },
+    ]);
+  });
+  it('delegated reviewer can read but cannot mutate', async () => {
+    const calls = wire(),
+      state = (await workspace('delegated_reviewer'))!;
+    await state.refresh();
+    state.edit({ notes: 'forbidden' });
+    await state.save();
+    await state.revoke('author-1');
+    expect(state.state.metadata).toEqual(metadata);
+    expect(state.state.admissions).toHaveLength(1);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+  it('participant and unverified reviewer never fetch or store private fields', async () => {
+    const calls = wire();
+    expect(await workspace('participant')).toBeUndefined();
+    expect(await workspace('reviewer', false)).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+  it('409 preserves draft through refresh and requires explicit retry with latest version', async () => {
+    const calls = wire(true),
+      state = (await workspace())!;
+    await state.refresh();
+    state.edit({ notes: 'My draft' });
+    await state.save();
+    await state.refresh();
+    await state.save();
+    expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+    expect(state.state.draft?.notes).toBe('My draft');
+    expect(state.state.conflict).toBe(true);
+    await state.retry();
+    expect(state.state.conflict).toBe(false);
+    expect(state.state.metadata?.version).toBe(4);
+    expect(
+      calls.filter((call) => call.method === 'PATCH').at(-1)?.body,
+    ).toEqual({ expected_version: 3, title: 'Task', notes: 'My draft' });
+  });
+  it('paginates lifetime admissions using a bounded page and opaque cursor', async () => {
+    const calls = wire(false, true),
+      state = (await workspace())!;
+    await state.refresh();
+    await state.loadMore();
+    expect(state.state.admissions.map((row) => row.participant_id)).toEqual([
+      'author-1',
+      'author-2',
+    ]);
+    expect(state.state.nextCursor).toBeNull();
+    expect(calls.at(-1)?.path).toBe(
+      `/api/v1/rooms/${alias}/admissions?limit=50&cursor=opaque%2Bcursor`,
+    );
+  });
+  it('reset frees seat and preserves history author and revoked record; repeated reset is safe', async () => {
+    const calls = wire(),
+      state = (await workspace())!;
+    await state.refresh();
+    await state.revoke('author-1');
+    await state.revoke('author-1');
+    expect(state.state.quota?.active_seats).toBe(0);
+    expect(state.state.admissions[0]).toMatchObject({
+      participant_id: 'author-1',
+      display_name: 'Student',
+      revoked_at: '2026-12-22T13:00:00Z',
+    });
+    expect(calls.filter((call) => call.method === 'DELETE')).toHaveLength(2);
+    expect(
+      calls.some((call) =>
+        /history|participants|clients|document/.test(call.path),
+      ),
+    ).toBe(false);
+  });
+  it('keeps refresh busy until all private reads settle when one endpoint fails', async () => {
+    wire();
+    let finish!: (response: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        if (path.endsWith('/metadata')) return Response.json(metadata);
+        if (path.endsWith('/exam-state'))
+          return Response.json(
+            { error: { code: 'unavailable', message: 'Unavailable' } },
+            { status: 503 },
+          );
+        return new Promise<Response>((done) => (finish = done));
+      }),
+    );
+    const state = (await workspace())!;
+    let settled = false;
+    const pending = state.refresh().then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const wasBusy = state.state.busy;
+    const wasSettled = settled;
+    finish(Response.json({ items: [admission], next_cursor: null }));
+    await pending;
+    expect(wasBusy).toBe(true);
+    expect(wasSettled).toBe(false);
+    expect(state.state.busy).toBe(false);
+    expect(state.state.error).toBe('Unavailable');
+  });
+  it('aborted context discards late private responses', async () => {
+    wire();
+    const resolve: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((done) => resolve.push(done))),
+    );
+    const controller = new AbortController(),
+      state = (await workspace('reviewer', true, controller.signal))!;
+    const pending = state.refresh();
+    controller.abort();
+    resolve.forEach((done) => done(Response.json(metadata)));
+    await pending;
+    expect(state.state.metadata).toBeUndefined();
+    expect(state.state.admissions).toEqual([]);
+  });
+});
