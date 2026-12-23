@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AdminGroups from '../components/AdminGroups.svelte';
   import AdminRooms from '../components/AdminRooms.svelte';
   import AdminSettings from '../components/AdminSettings.svelte';
   import AdminTokens from '../components/AdminTokens.svelte';
-  import { ApiError } from '../lib/api';
+  import { ApiError, getCapabilities } from '../lib/api';
   import { adminSession, login, logout } from '../lib/admin';
   import type { CreatedRoom } from '../lib/contracts';
 
@@ -19,14 +20,22 @@
   let submitting = $state(false);
   let token = $state('');
   let error = $state('');
-  let section = $state<'rooms' | 'settings' | 'tokens'>('rooms');
+  let section = $state<'rooms' | 'settings' | 'tokens' | 'groups'>('rooms');
+  let classroomAvailable = $state(false);
   let settingsOpened = $state(false);
   const lifetime = new AbortController();
 
   onMount(() => {
     void adminSession(lifetime.signal)
-      .then(() => {
+      .then(async () => {
         authenticated = true;
+        try {
+          const capabilities = await getCapabilities(lifetime.signal);
+          if (!lifetime.signal.aborted)
+            classroomAvailable = capabilities.classroom_available === true;
+        } catch {
+          classroomAvailable = false;
+        }
       })
       .catch((failure) => {
         if (
@@ -51,7 +60,16 @@
     submitting = true;
     try {
       await login(value, lifetime.signal);
-      if (!lifetime.signal.aborted) authenticated = true;
+      if (!lifetime.signal.aborted) {
+        authenticated = true;
+        try {
+          const capabilities = await getCapabilities(lifetime.signal);
+          if (!lifetime.signal.aborted)
+            classroomAvailable = capabilities.classroom_available === true;
+        } catch {
+          classroomAvailable = false;
+        }
+      }
     } catch (failure) {
       if (!lifetime.signal.aborted)
         error =
@@ -65,6 +83,7 @@
 
   function expire() {
     authenticated = false;
+    classroomAvailable = false;
     section = 'rooms';
     settingsOpened = false;
     error = 'Sign in again to continue.';
@@ -78,6 +97,7 @@
       await logout(lifetime.signal);
       if (!lifetime.signal.aborted) {
         authenticated = false;
+        classroomAvailable = false;
         section = 'rooms';
         settingsOpened = false;
       }
@@ -151,10 +171,25 @@
         aria-controls="admin-tokens"
         onclick={() => (section = 'tokens')}>API Tokens</button
       >
+      {#if classroomAvailable}<button
+          type="button"
+          aria-current={section === 'groups' ? 'page' : undefined}
+          aria-controls="admin-groups"
+          onclick={() => (section = 'groups')}>Classroom</button
+        >{/if}
     </nav>
     <div id="admin-rooms" hidden={section !== 'rooms'}>
-      <AdminRooms {onNavigate} {onCreated} onExpired={expire} />
+      <AdminRooms
+        {onNavigate}
+        {onCreated}
+        onExpired={expire}
+        {classroomAvailable}
+        onManageClassroom={() => (section = 'groups')}
+      />
     </div>
+    {#if section === 'groups' && classroomAvailable}<div id="admin-groups">
+        <AdminGroups onExpired={expire} signingOut={submitting} />
+      </div>{/if}
     <div id="admin-settings" hidden={section !== 'settings'}>
       {#if settingsOpened}
         <AdminSettings onExpired={expire} />

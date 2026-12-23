@@ -1,0 +1,612 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Dialog from './Dialog.svelte';
+  import RoomPolicyDialog from './RoomPolicyDialog.svelte';
+  import { ApiError, getCapabilities } from '../lib/api';
+  import { getSettings } from '../lib/admin';
+  import {
+    createGroup,
+    groupSummary,
+    type GroupSummary,
+    patchGroup,
+    getGroup,
+    patchManagedRoom,
+    issueManagedReviewerLink,
+    type ClassroomGroup,
+    type ManagedRoom,
+    type GroupInput,
+  } from '../lib/classroom';
+  import {
+    CreationAttempt,
+    ManagementPages,
+    managedGroups,
+    managedRooms,
+    metadataInput,
+    utcInput,
+    profileChoices,
+    closeManagedRoom,
+    ReviewerAddress,
+    type CreationPolicy,
+  } from '../lib/groups';
+  let {
+    onExpired,
+    signingOut = false,
+  }: { onExpired: () => void; signingOut?: boolean } = $props();
+  const lifetime = new AbortController();
+  const groupPages = new ManagementPages<ClassroomGroup>((_, cursor, signal) =>
+    managedGroups(cursor, signal),
+  );
+  let roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
+    managedRooms(query, cursor, signal),
+  );
+  const groupAttempt = new CreationAttempt<GroupInput, ClassroomGroup>(
+    createGroup,
+    lifetime.signal,
+  );
+  const address = new ReviewerAddress();
+  let groups = $state.raw(groupPages.page),
+    rooms = $state.raw(roomPages.page);
+  let expanded = $state<ClassroomGroup>();
+  let summary = $state.raw<GroupSummary>();
+  const stamp = new Intl.DateTimeFormat('en', {
+    dateStyle: 'medium',
+    timeStyle: 'long',
+  });
+  let groupSearch = $state(''),
+    roomSearch = $state(''),
+    error = $state(''),
+    busy = $state(false),
+    loadingGroups = $state(false),
+    loadingRooms = $state(false);
+  let policy = $state.raw<CreationPolicy>(),
+    profiles = $state<string[]>([]);
+  let createRoom = $state(false),
+    createGroupOpen = $state(false),
+    groupTitle = $state(''),
+    groupNotes = $state(''),
+    groupExpiry = $state('');
+  let metadata = $state<{
+      kind: 'group' | 'room';
+      id: string;
+      version: number;
+    }>(),
+    title = $state(''),
+    notes = $state(''),
+    conflict = $state(false);
+  let closing = $state<ManagedRoom>(),
+    created = $state<ManagedRoom>(),
+    secret = $state(''),
+    secretOpen = $state(false);
+  const visibleGroups = $derived(
+    groups.items.filter((g) =>
+      `${g.title} ${g.id}`
+        .toLocaleLowerCase()
+        .includes(groupSearch.toLocaleLowerCase()),
+    ),
+  );
+  $effect(() => {
+    if (signingOut) {
+      address.clear();
+      secret = '';
+      secretOpen = false;
+    }
+  });
+  onMount(() => {
+    void initialize();
+    return () => {
+      lifetime.abort();
+      groupPages.dispose();
+      roomPages.dispose();
+      address.dispose();
+      secret = '';
+    };
+  });
+  function failed(failure: unknown) {
+    if (lifetime.signal.aborted) return;
+    if (failure instanceof ApiError && failure.status === 401) onExpired();
+    error =
+      failure instanceof ApiError && failure.code === 'version_conflict'
+        ? 'The metadata changed. Your draft is preserved. Cancel and reopen to load the latest version.'
+        : 'The request could not be completed. Try again.';
+  }
+  async function initialize() {
+    try {
+      const [settings, capabilities] = await Promise.all([
+        getSettings(lifetime.signal),
+        getCapabilities(lifetime.signal),
+      ]);
+      if (lifetime.signal.aborted) return;
+      const v = settings.values;
+      const defaultLanguage = v['room_defaults.default_language'];
+      const languages = v['room_defaults.allowed_languages'],
+        maxParticipants = v['room_defaults.max_participants'],
+        maxDocumentBytes = v['room_defaults.max_document_bytes'];
+      if (
+        Array.isArray(languages) &&
+        languages.every((x) => typeof x === 'string') &&
+        typeof maxParticipants === 'number' &&
+        typeof maxDocumentBytes === 'number' &&
+        typeof defaultLanguage === 'string' &&
+        languages.includes(defaultLanguage)
+      )
+        policy = {
+          languages,
+          defaultLanguage,
+          maxParticipants,
+          maxDocumentBytes,
+        };
+      profiles = profileChoices(
+        capabilities as typeof capabilities & { runtime_profiles?: unknown },
+      );
+    } catch (failure) {
+      failed(failure);
+    }
+    await Promise.all([loadGroups(), loadRooms()]);
+  }
+  async function loadGroups(more = false) {
+    if (loadingGroups) return;
+    loadingGroups = true;
+    try {
+      await groupPages.load('', more);
+      if (!lifetime.signal.aborted) groups = groupPages.page;
+    } catch (failure) {
+      failed(failure);
+    } finally {
+      loadingGroups = false;
+    }
+  }
+  async function loadRooms(more = false) {
+    if (loadingRooms) return;
+    const current = roomPages;
+    loadingRooms = true;
+    try {
+      await current.load(roomSearch, more);
+      if (!lifetime.signal.aborted && current === roomPages)
+        rooms = current.page;
+    } catch (failure) {
+      if (current === roomPages) failed(failure);
+    } finally {
+      if (current === roomPages) loadingRooms = false;
+    }
+  }
+  let summaryGeneration = 0;
+  async function refreshSummary() {
+    const generation = ++summaryGeneration;
+    const id = expanded?.id;
+    summary = undefined;
+    if (!id) return;
+    try {
+      const value = await groupSummary(id, lifetime.signal);
+      if (!lifetime.signal.aborted && generation === summaryGeneration)
+        summary = value;
+    } catch (failure) {
+      if (generation === summaryGeneration) failed(failure);
+    }
+  }
+  function reconcileGroup(value: ClassroomGroup) {
+    const current = groupPages.reconcile(value);
+    groups = groupPages.page;
+    if (current && expanded?.id === current.id) expanded = current;
+  }
+  function expand(group: ClassroomGroup | undefined = undefined) {
+    roomPages.dispose();
+    expanded = group;
+    void refreshSummary();
+    roomSearch = '';
+    roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
+      managedRooms(query, cursor, signal, group?.id),
+    );
+    rooms = roomPages.page;
+    loadingRooms = false;
+    void loadRooms();
+  }
+  async function submitGroup(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    error = '';
+    try {
+      const input = metadataInput(groupTitle, groupNotes);
+      if (!input.title.trim()) throw new Error('Provide a group title.');
+      const expires_at = utcInput(groupExpiry);
+      if (expires_at && Date.parse(expires_at) <= Date.now())
+        throw new Error('Deletion date must be in the future.');
+      busy = true;
+      await groupAttempt.submit({ ...input, expires_at });
+      if (lifetime.signal.aborted) return;
+      createGroupOpen = false;
+      groupAttempt.reset();
+      await loadGroups();
+    } catch (failure) {
+      if (failure instanceof ApiError) failed(failure);
+      else
+        error =
+          failure instanceof Error
+            ? failure.message
+            : 'The group could not be created.';
+    } finally {
+      busy = false;
+    }
+  }
+  function edit(value: ClassroomGroup | ManagedRoom, kind: 'group' | 'room') {
+    metadata = { kind, id: value.id, version: value.version };
+    title = value.title;
+    notes = value.notes;
+    conflict = false;
+    error = '';
+  }
+  async function saveMetadata(event: SubmitEvent) {
+    event.preventDefault();
+    if (!metadata || busy || conflict) return;
+    error = '';
+    try {
+      const input = metadataInput(title, notes);
+      if (metadata.kind === 'group' && !input.title.trim())
+        throw new Error('Provide a group title.');
+      busy = true;
+      const patch = { ...input, expected_version: metadata.version };
+      if (metadata.kind === 'group') {
+        const result = await patchGroup(metadata.id, patch, lifetime.signal);
+        if (!lifetime.signal.aborted) reconcileGroup(result);
+      } else await patchManagedRoom(metadata.id, patch, lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      metadata = undefined;
+      await Promise.all([loadGroups(), loadRooms()]);
+    } catch (failure) {
+      if (failure instanceof ApiError) {
+        conflict = failure.code === 'version_conflict';
+        failed(failure);
+        if (conflict && metadata?.kind === 'group') {
+          try {
+            const latest = await getGroup(metadata.id, lifetime.signal);
+            if (!lifetime.signal.aborted) reconcileGroup(latest);
+          } catch (refreshFailure) {
+            failed(refreshFailure);
+          }
+        } else if (conflict) await Promise.all([loadGroups(), loadRooms()]);
+      } else
+        error =
+          failure instanceof Error
+            ? failure.message
+            : 'Metadata could not be saved.';
+    } finally {
+      busy = false;
+    }
+  }
+  async function endRoom() {
+    if (!closing || busy) return;
+    busy = true;
+    error = '';
+    try {
+      await closeManagedRoom(closing.id, lifetime.signal);
+      if (lifetime.signal.aborted) return;
+      closing = undefined;
+      await Promise.all([loadRooms(), refreshSummary()]);
+    } catch (failure) {
+      failed(failure);
+    } finally {
+      busy = false;
+    }
+  }
+  async function reviewer(room: ManagedRoom) {
+    if (busy || signingOut) return;
+    busy = true;
+    error = '';
+    secretOpen = true;
+    const generation = address.begin();
+    secret = '';
+    try {
+      const reply = await issueManagedReviewerLink(room.id, lifetime.signal);
+      if (secretOpen && !lifetime.signal.aborted && !signingOut) {
+        address.show(reply.reviewer_url, generation);
+        secret = address.value;
+      }
+    } catch (failure) {
+      failed(failure);
+    } finally {
+      busy = false;
+    }
+  }
+  function clearSecret() {
+    secretOpen = false;
+    address.clear();
+    secret = '';
+  }
+</script>
+
+<section class="admin-card" aria-label="Classroom groups">
+  <div class="admin-card-head">
+    <h2>Groups</h2>
+    <span class="spacer"></span><button
+      type="button"
+      disabled={busy || loadingRooms || loadingGroups}
+      onclick={() => {
+        groupTitle = '';
+        groupNotes = '';
+        groupExpiry = '';
+        error = '';
+        createGroupOpen = true;
+      }}>Create group</button
+    >
+  </div>
+  <label class="search"
+    >Search loaded groups<input
+      type="search"
+      class="field"
+      bind:value={groupSearch}
+    /></label
+  >
+  <p class="admin-note">
+    {groups.items.length} groups loaded. Load more to search additional groups.
+  </p>
+  {#each visibleGroups as group (group.id)}
+    <div class="group">
+      <button
+        type="button"
+        disabled={busy}
+        aria-expanded={expanded?.id === group.id}
+        onclick={() => expand(expanded?.id === group.id ? undefined : group)}
+        >{group.title}</button
+      ><code>{group.id}</code><span
+        >Deletion: {group.expires_at
+          ? stamp.format(new Date(group.expires_at))
+          : 'No date set'}</span
+      ><button
+        type="button"
+        disabled={busy || loadingRooms || loadingGroups}
+        onclick={() => edit(group, 'group')}>Edit metadata</button
+      >
+    </div>
+  {/each}
+  {#if !visibleGroups.length}<p class="admin-note">
+      No matching loaded groups.
+    </p>{/if}
+  {#if groups.next_cursor}<button
+      class="more"
+      disabled={loadingGroups || busy}
+      onclick={() => void loadGroups(true)}>Load more groups</button
+    >{/if}
+</section>
+<section class="admin-card" aria-label="Classroom rooms">
+  <div class="admin-card-head">
+    <h2>{expanded ? `Rooms in ${expanded.title}` : 'All rooms'}</h2>
+    <span class="spacer"></span>{#if expanded}<button
+        type="button"
+        disabled={busy}
+        onclick={() => expand()}>All rooms</button
+      >{/if}<button
+      class="primary"
+      type="button"
+      disabled={!policy || busy || loadingRooms || loadingGroups}
+      onclick={() => (createRoom = true)}>Create classroom room</button
+    >
+  </div>
+  {#if summary}<p class="admin-note">
+      {summary.total} rooms. {#each Object.entries(summary.statuses) as [status, count]}{status}:
+        {count}.
+      {/each}{#each Object.entries(summary.close_reasons) as [reason, count]}{reason}:
+        {count}.
+      {/each}
+    </p>{/if}
+  <form
+    class="search"
+    onsubmit={(event) => {
+      event.preventDefault();
+      void loadRooms();
+    }}
+  >
+    <input
+      type="search"
+      class="field"
+      placeholder="Search room alias"
+      aria-label="Search room alias"
+      bind:value={roomSearch}
+    /><button type="submit" disabled={loadingRooms || busy}>Search</button>
+  </form>
+  <div class="table-scroll">
+    <table>
+      <thead
+        ><tr
+          ><th>Title / alias</th><th>Status</th><th>Seats</th><th>Deadline</th
+          ><th>Activity</th><th>Actions</th></tr
+        ></thead
+      ><tbody>
+        {#each rooms.items as room (room.id)}<tr
+            ><th scope="row">{room.title}<br /><code>{room.alias}</code></th><td
+              >{room.status}</td
+            ><td>{room.summary.active_seats} / {room.max_users ?? '—'}</td><td
+              >{room.summary.deadline_at
+                ? stamp.format(new Date(room.summary.deadline_at))
+                : '—'}</td
+            ><td
+              >{room.summary.revision} revisions · {room.summary.run_count} runs</td
+            ><td class="actions"
+              ><button
+                type="button"
+                disabled={busy || loadingRooms || loadingGroups}
+                onclick={() => edit(room, 'room')}>Edit metadata</button
+              ><button
+                type="button"
+                disabled={busy || signingOut}
+                onclick={() => void reviewer(room)}>Reviewer link</button
+              >{#if room.status !== 'closed'}<button
+                  type="button"
+                  class="danger"
+                  disabled={busy || loadingRooms || loadingGroups}
+                  onclick={() => {
+                    closing = room;
+                    error = '';
+                  }}>End Room</button
+                >{/if}</td
+            ></tr
+          >{/each}
+      </tbody>
+    </table>
+  </div>
+  {#if loadingRooms}<p role="status" class="admin-note">
+      Loading rooms…
+    </p>{/if}{#if !loadingRooms && !rooms.items.length}<p class="admin-note">
+      No rooms found.
+    </p>{/if}
+  {#if rooms.next_cursor}<button
+      class="more"
+      disabled={loadingRooms || busy}
+      onclick={() => void loadRooms(true)}>Load more rooms</button
+    >{/if}
+</section>
+{#if error}<p role="alert" class="danger">{error}</p>{/if}
+{#if createRoom && policy}<RoomPolicyDialog
+    group={expanded?.id}
+    {policy}
+    {profiles}
+    {onExpired}
+    onClose={() => (createRoom = false)}
+    onCreated={(room) => {
+      createRoom = false;
+      created = room;
+      void Promise.all([loadRooms(), refreshSummary()]);
+    }}
+  />{/if}
+{#if created}<Dialog title="Room created" onClose={() => (created = undefined)}
+    ><p>Participant address</p>
+    <input
+      class="field"
+      readonly
+      value={created.room_url}
+      aria-label="Participant address"
+    /><button type="button" onclick={() => (created = undefined)}>Close</button
+    ></Dialog
+  >{/if}
+{#if createGroupOpen}<Dialog
+    title="Create group"
+    onClose={() => (createGroupOpen = false)}
+    ><form onsubmit={(event) => void submitGroup(event)}>
+      <label
+        >Private title<input
+          class="field"
+          bind:value={groupTitle}
+          required
+        /></label
+      ><label
+        >Private notes<textarea class="field" bind:value={groupNotes}
+        ></textarea></label
+      ><label
+        >Deletion date (optional, local time or UTC offset)<input
+          class="field"
+          bind:value={groupExpiry}
+          placeholder="2027-02-01T10:00+03:00"
+        /></label
+      >
+      <p>Deletion removes the group and its rooms, including active rooms.</p>
+      {#if error}<p role="alert" class="danger">{error}</p>{/if}
+      <div class="dialog-actions">
+        <button type="button" onclick={() => (createGroupOpen = false)}
+          >Cancel</button
+        ><button type="submit" disabled={busy || loadingRooms || loadingGroups}
+          >Create group</button
+        >
+      </div>
+    </form></Dialog
+  >{/if}
+{#if metadata}<Dialog
+    title="Edit private metadata"
+    onClose={() => (metadata = undefined)}
+    ><form onsubmit={(event) => void saveMetadata(event)}>
+      <label>Private title<input class="field" bind:value={title} /></label
+      ><label
+        >Private notes<textarea class="field" bind:value={notes}
+        ></textarea></label
+      >{#if error}<p role="alert" class="danger">{error}</p>{/if}
+      <div class="dialog-actions">
+        <button type="button" onclick={() => (metadata = undefined)}
+          >Cancel</button
+        ><button type="submit" disabled={busy || conflict}>Save metadata</button
+        >
+      </div>
+    </form></Dialog
+  >{/if}
+{#if closing}<Dialog title="End Room?" onClose={() => (closing = undefined)}
+    ><p>
+      End {closing.title || closing.alias}? Participants lose editing and
+      execution access. Review remains available.
+    </p>
+    {#if error}<p role="alert" class="danger">{error}</p>{/if}
+    <div class="dialog-actions">
+      <button type="button" onclick={() => (closing = undefined)}>Cancel</button
+      ><button
+        class="danger"
+        type="button"
+        disabled={busy || loadingRooms || loadingGroups}
+        onclick={() => void endRoom()}>End Room</button
+      >
+    </div></Dialog
+  >{/if}
+{#if secretOpen}<Dialog title="Reviewer link" onClose={clearSecret}
+    ><p>
+      This address grants reviewer access. Copy it before closing this dialog.
+    </p>
+    {#if secret}<input
+        class="field"
+        readonly
+        value={secret}
+        aria-label="Reviewer address"
+      />{:else if busy}<p role="status">
+        Creating reviewer link…
+      </p>{/if}{#if error}<p role="alert" class="danger">{error}</p>{/if}<button
+      type="button"
+      onclick={clearSecret}>Close</button
+    ></Dialog
+  >{/if}
+
+<style>
+  .admin-card {
+    margin-bottom: 20px;
+  }
+  .search {
+    display: flex;
+    gap: 8px;
+    padding: 12px 15px;
+  }
+  label {
+    display: block;
+    font-size: 12px;
+    margin: 12px 0;
+  }
+  label .field {
+    display: block;
+    margin-top: 6px;
+    width: 100%;
+  }
+  .group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 15px;
+    border-bottom: 1px solid var(--border);
+  }
+  .table-scroll {
+    overflow: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    text-align: left;
+  }
+  th,
+  td {
+    padding: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .actions {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .danger {
+    color: var(--danger);
+  }
+  .more {
+    margin: 12px 15px;
+  }
+</style>

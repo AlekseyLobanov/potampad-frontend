@@ -20,10 +20,14 @@
     onNavigate,
     onCreated,
     onExpired,
+    classroomAvailable = false,
+    onManageClassroom,
   }: {
     onNavigate: (path: string) => void;
     onCreated: (room: CreatedRoom) => void;
     onExpired: () => void;
+    classroomAvailable?: boolean;
+    onManageClassroom?: () => void;
   } = $props();
   const lifetime = new AbortController();
   let page = $state.raw<RoomPage>({ rooms: [], next_cursor: null });
@@ -166,6 +170,9 @@
 <section class="admin-card" aria-label="Rooms">
   <div class="admin-card-head">
     <h2>Rooms</h2>
+    {#if classroomAvailable}<button type="button" onclick={onManageClassroom}
+        >Manage classroom rooms</button
+      >{/if}
     <span class="spacer"></span>
     <button
       class="primary"

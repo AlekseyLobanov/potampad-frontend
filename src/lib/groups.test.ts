@@ -1,0 +1,250 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  utcInput,
+  metadataInput,
+  roomInput,
+  profileChoices,
+  ManagementPages,
+  CreationAttempt,
+  closeManagedRoom,
+  ReviewerAddress,
+  managedRooms,
+} from './groups';
+beforeEach(() => vi.stubGlobal('location', new URL('https://potampad.test')));
+afterEach(() => vi.unstubAllGlobals());
+const policy = {
+  languages: ['python', 'go'],
+  defaultLanguage: 'go',
+  maxParticipants: 7,
+  maxDocumentBytes: 16,
+};
+const draft = {
+  title: 'Variant',
+  notes: '',
+  begin: '',
+  end: '',
+  minutes: '',
+  maxUsers: '',
+  language: 'go',
+  content: '',
+  runtime: '',
+  prelude: '',
+  postlude: '',
+};
+describe('group management available contracts', () => {
+  it('converts nonzero UTC offsets and local input and rejects invalid calendar dates', () => {
+    expect(utcInput('2027-01-15T10:00:00+03:00')).toBe(
+      '2027-01-15T07:00:00.000Z',
+    );
+    expect(utcInput('2027-01-15T10:00')).toBe(
+      new Date(2027, 0, 15, 10).toISOString(),
+    );
+    expect(utcInput('')).toBeNull();
+    for (const value of [
+      '2027-02-30T10:00',
+      '2027-01-01',
+      '2027-01-15T25:00Z',
+      'junk',
+    ])
+      expect(() => utcInput(value)).toThrow();
+  });
+  it('bounds Unicode codepoints and UTF8 bytes, rejects malformed Unicode and NUL', () => {
+    expect(metadataInput('😀'.repeat(200), 'я'.repeat(8192))).toEqual({
+      title: '😀'.repeat(200),
+      notes: 'я'.repeat(8192),
+    });
+    for (const [title, notes] of [
+      ['😀'.repeat(201), ''],
+      ['', 'я'.repeat(8193)],
+      ['\ud800', ''],
+      ['', '\0'],
+    ])
+      expect(() => metadataInput(title, notes)).toThrow();
+  });
+  it('validates paired window edges, positive bounded duration, seats and content limits', () => {
+    expect(
+      roomInput(
+        {
+          ...draft,
+          begin: '2027-01-15T10:00+03:00',
+          end: '2027-01-15T11:00+03:00',
+          minutes: '1',
+          maxUsers: '7',
+        },
+        policy,
+      ),
+    ).toMatchObject({
+      begin_at: '2027-01-15T07:00:00.000Z',
+      end_at: '2027-01-15T08:00:00.000Z',
+      time_limit_ms: 60000,
+      max_users: 7,
+    });
+    for (const change of [
+      { begin: '2027-01-15T10:00' },
+      { minutes: '0' },
+      { minutes: '525601' },
+      { maxUsers: '8' },
+      { maxUsers: '1.5' },
+      { content: 'я'.repeat(9) },
+      { language: 'javascript' },
+    ])
+      expect(() => roomInput({ ...draft, ...change }, policy)).toThrow();
+  });
+  it('sends profile ID only, pins Python for profile or blocks and bounds each block', () => {
+    expect(
+      roomInput({ ...draft, runtime: 'python-ml' }, policy, ['python-ml']),
+    ).toMatchObject({ runtime: 'python-ml', language: 'python' });
+    expect(roomInput({ ...draft, prelude: 'x' }, policy)).toMatchObject({
+      language: 'python',
+      prelude: 'x',
+    });
+    expect(() =>
+      roomInput({ ...draft, runtime: 'retained-digest' }, policy, [
+        'python-ml',
+      ]),
+    ).toThrow();
+    expect(() =>
+      roomInput({ ...draft, postlude: 'я'.repeat(32769) }, policy),
+    ).toThrow();
+    expect(
+      profileChoices({
+        runtime_profiles: [
+          { language: 'python', profile_id: 'python-ml' },
+          { language: 'python', profile_id: 'python-ml' },
+          { language: 'go', profile_id: null },
+          { language: 'python', profile_id: 'unapproved' },
+        ],
+      }),
+    ).toEqual(['python-ml']);
+  });
+  it('retains the same idempotency key and payload on retry, creates a new key after editing', async () => {
+    const operation = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ id: 'created' });
+    const attempt = new CreationAttempt(operation);
+    await expect(attempt.submit({ title: 'one' })).rejects.toThrow('offline');
+    await attempt.submit({ title: 'one' });
+    await attempt.submit({ title: 'two' });
+    expect(operation.mock.calls[0][1]).toBe(operation.mock.calls[1][1]);
+    expect(operation.mock.calls[2][1]).not.toBe(operation.mock.calls[1][1]);
+  });
+  it('pages with original query and opaque cursor, deduplicates IDs and resets search', async () => {
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: [{ id: 'one' }],
+        next_cursor: 'opaque+/=',
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 'one' }, { id: 'two' }],
+        next_cursor: null,
+      })
+      .mockResolvedValueOnce({ items: [], next_cursor: null });
+    const pages = new ManagementPages(load);
+    await pages.load('old');
+    await pages.load('ignored', true);
+    expect(load.mock.calls[1].slice(0, 2)).toEqual(['old', 'opaque+/=']);
+    expect(pages.page.items.map((x) => x.id)).toEqual(['one', 'two']);
+    await pages.load('new');
+    expect(load.mock.calls[2].slice(0, 2)).toEqual(['new', undefined]);
+    pages.dispose();
+  });
+  it('rejects late page responses after disposal', async () => {
+    let deliver!: (value: {
+      items: { id: string }[];
+      next_cursor: null;
+    }) => void;
+    const pages = new ManagementPages<{ id: string }>(
+      () => new Promise((resolve) => (deliver = resolve)),
+    );
+    const pending = pages.load('');
+    pages.dispose();
+    deliver({ items: [{ id: 'late' }], next_cursor: null });
+    await pending;
+    expect(pages.page.items).toEqual([]);
+  });
+  it('uses actual bounded alias filter and B5 close endpoint', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ items: [], next_cursor: null }))
+      .mockResolvedValueOnce(
+        Response.json({
+          room_id: 'room/id',
+          status: 'closed',
+          closed_at: '2027-01-01T00:00:00Z',
+          closed_by: 'admin',
+          close_reason: 'admin_closed',
+          final_revision: 0,
+          final_event_seq: 1,
+        }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const signal = new AbortController().signal;
+    await managedRooms('alias', 'opaque+/=', signal, 'group-id');
+    await closeManagedRoom('room/id', signal);
+    expect(fetch.mock.calls[0][0]).toBe(
+      '/api/v1/manage/groups/group-id/rooms?limit=50&alias=alias&cursor=opaque%2B%2F%3D',
+    );
+    expect(fetch.mock.calls[1][0]).toBe('/api/v1/manage/rooms/room%2Fid/close');
+    expect(fetch.mock.calls[1][1].method).toBe('POST');
+  });
+  it('drops reviewer addresses on close or disposal and rejects late results', () => {
+    const address = new ReviewerAddress();
+    const old = address.begin();
+    address.show('secret-url', old);
+    expect(address.value).toBe('secret-url');
+    address.clear();
+    expect(address.value).toBe('');
+    address.begin();
+    address.show('stale-secret', old);
+    expect(address.value).toBe('');
+    address.dispose();
+    address.show('late-secret', old);
+    expect(address.value).toBe('');
+  });
+});
+
+describe('authoritative paging metadata', () => {
+  it('retains exact-resource reconciliation across a third page and an already pending stale continuation', async () => {
+    type Item = { id: string; title: string; version: number };
+    let deliver!: (page: { items: Item[]; next_cursor: null }) => void;
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: [{ id: 'one', title: 'first', version: 1 }],
+        next_cursor: 'second',
+      })
+      .mockResolvedValueOnce({
+        items: [{ id: 'two', title: 'Geometry', version: 1 }],
+        next_cursor: 'third',
+      })
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (deliver = resolve)),
+      );
+    const pages = new ManagementPages<Item>(read);
+    await pages.load('');
+    await pages.load('', true);
+    const continuation = pages.load('', true);
+    pages.reconcile({ id: 'two', title: 'Remote rename', version: 3 });
+    deliver({
+      items: [
+        { id: 'two', title: 'stale reply', version: 1 },
+        { id: 'three', title: 'third', version: 1 },
+      ],
+      next_cursor: null,
+    });
+    await continuation;
+    expect(pages.page.items.find((item) => item.id === 'two')).toEqual({
+      id: 'two',
+      title: 'Remote rename',
+      version: 3,
+    });
+    expect(pages.page.items.map((item) => item.id)).toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    pages.dispose();
+  });
+});
