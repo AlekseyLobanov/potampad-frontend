@@ -656,8 +656,7 @@ export class SyncController {
     }
     let retryAfterMs = 0;
     if (error instanceof ApiError) {
-      if (error.status === 401 || error.status === 403)
-        this.options.onAccessLost?.();
+      if ([401, 403, 404].includes(error.status)) this.options.onAccessLost?.();
       if (error.code === 'room_closed') {
         this.stop('Closed');
         return;

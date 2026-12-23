@@ -795,9 +795,15 @@ it('external terminal exam state stops reconnect and rejects a pending Run flush
   expect(sendableUpdates(test.state())).toHaveLength(1);
 });
 
-it.each([401, 403])(
-  'authoritative access loss %s clears private originals without discarding pending editor text',
-  async (status) => {
+const accessLoss = [
+  new ApiError(401, 'session_required', 'reset'),
+  new ApiError(403, 'client_forbidden', 'denied'),
+  new ApiError(404, 'room_not_found', 'deleted'),
+];
+
+it.each(accessLoss)(
+  'authoritative access loss $status clears private originals without discarding pending editor text',
+  async (error) => {
     const source = {
       files: vi.fn(async () => ({
         items: [
@@ -819,13 +825,7 @@ it.each([401, 403])(
     const test = rig({ onAccessLost: lost });
     await test.controller.reconnect();
     test.edit(' pending');
-    test.receivers[0].onClose(
-      new ApiError(
-        status,
-        status === 401 ? 'session_required' : 'client_forbidden',
-        'denied',
-      ),
-    );
+    test.receivers[0].onClose(error);
     expect(test.state().doc.toString()).toBe('x pending');
     expect(sendableUpdates(test.state())).toHaveLength(1);
     expect(lost).toHaveBeenCalledOnce();
@@ -854,7 +854,7 @@ it.each([
     test.controller.dispose();
   },
 );
-it('access loss after an idle successful Run evicts actual ExecutionController originals', async () => {
+it.each(accessLoss)('evicts datasets after Run on $status', async (error) => {
   const { ExecutionController } = await import('../execution/controller');
   const { RuntimePool } = await import('../execution/runtime');
   const digest = 'a'.repeat(64),
@@ -937,13 +937,23 @@ it('access loss after an idle successful Run evicts actual ExecutionController o
     { preload_mode: 'lazy', preload_timeout_ms: 10000, preload_retries: 0 },
   );
   await execution.run();
-  expect(api.finish).toHaveBeenCalledOnce();
+  await execution.run();
+  expect(api.finish).toHaveBeenCalledTimes(2);
   expect(api.file).toHaveBeenCalledOnce();
-  const test = rig({ onAccessLost: () => execution.cancel() });
+  const test = rig({
+    protocolVersion: 3,
+    onAccessLost: () => execution.cancel(),
+  });
   await test.controller.reconnect();
-  test.receivers[0].onClose(new ApiError(401, 'session_required', 'reset'));
+  test.edit(' pending');
+  test.catchUp.mockRejectedValueOnce(error);
+  await test.controller.reconnect();
+  expect(test.statuses.at(-1)).toBe('Sync error');
+  expect(test.state().doc.toString()).toBe('x pending');
+  expect(sendableUpdates(test.state())).toHaveLength(1);
   await execution.run();
   expect(api.file).toHaveBeenCalledTimes(2);
+  expect(api.finish).toHaveBeenCalledTimes(3);
   execution.cancel();
   test.controller.dispose();
 });
