@@ -2,6 +2,7 @@ import { collab, sendableUpdates } from '@codemirror/collab';
 import { ChangeSet, EditorState } from '@codemirror/state';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
+import { DatasetCache } from '../execution/datasets';
 import { SyncController, type SyncStatus } from './controller';
 import type { Connection, SyncTransport } from './transport';
 import type { DurableEvent, Push, Receipt } from './consumer';
@@ -36,6 +37,7 @@ function echo(
 
 function rig(
   options: {
+    onAccessLost?: () => void;
     maxBatchBytes?: number;
     maxDocumentBytes?: number;
     metrics?: boolean;
@@ -101,6 +103,7 @@ function rig(
     apply: (transactions) => {
       state = transactions.at(-1)?.state ?? state;
     },
+    ...{ onAccessLost: options.onAccessLost },
     onStatus: (status) => statuses.push(status),
     onRejectedEdit: reject,
     sendCursorBoundary: boundary,
@@ -790,4 +793,157 @@ it('external terminal exam state stops reconnect and rejects a pending Run flush
   expect(test.statuses.at(-1)).toBe('Closed');
   expect(test.state().doc.toString()).toBe('x!');
   expect(sendableUpdates(test.state())).toHaveLength(1);
+});
+
+it.each([401, 403])(
+  'authoritative access loss %s clears private originals without discarding pending editor text',
+  async (status) => {
+    const source = {
+      files: vi.fn(async () => ({
+        items: [
+          {
+            name: 'train.csv',
+            size_bytes: 8,
+            sha256:
+              '0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5',
+            version: 'v1',
+          },
+        ],
+      })),
+      file: vi.fn(async () => new Response('original')),
+    };
+    const cache = new DatasetCache(source);
+    const signal = new AbortController().signal;
+    await cache.load(signal);
+    const lost = vi.fn(() => cache.clear());
+    const test = rig({ onAccessLost: lost });
+    await test.controller.reconnect();
+    test.edit(' pending');
+    test.receivers[0].onClose(
+      new ApiError(
+        status,
+        status === 401 ? 'session_required' : 'client_forbidden',
+        'denied',
+      ),
+    );
+    expect(test.state().doc.toString()).toBe('x pending');
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    expect(lost).toHaveBeenCalledOnce();
+    expect(test.statuses.at(-1)).toBe('Sync error');
+    await cache.load(signal);
+    expect(source.file).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(test.connect).toHaveBeenCalledOnce();
+    test.controller.dispose();
+  },
+);
+it.each([
+  new TypeError('network'),
+  new ApiError(500, 'internal_error', 'temporary'),
+])(
+  'transient failure retains pending text without authoritative cleanup %s',
+  async (failure) => {
+    const lost = vi.fn();
+    const test = rig({ onAccessLost: lost });
+    await test.controller.reconnect();
+    test.edit(' pending');
+    test.receivers[0].onClose(failure);
+    expect(lost).not.toHaveBeenCalled();
+    expect(test.state().doc.toString()).toBe('x pending');
+    expect(sendableUpdates(test.state())).toHaveLength(1);
+    test.controller.dispose();
+  },
+);
+it('access loss after an idle successful Run evicts actual ExecutionController originals', async () => {
+  const { ExecutionController } = await import('../execution/controller');
+  const { RuntimePool } = await import('../execution/runtime');
+  const digest = 'a'.repeat(64),
+    signal = new AbortController().signal;
+  const doc = {
+    source: 'print(1)',
+    revision: 1,
+    eventSeq: 1,
+    language: 'python' as const,
+  };
+  const policy = {
+    enabled_by_default: true,
+    reviewer_can_toggle: true,
+    allowed_languages: ['python' as const],
+    execution_timeout_ms: 5000,
+    runtime_load_timeout_ms: 10000,
+    max_output_bytes: 1000,
+    min_run_interval_ms: 0,
+    max_concurrent_runs: 1,
+  };
+  const api = {
+    files: vi.fn(async () => ({
+      items: [
+        {
+          name: 'train.csv',
+          size_bytes: 8,
+          sha256:
+            '0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5',
+          version: 'v1',
+        },
+      ],
+    })),
+    file: vi.fn(async () => new Response('original')),
+    preparation: vi.fn(async () => ({
+      runtime: {
+        language: 'python' as const,
+        profile_id: 'python-base' as const,
+        manifest_digest: digest,
+        manifest_url: `/runtime/manifests/${digest}.json`,
+        download_bytes: 0,
+      },
+      prelude: '',
+      postlude: '',
+    })),
+    start: vi.fn(async () => ({
+      run_id: 'accepted',
+      revision: 1,
+      language: 'python',
+      deadline: '',
+      finish_token: 'token',
+      manifest_digest: digest,
+    })),
+    finish: vi.fn(async () => undefined),
+    stop: vi.fn(async () => undefined),
+    setEnabled: vi.fn(async () => ({ enabled: true, event_seq: 1 })),
+  };
+  const pool = new RuntimePool(async () => ({
+    mount: async () => undefined,
+    execute: async () => ({
+      status: 'completed' as const,
+      stdout: '',
+      stderr: '',
+      durationMs: 1,
+    }),
+    dispose: vi.fn(),
+  }));
+  const execution = new ExecutionController({
+    api,
+    clientID: 'client',
+    pool,
+    signal,
+    context: () => ({ language: 'python', policy }),
+    visibleSource: () => doc.source,
+    flush: async () => doc,
+    confirmed: () => doc,
+    feedback: () => {},
+  });
+  execution.prepareAfterEntry(
+    { language: 'python', digest, generation: 1 },
+    { preload_mode: 'lazy', preload_timeout_ms: 10000, preload_retries: 0 },
+  );
+  await execution.run();
+  expect(api.finish).toHaveBeenCalledOnce();
+  expect(api.file).toHaveBeenCalledOnce();
+  const test = rig({ onAccessLost: () => execution.cancel() });
+  await test.controller.reconnect();
+  test.receivers[0].onClose(new ApiError(401, 'session_required', 'reset'));
+  await execution.run();
+  expect(api.file).toHaveBeenCalledTimes(2);
+  execution.cancel();
+  test.controller.dispose();
 });

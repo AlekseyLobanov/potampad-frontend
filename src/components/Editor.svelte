@@ -39,6 +39,7 @@
     onRejectedEdit,
     onBoundaryUnavailable,
     onSyncStatus,
+    onAccessLost,
     onExamStateChanged,
     onDurableEvent,
     onPeers,
@@ -53,6 +54,7 @@
     onRejectedEdit: (reason: 'document' | 'batch', text: string) => void;
     onBoundaryUnavailable: () => void;
     onSyncStatus: (status: SyncStatus) => void;
+    onAccessLost?: () => void;
     onExamStateChanged?: () => void;
     onDurableEvent: (event: DurableEvent) => void;
     onPeers: (entries: PresenceEntry[], online: number) => void;
@@ -347,6 +349,7 @@
         sendCursorBoundary: (revision, signal) =>
           sendBoundary(revision, 'cursor_move', signal),
         onExamStateChanged,
+        onAccessLost,
         onStatus: (status) => {
           const wasConnected = connected;
           connected = status === 'Synced' || status === 'Saving';

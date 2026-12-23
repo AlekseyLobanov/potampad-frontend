@@ -46,6 +46,7 @@ interface ControllerOptions {
   getState(): EditorState;
   apply(transactions: readonly Transaction[]): void;
   onStatus(status: SyncStatus): void;
+  onAccessLost?(): void;
   onExamStateChanged?(): void;
   onEvent?(event: DurableEvent, transactions: readonly Transaction[]): void;
   onPresence?(notice: PresenceNotice): void;
@@ -655,6 +656,8 @@ export class SyncController {
     }
     let retryAfterMs = 0;
     if (error instanceof ApiError) {
+      if (error.status === 401 || error.status === 403)
+        this.options.onAccessLost?.();
       if (error.code === 'room_closed') {
         this.stop('Closed');
         return;

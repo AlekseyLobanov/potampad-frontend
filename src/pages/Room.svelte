@@ -1322,6 +1322,7 @@
                 void reviewerMetadata?.refreshAdmissions();
               }}
               {onSyncStatus}
+              onAccessLost={() => executionController?.cancel()}
               {onDurableEvent}
               onPeers={(entries, count) => {
                 peers = entries;
