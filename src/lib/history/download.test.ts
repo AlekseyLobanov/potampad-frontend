@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadCode, exportHistory } from './download';
+vi.mock('../protection', () => ({
+  proofHeaders: vi.fn().mockResolvedValue({}),
+}));
 
 let artifacts: Blob[];
 let labels: string[];

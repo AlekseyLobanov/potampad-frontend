@@ -27,6 +27,8 @@ export type Overrides = Record<string, SettingValue | null>;
 export type BaseSource = 'default' | 'environment' | 'toml';
 
 export interface Settings {
+  active_version?: number;
+  activation_pending?: boolean;
   version: number;
   values: Record<string, SettingValue>;
   sources: Record<string, BaseSource | 'admin'>;

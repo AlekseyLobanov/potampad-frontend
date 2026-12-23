@@ -14,6 +14,7 @@
     reconcileDraft,
     sameSetting,
     savedSettings,
+    invalidSettingNumber as invalidNumber,
     settingFields,
     settingsGroups,
   } from '../lib/admin-settings';
@@ -60,14 +61,6 @@
       clearTimeout(toastTimer);
     };
   });
-
-  function invalidNumber(key: string, value: SettingValue | null) {
-    return (
-      typeof value === 'number' &&
-      (!Number.isFinite(value) ||
-        (!key.endsWith('_ratio') && !Number.isSafeInteger(value)))
-    );
-  }
 
   function formatValue(value: SettingValue) {
     if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
@@ -160,8 +153,8 @@
     <div>
       <h2 id="settings-heading">Settings</h2>
       <p>
-        Room defaults apply to new rooms. Existing rooms keep their saved
-        settings.
+        Protection settings apply server-wide without restarting. Room defaults
+        apply to new rooms. Existing rooms keep their saved settings.
       </p>
     </div>
     {#if settings}
@@ -250,7 +243,10 @@
                           : key === 'code_execution.preload_timeout'
                             ? 900000
                             : undefined}
-                        step={key.endsWith('_ratio') ? 'any' : 1}
+                        step={key.endsWith('_ratio') ||
+                        key.endsWith('.per_minute')
+                          ? 'any'
+                          : 1}
                         value={typeof value === 'number' &&
                         Number.isFinite(value)
                           ? String(value)
@@ -345,6 +341,10 @@
             {/each}
           </fieldset>
         </div>
+        {#if settings.activation_pending}<p role="status">
+            Settings are saved. Application is pending; the active version is {settings.active_version}.
+            Reload to check the current status.
+          </p>{/if}
         {#if error}<p class="danger" role="alert">{error}</p>{/if}
         <div class="settings-actions">
           {#if pending.length}

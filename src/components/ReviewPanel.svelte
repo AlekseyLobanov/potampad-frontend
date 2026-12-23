@@ -165,6 +165,8 @@
   let showDiff = $state(false);
   let resetKey = $state(0);
   let exporting = $state(false);
+  let verifyingExport = $state(false);
+  let exportOperation: AbortController | undefined;
   let exportError = $state('');
   let extra = $state.raw<ReviewData>();
   let writing = $state(false);
@@ -741,13 +743,28 @@
   async function download() {
     if (exporting) return;
     exporting = true;
+    const operation = new AbortController();
+    exportOperation = operation;
+    const cancel = () => operation.abort();
+    lifetime.signal.addEventListener('abort', cancel, { once: true });
     exportError = '';
     try {
-      await exportHistory(alias, lifetime.signal);
-    } catch {
-      if (!lifetime.signal.aborted)
-        exportError = 'History export is unavailable.';
+      await exportHistory(alias, operation.signal, (value) => {
+        if (!lifetime.signal.aborted) verifyingExport = value;
+      });
+    } catch (failure) {
+      if (!lifetime.signal.aborted && !operation.signal.aborted)
+        exportError =
+          failure instanceof ApiError &&
+          ['proof_expired', 'invalid_proof', 'rate_limited'].includes(
+            failure.code,
+          )
+            ? failure.message
+            : 'History export is unavailable.';
     } finally {
+      lifetime.signal.removeEventListener('abort', cancel);
+      exportOperation = undefined;
+      verifyingExport = false;
       exporting = false;
     }
   }
@@ -1157,8 +1174,16 @@
           : 'Loading history details…'}
       </p>{/if}
     <button type="button" disabled={exporting} onclick={() => void download()}
-      >{exporting ? 'Exporting…' : 'Export JSON'}</button
+      >{verifyingExport
+        ? 'Verifying…'
+        : exporting
+          ? 'Exporting…'
+          : 'Export JSON'}</button
     >
+    {#if verifyingExport}<button
+        type="button"
+        onclick={() => exportOperation?.abort()}>Cancel verification</button
+      >{/if}
     <button
       type="button"
       disabled={busy || writing}

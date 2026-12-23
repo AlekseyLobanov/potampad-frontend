@@ -96,6 +96,7 @@ describe('versioned room session flow', () => {
     browser(`/r/${alias}`);
     const fetch = vi
       .fn()
+      .mockResolvedValueOnce(Response.json({ required: false }))
       .mockResolvedValueOnce(
         Response.json(examples.create_room.response, { status: 201 }),
       )
@@ -111,15 +112,16 @@ describe('versioned room session flow', () => {
       examples.join_room.response.session,
     );
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/protection/challenge',
       '/api/v1/rooms',
       `/api/v1/rooms/${alias}/session`,
       `/api/v1/rooms/${alias}/join`,
     ]);
-    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
       alias,
       display_name: 'Alex',
     });
-    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+    expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
       display_name: 'Sam',
     });
   });

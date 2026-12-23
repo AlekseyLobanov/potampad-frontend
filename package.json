@@ -30,6 +30,7 @@
     "@codemirror/lang-sql": "6.10.0",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.3",
+    "altcha": "3.9.1",
     "codemirror": "6.0.1",
     "pyodide": "314.0.8",
     "svelte": "5.55.7"

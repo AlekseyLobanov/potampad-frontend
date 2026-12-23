@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Settings } from './admin';
 import {
+  invalidSettingNumber,
   preloadModes,
   readPreload,
   pendingSetting,
@@ -111,4 +112,20 @@ describe('preload-policy', () => {
     expect(reconcileDraft(current, { [key]: null })).toEqual({ [key]: null });
     expect(savedSettings(current).map(({ key }) => key)).toEqual([key]);
   });
+});
+
+it('accepts fractional request rates while keeping burst and time fields integral', () => {
+  expect(invalidSettingNumber('protection.limits.create.per_minute', 0.5)).toBe(
+    false,
+  );
+  expect(invalidSettingNumber('protection.limits.create.per_minute', 2.5)).toBe(
+    false,
+  );
+  expect(
+    invalidSettingNumber('protection.limits.create.per_minute', Infinity),
+  ).toBe(true);
+  expect(invalidSettingNumber('protection.limits.create.burst', 2.5)).toBe(
+    true,
+  );
+  expect(invalidSettingNumber('protection.pow.ttl', 2.5)).toBe(true);
 });

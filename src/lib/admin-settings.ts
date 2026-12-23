@@ -32,6 +32,49 @@ export function readPreload(settings: Settings): PreloadPolicy {
 
 export const settingsGroups = [
   {
+    key: 'protection',
+    label: 'Server protection',
+    fields: [
+      ['tracker_capacity', 'Tracked identities / issued verifications'],
+      ['coarse_multiplier', 'Early IP budget multiplier'],
+      ['idle_ttl', 'Idle identity retention (ms)'],
+    ],
+  },
+  {
+    key: 'protection.pow',
+    label: 'Verification',
+    fields: [
+      ['create_enabled', 'Require verification to create rooms'],
+      ['export_enabled', 'Require verification to export history'],
+      ['create_cost', 'Creation work factor'],
+      ['export_cost', 'Export work factor'],
+      ['ttl', 'Verification lifetime (ms)'],
+      ['max_concurrent', 'Concurrent server verifications'],
+    ],
+  },
+  ...(
+    [
+      'create',
+      'join',
+      'reviewer',
+      'reviewer_link',
+      'admin_login',
+      'api_auth',
+      'telemetry',
+      'execution',
+      'execution_terminal',
+      'challenge',
+      'verify',
+    ] as const
+  ).map((scope) => ({
+    key: `protection.limits.${scope}`,
+    label: `Request budget: ${scope.replace(/_/g, ' ')}`,
+    fields: [
+      ['per_minute', 'Requests per minute'],
+      ['burst', 'Burst requests'],
+    ] as const,
+  })),
+  {
     key: 'code_execution',
     label: 'Code execution',
     fields: [
@@ -149,5 +192,18 @@ export function savedSettings(settings: Settings, includeEqual = false) {
       settings.sources[key] === 'admin' &&
       (includeEqual ||
         !sameSetting(settings.values[key], settings.base_values[key])),
+  );
+}
+
+export function invalidSettingNumber(
+  key: string,
+  value: SettingValue | null,
+): boolean {
+  return (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) ||
+      (!key.endsWith('_ratio') &&
+        !key.endsWith('.per_minute') &&
+        !Number.isSafeInteger(value)))
   );
 }
