@@ -1,5 +1,6 @@
 """Verify that the shown room alias and live editor shortcuts work in a browser."""
 
+import base64
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -121,6 +122,109 @@ def check_editor_keys(page):
     wait_synced(page, "replacement")
 
 
+def check_selection_rendering(page):
+    """Check painted selections and caret geometry in both selection directions."""
+    # Live history can mount a timeline as edits arrive and move the editor
+    # between coordinate sampling and the screenshot. Keep this check stationary.
+    history = page.get_by_role("complementary", name="Room history")
+    history_was_open = history.is_visible()
+    if history_was_open:
+        history.get_by_role("button", name="Hide history", exact=True).click()
+        expect(history).not_to_be_visible()
+    page.get_by_role("button", name="Editor", exact=True).click()
+    settings = page.get_by_role("dialog", name="Editor settings")
+    settings.get_by_label("Tab size").select_option("2")
+    settings.get_by_role("button", name="Save", exact=True).click()
+    editor = page.get_by_label("Code editor")
+    theme = page.get_by_role("button", name="Dark theme", exact=True)
+    original_theme = theme.get_attribute("aria-pressed")
+
+    def pixels(points):
+        screenshot = base64.b64encode(page.screenshot(scale="css")).decode("ascii")
+        return page.evaluate("""async ({screenshot, points}) => {
+            const image = new Image();
+            image.src = 'data:image/png;base64,' + screenshot;
+            await image.decode();
+            const canvas = document.createElement('canvas');
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const context = canvas.getContext('2d');
+            context.drawImage(image, 0, 0);
+            return points.map(({x, y}) =>
+                Array.from(context.getImageData(Math.floor(x), Math.floor(y), 1, 1).data));
+        }""", {"screenshot": screenshot, "points": points})
+
+    try:
+        for dark in ("false", "true"):
+            if theme.get_attribute("aria-pressed") != dark:
+                theme.click()
+            expect(theme).to_have_attribute("aria-pressed", dark)
+            for backward in (False, True):
+                # Trailing spaces provide selected pixels without glyphs on the
+                # final line, so the test measures the painted background alone.
+                text = ["e2e2e2  ", "dasd  ", "das  "]
+                editor.fill("\n".join(text))
+                if backward:
+                    editor.press("ControlOrMeta+End")
+                    editor.press("ControlOrMeta+Shift+Home")
+                    editor.press("Shift+ArrowRight")
+                    editor.press("Shift+ArrowRight")
+                else:
+                    editor.press("ControlOrMeta+Home")
+                    editor.press("ArrowRight")
+                    editor.press("ArrowRight")
+                    editor.press("ControlOrMeta+Shift+End")
+
+                for key in (None, "Tab", "Shift+Tab"):
+                    if key:
+                        editor.press(key)
+                    expect(editor).to_be_focused()
+                    lines = editor.locator(".cm-line")
+                    expected = ["  " + line for line in text] if key == "Tab" else text
+                    expect(lines).to_have_count(3)
+                    for line, content in zip(lines.all(), expected):
+                        expect(line).to_have_js_property("textContent", content)
+                    # Compare the drawn caret to the browser's real text position,
+                    # rather than to CodeMirror's own cached coordinates.
+                    page.wait_for_function("""() => {
+                        const editor = document.querySelector('[aria-label="Code editor"]');
+                        const selection = getSelection();
+                        if (!selection || !editor.contains(selection.focusNode)) return false;
+                        const range = document.createRange();
+                        range.setStart(selection.focusNode, selection.focusOffset);
+                        range.collapse(true);
+                        const text = range.getBoundingClientRect();
+                        const caret = editor.closest('.cm-editor').querySelector('.cm-cursor').getBoundingClientRect();
+                        return Math.abs(caret.x - text.x) < 2 && Math.abs(caret.y - text.y) < 2;
+                    }""")
+
+                    selections = page.locator(".editor-host .cm-selectionBackground")
+                    expect(selections).to_have_count(3)
+                    points = []
+                    for line, selection in zip(lines.all(), selections.all()):
+                        row = line.bounding_box()
+                        rect = selection.bounding_box()
+                        y = rect["y"] + rect["height"] / 2
+                        # Compare selected whitespace with unselected left padding
+                        # on that same row, including whichever row is active.
+                        points.extend([
+                            {"x": rect["x"] + rect["width"] - 3, "y": y},
+                            {"x": row["x"] + 1, "y": y},
+                        ])
+                    colors = pixels(points)
+                    for line in range(3):
+                        assert colors[2 * line] != colors[2 * line + 1], (
+                            f"Hidden selection: line={line + 1}, dark={dark}, "
+                            f"backward={backward}, key={key}"
+                        )
+
+    finally:
+        if theme.get_attribute("aria-pressed") != original_theme:
+            theme.click()
+        if history_was_open:
+            page.get_by_role("button", name="History", exact=True).click()
+
+
 def check_cursor_idle(browser, base):
     with browser.new_context() as reviewer, browser.new_context() as participant:
         owner = reviewer.new_page()
@@ -162,6 +266,7 @@ if __name__ == "__main__":
         page = browser.new_page()
         create_suggested_room(page, base)
         check_editor_keys(page)
+        check_selection_rendering(page)
         check_cursor_idle(browser, base)
         create_room_without_suggestion(browser.new_page(), base)
         recover_from_taken_suggestion(browser.new_page(), base)
