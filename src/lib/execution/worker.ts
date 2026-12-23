@@ -128,6 +128,7 @@ async function preparePython(
     )
       throw new Error('Package initialization failed');
   }
+  warmPythonImports(runtime, packages);
   assets.clear();
   runtime.setStdin({ stdin: () => null });
   runtime.setStdout({ write: stdout });
@@ -153,6 +154,32 @@ async function preparePython(
       runtime.FS.chdir('/data');
     },
   };
+}
+
+// Public imports initialize module caches without binding names in student globals.
+function warmPythonImports(
+  runtime: Pick<Python, 'runPython'>,
+  packages: { name: string }[],
+) {
+  const modules: Record<string, string[]> = {
+    numpy: ['numpy'],
+    scipy: ['scipy'],
+    'scikit-learn': ['sklearn', 'sklearn.linear_model'],
+    joblib: ['joblib'],
+    threadpoolctl: ['threadpoolctl'],
+  };
+  if (!packages.length) return;
+  const imports = packages
+    .flatMap((pkg) => {
+      if (!Object.prototype.hasOwnProperty.call(modules, pkg.name))
+        throw new Error('Invalid package');
+      return modules[pkg.name];
+    })
+    .map((name) => 'import ' + name)
+    .join('\n');
+  runtime.runPython('exec(' + JSON.stringify(imports) + ', {})', {
+    filename: '<packages>',
+  });
 }
 
 // Capture dispatch before either teaching code or the solution can rebind globals.
