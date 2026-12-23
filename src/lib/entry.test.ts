@@ -327,3 +327,42 @@ describe('public runtime contract', () => {
     expect(JSON.stringify(value)).not.toContain('private');
   });
 });
+
+it('gives null-runtime entry a stable generation through Join and advances it for a new route context', async () => {
+  browser(false, { ...availability, runtime: null });
+  const first = start();
+  await first.entry.open();
+  expect(first.entry.runtimeKey).toBeUndefined();
+  const generation = first.entry.generation;
+  expect(Number.isSafeInteger(generation) && generation > 0).toBe(true);
+  await first.entry.join('Student');
+  expect(first.entry.generation).toBe(generation);
+  first.controller.abort();
+  const next = start();
+  await next.entry.open();
+  expect(next.entry.generation).toBeGreaterThan(generation);
+  next.controller.abort();
+});
+
+it.each([{ catalog: [] }, { catalog: null }, { catalog: 'malformed' }])(
+  'remembers advertised runtime catalog presence without retaining or trusting its contents: %j',
+  async ({ catalog }) => {
+    browser(false, { ...availability, protocol_version: 2, runtime: null });
+    const fetcher = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
+      url.endsWith('/capabilities')
+        ? Promise.resolve(
+            Response.json({
+              supported_protocol_versions: [1, 2],
+              runtime_profiles: catalog,
+            }),
+          )
+        : fetcher(url, init),
+    );
+    const { entry, controller } = start();
+    await entry.open();
+    expect(entry.hasRuntimeCatalog).toBe(true);
+    expect(entry).not.toHaveProperty('runtime_profiles');
+    controller.abort();
+  },
+);

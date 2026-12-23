@@ -25,6 +25,8 @@
   import {
     initialExecution,
     reduceExecution,
+    suppliedPreloadPolicy,
+    executionWindowAllows,
     type OutputMode,
   } from '../lib/execution/model';
   import Shell from '../components/Shell.svelte';
@@ -96,6 +98,7 @@
   let savingName = $state(false);
   let room = $state.raw<Bootstrap>();
   let protocolVersion: RoomProtocol = 2;
+  let examReceivedAt = performance.now();
   let refreshExamState: (() => Promise<void>) | undefined;
   const examClient = $derived(
     room?.settings.protocol_version === 3 ? room.client_id : undefined,
@@ -109,7 +112,19 @@
       alias,
       signal,
       (state) => {
-        if (room?.client_id === client) room = { ...room, exam_state: state };
+        if (room?.client_id === client) {
+          examReceivedAt = performance.now();
+          room = { ...room, exam_state: state };
+          if (
+            !executionWindowAllows(
+              state,
+              role === 'reviewer',
+              examReceivedAt,
+              performance.now(),
+            )
+          )
+            executionController?.cancel();
+        }
       },
       (failure) => {
         roomFeedback = roomError(failure);
@@ -297,6 +312,7 @@
   function installSnapshot(snapshot: Bootstrap) {
     executionController?.cancel();
     room = snapshot;
+    examReceivedAt = performance.now();
     if (snapshot.room.status === 'closed') entryState.dispose();
     execution = initialExecution(snapshot.execution);
     executionEventSeq = snapshot.initial_event_seq;
@@ -314,13 +330,24 @@
         if (
           !policy ||
           !execution.enabled ||
+          review.kind !== 'live' ||
           !runtimeLanguage ||
+          ((room?.settings.protocol_version === 3 ||
+            entryState.hasRuntimeCatalog ||
+            room?.execution?.runtime !== undefined) &&
+            !suppliedPreloadPolicy(policy)) ||
+          !executionWindowAllows(
+            room?.exam_state,
+            role === 'reviewer',
+            examReceivedAt,
+            performance.now(),
+          ) ||
           !room?.rights.can_edit ||
           room.room.status !== 'open' ||
           (syncStatus !== 'Synced' && syncStatus !== 'Saving')
         )
           return;
-        return { policy, language: runtimeLanguage };
+        return { policy, language: runtimeLanguage, canRun: !execution.active };
       },
       visibleSource: () => editor?.readLocal(),
       flush: (signal) =>
@@ -332,6 +359,16 @@
         runDiagnostic = message;
       },
     });
+    const entryKey = entryState.runtimeKey;
+    const reference = snapshot.execution?.runtime;
+    if (
+      entryKey &&
+      (!reference ||
+        entryKey.language !== reference.language ||
+        entryKey.digest !== reference.manifest_digest)
+    )
+      entryState.pool.dispose();
+    prepareRuntimeAfterEntry();
     eventCursor = snapshot.initial_event_seq;
     finalVersion =
       snapshot.room.status === 'closed'
@@ -344,6 +381,27 @@
     syncStatus = snapshot.room.status === 'closed' ? 'Closed' : 'Reconnecting';
     historyView.returnToLive();
     reviewReset++;
+  }
+
+  function prepareRuntimeAfterEntry(resolve = false) {
+    if (
+      !room ||
+      !executionController ||
+      !execution.enabled ||
+      !room.rights.can_edit ||
+      room.room.status !== 'open'
+    )
+      return;
+    if (!runtimeLanguage) return;
+    executionController.configureAfterEntry({
+      protocolVersion: room.settings.protocol_version,
+      hasRuntimeCatalog: entryState.hasRuntimeCatalog,
+      reference: room.execution?.runtime,
+      policy: room.settings.code_execution,
+      generation: entryState.generation,
+      language: runtimeLanguage,
+      resolve,
+    });
   }
 
   function preservePending() {
@@ -474,6 +532,7 @@
 
   async function upgrade(secret: string, signal: AbortSignal) {
     try {
+      executionController?.cancel();
       entryState.pool.dispose();
       const session = await enterRoom(
         alias,
@@ -509,6 +568,7 @@
       } else {
         room = next;
       }
+      prepareRuntimeAfterEntry(true);
       error = '';
       canTryReviewer = false;
     } catch (failure) {
@@ -577,7 +637,13 @@
     else {
       if (value === 'Room is full' || value === 'Read-only')
         syncStarted = false;
-      executionController?.cancel();
+      if (
+        preparingRun ||
+        value === 'Read-only' ||
+        value === 'Room is full' ||
+        value === 'Closed'
+      )
+        executionController?.cancel();
     }
     if (value === 'Closed') showClosed(undefined);
   }
@@ -696,6 +762,7 @@
         executionEventSeq = event.event_seq;
         runDiagnostic = '';
         if (!execution.enabled) executionController?.cancel();
+        else prepareRuntimeAfterEntry(true);
         return;
       case 'execution.started':
         runDiagnostic = '';
@@ -706,7 +773,11 @@
         return;
       case 'document.language_changed':
         runDiagnostic = '';
-        executionController?.languageChanged();
+        executionController?.languageChanged(
+          event.payload.language === 'python' || event.payload.language === 'go'
+            ? event.payload.language
+            : undefined,
+        );
         if (typeof event.payload.language === 'string') {
           updateDocumentMetadata({
             language: event.payload.language,

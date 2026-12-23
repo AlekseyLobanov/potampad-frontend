@@ -15,6 +15,8 @@ export interface EntryPreparation {
   progress?: PreparationProgress;
 }
 export interface EntryState {
+  readonly generation: number;
+  readonly hasRuntimeCatalog: boolean;
   readonly pool: RuntimePool;
   readonly protocolVersion: RoomProtocol;
   readonly availability?: Availability;
@@ -37,6 +39,7 @@ export function createEntry(
   const generation = ++nextGeneration;
   const listeners = new Set<() => void>();
   let protocolVersion: RoomProtocol = 2;
+  let hasRuntimeCatalog = false;
   let availability: Availability | undefined;
   let runtimeKey: RuntimeKey | undefined;
   let preparation: EntryPreparation = { status: 'idle' };
@@ -54,6 +57,10 @@ export function createEntry(
     if (!negotiated)
       negotiated = (async () => {
         const capabilities = await getCapabilities(signal);
+        hasRuntimeCatalog = Object.prototype.hasOwnProperty.call(
+          capabilities,
+          'runtime_profiles',
+        );
         if (capabilities.supported_protocol_versions?.includes(3)) {
           const value = await getAvailability(alias, signal);
           alive();
@@ -76,6 +83,12 @@ export function createEntry(
   }
   const state: EntryState = {
     pool,
+    get hasRuntimeCatalog() {
+      return hasRuntimeCatalog;
+    },
+    get generation() {
+      return generation;
+    },
     get protocolVersion() {
       return protocolVersion;
     },

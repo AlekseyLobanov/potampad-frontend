@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { DurableEvent } from '../sync/consumer';
-import { initialExecution, reduceExecution } from './model';
+import {
+  initialExecution,
+  reduceExecution,
+  executionWindowAllows,
+  suppliedPreloadPolicy,
+} from './model';
 
 function event(
   type: DurableEvent['type'],
@@ -90,4 +95,59 @@ describe('recorded execution state', () => {
     const state = initialExecution({ enabled: true, active_run: null });
     expect(reduceExecution(state, result)).toBe(state);
   });
+});
+
+it('requires complete supplied preload policy without inventing defaults', () => {
+  expect(suppliedPreloadPolicy({})).toBeUndefined();
+  expect(
+    suppliedPreloadPolicy({ preload_mode: 'parallel', preload_timeout_ms: 10 }),
+  ).toBeUndefined();
+  expect(
+    suppliedPreloadPolicy({
+      preload_mode: 'lazy',
+      preload_timeout_ms: 10,
+      preload_retries: 0,
+    }),
+  ).toEqual({
+    preload_mode: 'lazy',
+    preload_timeout_ms: 10,
+    preload_retries: 0,
+  });
+});
+it('expires execution against the advancing server deadline', () => {
+  const exam = {
+    state: 'running',
+    server_now: '2027-01-01T00:00:00Z',
+    deadline_at: '2027-01-01T00:00:01Z',
+  };
+  expect(executionWindowAllows(exam, false, 100, 1099)).toBe(true);
+  expect(executionWindowAllows(exam, false, 100, 1100)).toBe(false);
+});
+it('preserves reviewer rights before opening while denying scheduled participant execution', () => {
+  const exam = {
+    state: 'scheduled',
+    server_now: '2027-01-01T00:00:00Z',
+    deadline_at: null,
+  };
+  expect(executionWindowAllows(exam, true, 0, 0)).toBe(true);
+  expect(executionWindowAllows(exam, false, 0, 0)).toBe(false);
+});
+it('denies closed or malformed windows and keeps ordinary legacy eligibility', () => {
+  expect(executionWindowAllows(undefined, false, 0, 0)).toBe(true);
+  expect(
+    executionWindowAllows(
+      { state: 'closed', server_now: '', deadline_at: null },
+      true,
+      0,
+      0,
+    ),
+  ).toBe(false);
+  expect(
+    executionWindowAllows(
+      { state: 'running', server_now: 'bad', deadline_at: 'bad' },
+      true,
+      0,
+      0,
+    ),
+  ).toBe(false);
 });

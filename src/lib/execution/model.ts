@@ -141,3 +141,51 @@ export interface RuntimeReference {
 export interface PublicPreload extends RuntimeReference {
   preload_policy: PreloadPolicy;
 }
+
+/** Authorized, execution-owned payload; never part of participant/bootstrap state. */
+export interface ExecutionPreparation {
+  runtime: RuntimeReference;
+  prelude: string;
+  postlude: string;
+}
+
+export function suppliedPreloadPolicy(
+  value?: Partial<PreloadPolicy>,
+): PreloadPolicy | undefined {
+  if (
+    !value ||
+    !['lazy', 'parallel', 'before_join'].includes(value.preload_mode ?? '') ||
+    !Number.isSafeInteger(value.preload_timeout_ms) ||
+    value.preload_timeout_ms! <= 0 ||
+    !Number.isSafeInteger(value.preload_retries) ||
+    value.preload_retries! < 0
+  )
+    return;
+  return {
+    preload_mode: value.preload_mode!,
+    preload_timeout_ms: value.preload_timeout_ms!,
+    preload_retries: value.preload_retries!,
+  };
+}
+
+/** A local preflight; the server rechecks admission/deadline before granting Run. */
+export function executionWindowAllows(
+  exam:
+    | { state: string; server_now: string; deadline_at: string | null }
+    | undefined,
+  reviewer: boolean,
+  receivedAt: number,
+  now: number,
+): boolean {
+  if (!exam) return true;
+  if (exam.state === 'closed' || (exam.state === 'scheduled' && !reviewer))
+    return false;
+  if (exam.deadline_at === null) return true;
+  const deadline = Date.parse(exam.deadline_at);
+  const serverNow = Date.parse(exam.server_now) + Math.max(0, now - receivedAt);
+  return (
+    Number.isFinite(deadline) &&
+    Number.isFinite(serverNow) &&
+    serverNow < deadline
+  );
+}

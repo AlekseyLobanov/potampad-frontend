@@ -1,6 +1,8 @@
 import { jsonBody, request, roomEndpoint } from '../api';
 import type { RunResult } from './sandbox';
 import type { RunSnapshot } from './controller';
+import type { ExecutionPreparation } from './model';
+import { publicRuntime } from '../classroom';
 
 interface Permission {
   run_id: string;
@@ -8,6 +10,7 @@ interface Permission {
   language: string;
   deadline: string;
   finish_token: string;
+  manifest_digest?: string;
 }
 export type ExecutionAPI = ReturnType<typeof executionAPI>;
 
@@ -30,6 +33,22 @@ export function executionAPI(alias: string, clientID: string) {
     });
   }
   return {
+    async preparation(signal: AbortSignal): Promise<ExecutionPreparation> {
+      const value = await request<ExecutionPreparation>(
+        room + '/execution/preparation',
+        { signal, cache: 'no-store' },
+      );
+      if (
+        typeof value?.prelude !== 'string' ||
+        typeof value?.postlude !== 'string'
+      )
+        throw new Error('Runtime preparation is unavailable.');
+      return {
+        runtime: publicRuntime(value.runtime),
+        prelude: value.prelude,
+        postlude: value.postlude,
+      };
+    },
     setEnabled(enabled: boolean, signal: AbortSignal) {
       return mutate<{ enabled: boolean; event_seq: number }>(
         '/execution/settings',
@@ -46,6 +65,9 @@ export function executionAPI(alias: string, clientID: string) {
           revision: snap.revision,
           event_seq: snap.eventSeq,
           language: snap.language,
+          ...(snap.manifest_digest
+            ? { manifest_digest: snap.manifest_digest }
+            : {}),
         },
         signal,
       );
