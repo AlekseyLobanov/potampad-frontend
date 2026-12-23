@@ -3,6 +3,7 @@ import { assets } from './assets';
 import type { ProgressSink, RuntimeKey } from './model';
 import { captureOutput, type OutputStream } from './output';
 import { startTimer } from './timer';
+import { datasetName, sha256, type Dataset } from './datasets';
 
 export type ExecutionLanguage = 'go' | 'python';
 export type RunResult = {
@@ -16,6 +17,7 @@ export type Limits = {
   maxOutputBytes: number;
 };
 export type PreparedRun = {
+  mount(files: ReadonlyArray<Dataset>, signal: AbortSignal): Promise<void>;
   execute(source: string, limits: Limits): Promise<RunResult>;
   dispose(): void;
 };
@@ -31,7 +33,9 @@ export async function prepare(
       ? { language: key, digest: '', generation: 0 }
       : key;
   const { language } = runtimeKey;
-  const [program, ...files] = await assets(runtimeKey, signal, onProgress);
+  const buffers = await assets(runtimeKey, signal, onProgress);
+  const [program, ...files] = buffers;
+  const packages = buffers.packages ?? [];
   signal.throwIfAborted();
   onProgress({ phase: 'initializing', received: 0, expected: null });
   const channel = new MessageChannel();
@@ -41,14 +45,25 @@ export async function prepare(
   frame.hidden = true;
   frame.srcdoc = frameSource(location.origin, crypto.randomUUID());
   const { port1 } = channel;
-  let phase: 'connecting' | 'preparing' | 'ready' | 'running' | 'done' =
-    'connecting';
+  let phase:
+    | 'connecting'
+    | 'preparing'
+    | 'ready'
+    | 'mounting'
+    | 'running'
+    | 'done' = 'connecting';
   let finish:
     | ((status: RunResult['status'], durationMs?: number) => void)
     | undefined;
   let rejectPreparation: ((reason: unknown) => void) | undefined;
 
+  let protocol: number | undefined;
+  let mounted = false;
+  let mountDone: (() => void) | undefined;
+  let mountFailed: ((error: unknown) => void) | undefined;
   function tearDown() {
+    mountFailed?.(new Error('Runtime preparation is unavailable.'));
+    mountFailed = undefined;
     phase = 'done';
     port1.close();
     frame.remove();
@@ -89,11 +104,21 @@ export async function prepare(
       if (!data || data.id !== id) return fail();
       if (phase === 'connecting' && data.type === 'connected') {
         phase = 'preparing';
-        port1.postMessage({ type: 'prepare', id, language, program, files }, [
-          program,
-          ...files,
-        ]);
+        port1.postMessage(
+          {
+            type: 'prepare',
+            id,
+            language,
+            program,
+            files,
+            packages,
+            protocol: 2,
+          },
+          [program, ...files],
+        );
       } else if (phase === 'preparing' && data.type === 'ready') {
+        protocol = data.protocol;
+        if (packages.length && protocol !== 2) return fail();
         phase = 'ready';
         rejectPreparation = undefined;
         signal.removeEventListener('abort', abort);
@@ -102,6 +127,14 @@ export async function prepare(
         performance.mark(mark, { detail: ++readyGeneration });
         onProgress({ phase: 'ready', received: 0, expected: null });
         resolve();
+      } else if (
+        phase === 'mounting' &&
+        data.type === 'mounted' &&
+        data.protocol === 2
+      ) {
+        phase = 'ready';
+        mounted = true;
+        mountDone?.();
       } else if (phase === 'running' && data.type === 'output') {
         if (
           (data.stream !== 'stdout' && data.stream !== 'stderr') ||
@@ -125,8 +158,71 @@ export async function prepare(
   await prepared;
 
   return {
-    execute(source, limits) {
+    async mount(datasets, mountSignal) {
+      mountSignal.throwIfAborted();
+      if (
+        phase !== 'ready' ||
+        mounted ||
+        protocol !== 2 ||
+        language !== 'python'
+      )
+        throw new Error('Runtime preparation is unavailable.');
+      const names = new Set<string>();
+      let total = 0;
+      if (datasets.length > 32) throw new Error('Invalid dataset');
+      const copies: Dataset[] = [];
+      for (const file of datasets) {
+        if (
+          !datasetName(file.name) ||
+          names.has(file.name.toLowerCase()) ||
+          !(file.bytes instanceof ArrayBuffer) ||
+          file.bytes.byteLength > 50 * 1024 * 1024 ||
+          !/^[a-f0-9]{64}$/.test(file.sha256)
+        )
+          throw new Error('Invalid dataset');
+        names.add(file.name.toLowerCase());
+        total += file.bytes.byteLength;
+        if (total > 100 * 1024 * 1024) throw new Error('Invalid dataset');
+        const bytes = file.bytes.slice(0);
+        if ((await sha256(bytes)) !== file.sha256)
+          throw new Error('Invalid dataset');
+        mountSignal.throwIfAborted();
+        copies.push({ name: file.name, bytes, sha256: file.sha256 });
+      }
+      mountSignal.throwIfAborted();
       if (phase !== 'ready')
+        throw new Error('Runtime preparation is unavailable.');
+      phase = 'mounting';
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          reject(mountSignal.reason);
+          tearDown();
+        };
+        const clean = () => {
+          mountSignal.removeEventListener('abort', cancel);
+          mountDone = undefined;
+          mountFailed = undefined;
+        };
+        mountDone = () => {
+          clean();
+          resolve();
+        };
+        mountFailed = (error) => {
+          clean();
+          reject(error);
+        };
+        mountSignal.addEventListener('abort', cancel, { once: true });
+        port1.postMessage(
+          { type: 'mount', id, files: copies },
+          copies.map((file) => file.bytes),
+        );
+      });
+    },
+    execute(source, limits) {
+      if (
+        phase !== 'ready' ||
+        (language === 'python' && runtimeKey.digest && !mounted)
+      )
         return Promise.reject(new Error('Runtime is not ready'));
       phase = 'running';
       const started = performance.now();

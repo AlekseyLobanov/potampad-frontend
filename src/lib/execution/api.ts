@@ -1,4 +1,5 @@
-import { jsonBody, request, roomEndpoint } from '../api';
+import { ApiError, jsonBody, request, roomEndpoint } from '../api';
+import { datasetName, type RoomFileInfo } from './datasets';
 import type { RunResult } from './sandbox';
 import type { RunSnapshot } from './controller';
 import type { ExecutionPreparation } from './model';
@@ -33,6 +34,37 @@ export function executionAPI(alias: string, clientID: string) {
     });
   }
   return {
+    files(signal: AbortSignal) {
+      return request<{ items: RoomFileInfo[] }>(room + '/files', {
+        signal,
+        cache: 'no-store',
+      });
+    },
+    async file(name: string, signal: AbortSignal): Promise<Response> {
+      if (!datasetName(name))
+        throw new Error('Dataset preparation is unavailable.');
+      const response = await fetch(
+        '/api/v1' + room + '/files/' + encodeURIComponent(name),
+        {
+          signal,
+          credentials: 'same-origin',
+          mode: 'same-origin',
+          redirect: 'error',
+          cache: 'no-store',
+        },
+      );
+      if (!response.ok) {
+        const body = await response.json().catch(() => undefined);
+        throw new ApiError(
+          response.status,
+          typeof body?.error?.code === 'string'
+            ? body.error.code
+            : 'request_failed',
+          'Dataset preparation is unavailable.',
+        );
+      }
+      return response;
+    },
     async preparation(signal: AbortSignal): Promise<ExecutionPreparation> {
       const value = await request<ExecutionPreparation>(
         room + '/execution/preparation',

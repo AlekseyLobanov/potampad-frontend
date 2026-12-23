@@ -47,11 +47,14 @@ function setup() {
     durationMs: 1,
   });
   const dispose = vi.fn();
+  const mount = vi.fn().mockResolvedValue(undefined);
   const api = {
     start: vi.fn<ExecutionAPI['start']>().mockResolvedValue(permission),
     finish: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
     setEnabled: vi.fn().mockResolvedValue(undefined),
+    files: vi.fn().mockResolvedValue({ items: [] }),
+    file: vi.fn(),
     preparation: vi.fn(),
   };
   let current = snapshot;
@@ -73,6 +76,7 @@ function setup() {
     api,
     execute,
     dispose,
+    mount,
     feedback,
     change: (next: RunSnapshot) => {
       current = next;
@@ -85,7 +89,11 @@ describe('explicit execution', () => {
     const run = setup();
     const action = run.controller.run();
     const duplicate = run.controller.run();
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await Promise.all([action, duplicate]);
     expect(run.api.start).toHaveBeenCalledOnce();
     expect(run.execute).toHaveBeenCalledExactlyOnceWith(snapshot.source, {
@@ -99,7 +107,11 @@ describe('explicit execution', () => {
     const run = setup();
     const action = run.controller.run();
     run.change({ ...snapshot, source: 'print(2)', revision: 2 });
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await action;
     expect(run.api.start).not.toHaveBeenCalled();
     expect(run.execute).not.toHaveBeenCalled();
@@ -112,7 +124,11 @@ describe('explicit execution', () => {
     run.controller.languageChanged();
     run.change(snapshot);
     run.controller.languageChanged();
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await action;
     expect(run.api.start).not.toHaveBeenCalled();
     expect(run.execute).not.toHaveBeenCalled();
@@ -127,7 +143,11 @@ describe('explicit execution', () => {
         const reply = deferred<typeof permission>();
         run.api.start.mockReturnValue(reply.promise);
         const action = run.controller.run();
-        run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+        run.loading.resolve({
+          execute: run.execute,
+          dispose: run.dispose,
+          mount: run.mount,
+        });
         await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
 
         now.mockReturnValue(2000 + elapsed);
@@ -149,7 +169,11 @@ describe('explicit execution', () => {
     const reply = deferred<typeof permission>();
     run.api.start.mockReturnValue(reply.promise);
     const action = run.controller.run();
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
     await run.controller.stop({
       run_id: permission.run_id,
@@ -184,7 +208,11 @@ describe('explicit execution', () => {
       deadline: '',
     });
     run.controller.terminal('peer-run');
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await action;
     expect(run.api.stop).not.toHaveBeenCalled();
     expect(run.api.start).not.toHaveBeenCalled();
@@ -197,7 +225,11 @@ describe('explicit execution', () => {
     const reply = deferred<typeof permission>();
     run.api.start.mockReturnValue(reply.promise);
     const action = run.controller.run();
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
     run.controller.terminal(permission.run_id);
     reply.resolve(permission);
@@ -213,7 +245,11 @@ describe('explicit execution', () => {
     const reply = deferred<typeof permission>();
     run.api.start.mockReturnValue(reply.promise);
     const action = run.controller.run();
-    run.loading.resolve({ execute: run.execute, dispose: run.dispose });
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
     await vi.waitFor(() => expect(run.api.start).toHaveBeenCalledOnce());
 
     run.controller.cancel();
@@ -256,6 +292,7 @@ function preloading(mode: 'lazy' | 'parallel' | 'before_join') {
     durationMs: 1,
   });
   const dispose = vi.fn();
+  const mount = vi.fn().mockResolvedValue(undefined);
   const api = {
     start: vi.fn<ExecutionAPI['start']>().mockImplementation(async (snap) => ({
       ...permission,
@@ -265,6 +302,8 @@ function preloading(mode: 'lazy' | 'parallel' | 'before_join') {
     finish: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
     setEnabled: vi.fn().mockResolvedValue(undefined),
+    files: vi.fn().mockResolvedValue({ items: [] }),
+    file: vi.fn(),
     preparation: vi.fn<ExecutionAPI['preparation']>().mockResolvedValue({
       runtime: {
         language: 'python',
@@ -299,12 +338,13 @@ function preloading(mode: 'lazy' | 'parallel' | 'before_join') {
     loading,
     execute,
     dispose,
+    mount,
     api,
     flush,
     feedback,
     lifetime,
     supplied,
-    ready: () => loading.resolve({ execute, dispose }),
+    ready: () => loading.resolve({ execute, dispose, mount }),
     change: (next: RunSnapshot) => {
       document = next;
     },
@@ -493,7 +533,11 @@ describe('authorized runtime preparation', () => {
     run.ready();
     await action;
     expect(run.loader).toHaveBeenCalledTimes(2);
-    fresh.resolve({ execute: freshExecute, dispose: vi.fn() });
+    fresh.resolve({
+      execute: freshExecute,
+      dispose: vi.fn(),
+      mount: vi.fn().mockResolvedValue(undefined),
+    });
     const permissionReply =
       deferred<Awaited<ReturnType<ExecutionAPI['start']>>>();
     run.api.start.mockReturnValueOnce(permissionReply.promise);
@@ -845,6 +889,7 @@ it('410 during pending Run permission cancels runtime, reports terminal access, 
   const pool = new RuntimePool(async () => ({
     execute: run.execute,
     dispose: run.dispose,
+    mount: run.mount,
   }));
   const controller = new ExecutionController({
     pool,
@@ -869,4 +914,137 @@ it('410 during pending Run permission cancels runtime, reports terminal access, 
   expect(run.execute).not.toHaveBeenCalled();
   await controller.run();
   expect(closed).toHaveBeenCalledOnce();
+});
+
+it('M4 mount acknowledgement gates permission even after public Ready', async () => {
+  const run = preloading('lazy');
+  const mounted = deferred<void>();
+  run.mount.mockReturnValue(mounted.promise);
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const action = run.controller.run();
+  run.ready();
+  await vi.waitFor(() => expect(run.mount).toHaveBeenCalledOnce());
+  expect(run.api.start).not.toHaveBeenCalled();
+  mounted.resolve();
+  await action;
+  expect(run.api.start).toHaveBeenCalledOnce();
+  run.controller.cancel();
+});
+it('M4 Stop during mounting rejects late acknowledgement without permission', async () => {
+  const run = preloading('lazy');
+  const mounted = deferred<void>();
+  run.mount.mockReturnValue(mounted.promise);
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const action = run.controller.run();
+  run.ready();
+  await vi.waitFor(() => expect(run.mount).toHaveBeenCalledOnce());
+  await run.controller.stop();
+  mounted.resolve();
+  await action;
+  expect(run.api.start).not.toHaveBeenCalled();
+  expect(run.dispose).toHaveBeenCalled();
+});
+it('M4 corrupt private bytes prevent permission and never enter feedback', async () => {
+  const run = preloading('lazy');
+  run.api.files.mockResolvedValue({
+    items: [
+      {
+        name: 'secret.csv',
+        size_bytes: 1,
+        sha256: '0'.repeat(64),
+        version: 'v1',
+      },
+    ],
+  });
+  run.api.file.mockResolvedValue(new Response('x'));
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const action = run.controller.run();
+  run.ready();
+  await action;
+  expect(run.api.start).not.toHaveBeenCalled();
+  expect(JSON.stringify(run.feedback.mock.calls)).not.toContain('secret.csv');
+  run.controller.cancel();
+});
+it('M4 terminal access during private list loading cancels preparation and blocks later Run', async () => {
+  const run = preloading('lazy');
+  run.api.files.mockRejectedValue(
+    new ApiError(410, 'room_closed', 'private-details'),
+  );
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const action = run.controller.run();
+  run.ready();
+  await action;
+  await run.controller.run();
+  expect(run.api.start).not.toHaveBeenCalled();
+  expect(run.execute).not.toHaveBeenCalled();
+  expect(run.api.files).toHaveBeenCalledOnce();
+  expect(run.dispose).toHaveBeenCalled();
+});
+it('M4 Stop clears page-owned private originals while the interrupted Worker is disposed', async () => {
+  const run = preloading('lazy');
+  run.api.files.mockResolvedValue({
+    items: [
+      {
+        name: 'train.csv',
+        size_bytes: 8,
+        sha256:
+          '0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5',
+        version: 'v1',
+      },
+    ],
+  });
+  run.api.file.mockImplementation(async () => new Response('original'));
+  const execution = deferred<{
+    status: string;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+  }>();
+  run.execute.mockReturnValueOnce(execution.promise);
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const action = run.controller.run();
+  run.ready();
+  await vi.waitFor(() => expect(run.execute).toHaveBeenCalledOnce());
+  await run.controller.stop();
+  run.controller.terminal('accepted');
+  execution.resolve({
+    status: 'interrupted',
+    stdout: '',
+    stderr: '',
+    durationMs: 1,
+  });
+  await action;
+  await run.controller.run();
+  expect(run.api.file).toHaveBeenCalledTimes(2);
+  run.controller.cancel();
+});
+it('M4 changed authoritative runtime refuses this Run and resolves its new digest on the next explicit click', async () => {
+  const run = preloading('lazy');
+  const dto = await run.api.preparation(new AbortController().signal);
+  run.api.preparation.mockResolvedValue({
+    ...dto,
+    runtime: {
+      ...dto.runtime,
+      manifest_digest: 'b'.repeat(64),
+      manifest_url: `/runtime/manifests/${'b'.repeat(64)}.json`,
+    },
+  });
+  run.api.start.mockImplementation(async (snap) => ({
+    ...permission,
+    revision: snap.revision,
+    manifest_digest: snap.manifest_digest,
+  }));
+  run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+  const first = run.controller.run();
+  run.ready();
+  await first;
+  expect(run.api.start).not.toHaveBeenCalled();
+  await run.controller.run();
+  expect(run.api.start).toHaveBeenCalledOnce();
+  expect(run.api.start.mock.calls[0]?.[0].manifest_digest).toBe('b'.repeat(64));
+  expect(run.loader.mock.calls[1]?.[0]).toMatchObject({
+    ...runtimeKey,
+    digest: 'b'.repeat(64),
+  });
+  run.controller.cancel();
 });

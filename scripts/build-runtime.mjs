@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import {
   validateProfileBundle,
+  publishRuntimeManifests,
   writeProfileManifest,
 } from './runtime-profiles.mjs';
 
@@ -32,6 +33,7 @@ const stage = await mkdtemp(join(dirname(destination), '.runtime-'));
 
 try {
   await build(stage);
+  await publishRuntimeManifests(stage, destination);
   await rm(destination, { recursive: true, force: true });
   await rename(stage, destination);
 } finally {

@@ -99,17 +99,29 @@ describe('preload-before-join', () => {
     expect(joins()).toHaveLength(0);
     controller.abort();
   });
-  it('rich profiles fail closed while the product loader only supports base Python', async () => {
+  it('M4 rich public profiles use the same verified pool without admission or private requests', async () => {
     browser(false, {
       ...availability,
       runtime: { ...runtime, profile_id: 'python-ml' },
     });
-    const load = vi.fn(async () => ({ dispose: vi.fn(), execute: vi.fn() }));
+    const load = vi.fn(async () => ({
+      dispose: vi.fn(),
+      mount: vi.fn(),
+      execute: vi.fn(),
+    }));
     const { entry, controller } = start(new RuntimePool(load));
     await entry.open();
     await entry.preload();
-    expect(entry.preparation.status).toBe('failed');
-    expect(load).not.toHaveBeenCalled();
+    expect(entry.preparation.status).toBe('ready');
+    expect(load).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenCalledWith(
+      expect.objectContaining({
+        language: 'python',
+        digest: runtime.manifest_digest,
+      }),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    );
     expect(joins()).toHaveLength(0);
     controller.abort();
   });
@@ -117,6 +129,7 @@ describe('preload-before-join', () => {
     browser();
     const pool = new RuntimePool(async () => ({
       dispose: vi.fn(),
+      mount: vi.fn(),
       execute: vi.fn(),
     }));
     const observe = pool.preload.bind(pool);
@@ -175,7 +188,7 @@ describe('preload-before-join', () => {
   });
   it('Ready preparation stays available across Join with its exact key', async () => {
     browser();
-    const prepared = { dispose: vi.fn(), execute: vi.fn() };
+    const prepared = { dispose: vi.fn(), mount: vi.fn(), execute: vi.fn() };
     const load = vi.fn(async () => prepared);
     const { entry, pool, controller } = start(new RuntimePool(load));
     await entry.open();
@@ -198,7 +211,7 @@ describe('preload-before-join', () => {
   it('joining during preparation shares the started promise without a second fetch', async () => {
     browser();
     let resolve!: (value: any) => void;
-    const prepared = { dispose: vi.fn(), execute: vi.fn() };
+    const prepared = { dispose: vi.fn(), mount: vi.fn(), execute: vi.fn() };
     const load = vi.fn(() => new Promise<any>((r) => (resolve = r)));
     const { entry, pool, controller } = start(new RuntimePool(load));
     await entry.open();

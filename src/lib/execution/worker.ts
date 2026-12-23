@@ -1,7 +1,17 @@
 type Channel = Pick<Worker, 'onmessage' | 'postMessage'>;
 type Stream = 'stdout' | 'stderr';
 type Python = {
+  loadedPackages: Record<string, string>;
   runPython(source: string, options: { filename: string }): unknown;
+  loadPackage(
+    names: string[],
+    options: { messageCallback: () => void; errorCallback: () => void },
+  ): Promise<void>;
+  FS: {
+    mkdirTree(path: string): void;
+    writeFile(path: string, bytes: Uint8Array): void;
+    chdir(path: string): void;
+  };
   setStdin(options: { stdin: () => null }): void;
   setStdout(options: { write: (data: Uint8Array) => number }): void;
   setStderr(options: { write: (data: Uint8Array) => number }): void;
@@ -47,6 +57,7 @@ async function preparePython(
   files: ArrayBuffer[],
   stdout: (bytes: Uint8Array) => number,
   stderr: (bytes: Uint8Array) => number,
+  packages: { name: string; version: string; file: string }[],
 ) {
   const [loader, module, wasm, library, lock] = files;
   const indexURL = 'https://runtime.invalid/';
@@ -65,11 +76,24 @@ async function preparePython(
       });
     },
   });
+  for (let i = 0; i < packages.length; i++) {
+    const pkg = packages[i];
+    if (
+      !/^[a-f0-9]{64}\/[A-Za-z0-9_.+-]+\.whl$/.test(pkg.file) ||
+      assets.has(indexURL + pkg.file.split('/')[1])
+    )
+      throw new Error('Invalid package');
+    assets.set(indexURL + pkg.file.split('/')[1], {
+      bytes: files[5 + i],
+      mime: 'application/zip',
+    });
+  }
   const [{ loadPyodide }, { default: createPyodideModule }] = await Promise.all(
     [memoryModule(loader), memoryModule(module)],
   );
   const runtime: Python = await loadPyodide({
     indexURL,
+    packageBaseUrl: indexURL,
     stdLibURL,
     createPyodideModule,
     lockFileContents: new TextDecoder().decode(lock),
@@ -79,6 +103,29 @@ async function preparePython(
     stderr: () => undefined,
     enableRunUntilComplete: false,
   });
+  if (packages.length) {
+    let failed = false;
+    await runtime.loadPackage(
+      packages.map((pkg) => pkg.name),
+      {
+        messageCallback: () => undefined,
+        errorCallback: () => {
+          failed = true;
+        },
+      },
+    );
+    if (
+      failed ||
+      packages.some(
+        (pkg) =>
+          !Object.prototype.hasOwnProperty.call(
+            runtime.loadedPackages,
+            pkg.name,
+          ),
+      )
+    )
+      throw new Error('Package initialization failed');
+  }
   assets.clear();
   runtime.setStdin({ stdin: () => null });
   runtime.setStdout({ write: stdout });
@@ -87,12 +134,21 @@ async function preparePython(
     "(lambda out, err: lambda: out() or err())(__import__('sys').stdout.flush, __import__('sys').stderr.flush)",
     { filename: '<stdio>' },
   ) as () => void;
-  return (source: string) => {
+  const run = (source: string) => {
     try {
       runtime.runPython(source, { filename: 'main.py' });
     } finally {
       flush();
     }
+  };
+  return {
+    run,
+    mount(files: { name: string; bytes: ArrayBuffer }[]) {
+      runtime.FS.mkdirTree('/data');
+      for (const file of files)
+        runtime.FS.writeFile('/data/' + file.name, new Uint8Array(file.bytes));
+      runtime.FS.chdir('/data');
+    },
   };
 }
 
@@ -119,6 +175,7 @@ async function prepareGo(
 worker.onmessage = async ({ data }) => {
   worker.onmessage = null;
   const { id, language, files } = data;
+  const packages = data.packages ?? [];
   restrictWorker();
   const send = worker.postMessage.bind(worker);
   function output(stream: Stream) {
@@ -142,14 +199,67 @@ worker.onmessage = async ({ data }) => {
   const stdout = output('stdout');
   const stderr = output('stderr');
   try {
-    const run = await (language === 'python' ? preparePython : prepareGo)(
-      files,
-      stdout.write,
-      stderr.write,
-    );
+    if (
+      !Array.isArray(files) ||
+      files.some((file) => !(file instanceof ArrayBuffer)) ||
+      !Array.isArray(packages) ||
+      packages.length > 5 ||
+      (language === 'python'
+        ? files.length !== 5 + packages.length
+        : language !== 'go' || files.length !== 2 || packages.length)
+    )
+      throw new Error('Invalid runtime');
+    const python =
+      language === 'python'
+        ? await preparePython(files, stdout.write, stderr.write, packages)
+        : undefined;
+    const run =
+      python?.run ?? (await prepareGo(files, stdout.write, stderr.write));
+    let mounted = false;
     worker.onmessage = ({ data: command }) => {
+      if (command?.id !== id) {
+        send({ type: 'failed', id });
+        worker.onmessage = null;
+        return;
+      }
+      if (command.type === 'mount' && python && !mounted) {
+        const datasets = command.files;
+        let total = 0;
+        const names = new Set<string>();
+        if (
+          !Array.isArray(datasets) ||
+          datasets.length > 32 ||
+          datasets.some((file) => {
+            if (
+              !file ||
+              typeof file.name !== 'string' ||
+              !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(file.name) ||
+              names.has(file.name.toLowerCase()) ||
+              !(file.bytes instanceof ArrayBuffer) ||
+              file.bytes.byteLength > 50 * 1024 * 1024
+            )
+              return true;
+            names.add(file.name.toLowerCase());
+            total += file.bytes.byteLength;
+            return total > 100 * 1024 * 1024;
+          })
+        ) {
+          send({ type: 'failed', id });
+          worker.onmessage = null;
+          return;
+        }
+        try {
+          python.mount(datasets);
+          mounted = true;
+          send({ type: 'mounted', id, protocol: 2 });
+        } catch {
+          send({ type: 'failed', id });
+          worker.onmessage = null;
+        }
+        return;
+      }
       worker.onmessage = null;
-      if (command?.type !== 'execute' || command.id !== id) {
+      if (command.type !== 'execute') {
         send({ type: 'failed', id });
         return;
       }
@@ -170,7 +280,7 @@ worker.onmessage = async ({ data }) => {
         durationMs: Math.round(performance.now() - started),
       });
     };
-    send({ type: 'ready', id });
+    send({ type: 'ready', id, protocol: 2 });
   } catch {
     send({ type: 'failed', id });
   }

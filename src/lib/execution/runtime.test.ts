@@ -25,6 +25,7 @@ describe('prepared runtimes', () => {
   const worker = (): PreparedRun => ({
     execute: vi.fn(),
     dispose: vi.fn(),
+    mount: vi.fn(),
   });
 
   it('prepares lazily and consumes a clean runtime once', async () => {
@@ -89,7 +90,11 @@ describe('shared preparation', () => {
     preload_timeout_ms: 10000,
     preload_retries: 2,
   };
-  const run = (): PreparedRun => ({ execute: vi.fn(), dispose: vi.fn() });
+  const run = (): PreparedRun => ({
+    execute: vi.fn(),
+    dispose: vi.fn(),
+    mount: vi.fn(),
+  });
   it('single-flight: two warm calls and takePrepared share one load', async () => {
     const prepared = run();
     const loader = vi.fn(async () => prepared);
@@ -195,7 +200,8 @@ describe('public runtime assets', () => {
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (url) => {
         if (url === '/runtime/manifest.json') return Response.json(index);
-        if (url === '/runtime/python-base.json') return Response.json(manifest);
+        if (url === `/runtime/manifests/${manifest.digest}.json`)
+          return Response.json(manifest);
         return new Response(new Uint8Array([0]));
       });
     try {
@@ -238,7 +244,7 @@ describe('public runtime assets', () => {
           () => undefined,
         ),
       ).rejects.toThrow('Runtime digest mismatch');
-      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher).toHaveBeenCalledOnce();
     } finally {
       fetcher.mockRestore();
     }
@@ -312,7 +318,7 @@ describe('preparation cancellation and policy', () => {
     }
   });
   it('does not hand out a runtime invalidated just before consumption', async () => {
-    const previous = { execute: vi.fn(), dispose: vi.fn() };
+    const previous = { execute: vi.fn(), dispose: vi.fn(), mount: vi.fn() };
     const pool = new RuntimePool(async () => previous);
     const result = pool.takePrepared(key, new AbortController().signal, policy);
     await Promise.resolve();
@@ -434,8 +440,8 @@ describe('typed Go profiles', () => {
     const fetcher = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (url) =>
-        url === '/runtime/manifest.json'
-          ? Response.json(index)
+        url === `/runtime/manifests/${index.go.digest}.json`
+          ? Response.json({ assets: index.go.assets, digest: index.go.digest })
           : new Response(await readFile('public' + url)),
       );
     try {
@@ -457,7 +463,9 @@ describe('typed Go profiles', () => {
     const { index } = await fixture();
     const fetcher = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json(index));
+      .mockResolvedValue(
+        Response.json({ assets: index.go.assets, digest: index.go.digest }),
+      );
     try {
       await expect(
         assets(
@@ -479,6 +487,7 @@ describe('public preload cancellation', () => {
     async (action) => {
       const pool = new RuntimePool(async () => ({
         dispose: vi.fn(),
+        mount: vi.fn(),
         execute: vi.fn(),
       }));
       const key = {

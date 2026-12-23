@@ -15,7 +15,13 @@ export function bridge(origin: string) {
     const port = event.ports[0];
     let instance: Worker | undefined;
     let programURL: string | undefined;
-    let phase: 'init' | 'preparing' | 'ready' | 'running' | 'done' = 'init';
+    let phase:
+      | 'init'
+      | 'preparing'
+      | 'ready'
+      | 'mounting'
+      | 'running'
+      | 'done' = 'init';
 
     function close() {
       phase = 'done';
@@ -34,12 +40,15 @@ export function bridge(origin: string) {
       if (!data || data.id !== id) return fail();
       if (phase === 'init' && data.type === 'prepare') {
         const { program, files, language } = data;
+        const packages = data.packages ?? [];
         if (
           !(program instanceof ArrayBuffer) ||
           !Array.isArray(files) ||
           files.some((file) => !(file instanceof ArrayBuffer)) ||
           (language === 'python'
-            ? files.length !== 5
+            ? !Array.isArray(packages) ||
+              packages.length > 5 ||
+              files.length !== 5 + packages.length
             : language !== 'go' || files.length !== 2)
         )
           return fail();
@@ -60,7 +69,14 @@ export function bridge(origin: string) {
             if (programURL) URL.revokeObjectURL(programURL);
             programURL = undefined;
             phase = 'ready';
-            port.postMessage({ type: 'ready', id });
+            port.postMessage({ type: 'ready', id, protocol: message.protocol });
+          } else if (
+            phase === 'mounting' &&
+            message.type === 'mounted' &&
+            message.protocol === 2
+          ) {
+            phase = 'ready';
+            port.postMessage({ type: 'mounted', id, protocol: 2 });
           } else if (phase === 'running' && message.type === 'output') {
             const { stream, text } = message;
             if (
@@ -89,7 +105,33 @@ export function bridge(origin: string) {
             fail();
           }
         };
-        instance.postMessage({ type: 'prepare', id, language, files }, files);
+        instance.postMessage(
+          {
+            type: 'prepare',
+            id,
+            language,
+            files,
+            packages,
+            protocol: data.protocol,
+          },
+          files,
+        );
+      } else if (
+        phase === 'ready' &&
+        data.type === 'mount' &&
+        Array.isArray(data.files)
+      ) {
+        const files: { bytes: ArrayBuffer }[] = data.files;
+        if (
+          files.length > 32 ||
+          files.some((file) => !file || !(file.bytes instanceof ArrayBuffer))
+        )
+          return fail();
+        phase = 'mounting';
+        instance?.postMessage(
+          { type: 'mount', id, files },
+          files.map((file) => file.bytes),
+        );
       } else if (
         phase === 'ready' &&
         data.type === 'execute' &&

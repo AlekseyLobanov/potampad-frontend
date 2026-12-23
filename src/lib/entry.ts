@@ -137,15 +137,6 @@ export function createEntry(
         runtime.preload_policy.preload_mode !== 'before_join'
       )
         return Promise.resolve();
-      // M4 will remove this guard when package/profile preparation is supported.
-      if (
-        runtime.language === 'python' &&
-        runtime.profile_id !== 'python-base'
-      ) {
-        preparation = { status: 'failed' };
-        publish();
-        return Promise.resolve();
-      }
       if (pending) return pending;
       preparation = { status: 'loading' };
       publish();

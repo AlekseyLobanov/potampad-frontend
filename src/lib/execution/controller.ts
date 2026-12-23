@@ -11,6 +11,7 @@ import type {
 import type { ExecutionAPI } from './api';
 import { suppliedPreloadPolicy } from './model';
 import { RuntimePool } from './runtime';
+import { DatasetCache } from './datasets';
 import { startTimer } from './timer';
 import type { ExecutionLanguage, PreparedRun } from './sandbox';
 
@@ -54,6 +55,7 @@ export function markExecutionTiming(
 
 export class ExecutionController {
   private readonly pool: RuntimePool;
+  private readonly datasets: DatasetCache;
   private roomClosed = false;
   private runtimeRequired = false;
   private runtime?: { key: RuntimeKey; policy: PreloadPolicy };
@@ -76,6 +78,7 @@ export class ExecutionController {
 
   constructor(private readonly options: Options) {
     this.pool = options.pool ?? new RuntimePool();
+    this.datasets = new DatasetCache(options.api);
     options.signal.addEventListener('abort', () => this.cancel(), {
       once: true,
     });
@@ -109,9 +112,7 @@ export class ExecutionController {
     if (
       !context.resolve &&
       reference &&
-      reference.language === context.language &&
-      (reference.language !== 'python' ||
-        reference.profile_id === 'python-base')
+      reference.language === context.language
     ) {
       this.prepareAfterEntry(
         {
@@ -256,7 +257,7 @@ export class ExecutionController {
       signal.throwIfAborted();
       this.prepared = prepared;
       if (runtime) {
-        // M4 adds files/package mounting; M5 replaces the explicit block guard.
+        // Public Ready does not authorize or acknowledge private dataset mounting.
         const privateController = new AbortController();
         const privateSignal = AbortSignal.any([
           signal,
@@ -273,16 +274,35 @@ export class ExecutionController {
             this.options.api.preparation(privateSignal),
             privateSignal,
           );
+          privateSignal.throwIfAborted();
+          if (
+            authorized.runtime.language !== language ||
+            authorized.runtime.manifest_digest !== runtime.key.digest
+          ) {
+            this.runtime = undefined;
+            this.unresolved = {
+              generation: runtime.key.generation,
+              policy: runtime.policy,
+              language,
+            };
+            this.pool.dispose();
+            throw new Error('Runtime changed. Press Run again.');
+          }
+          validatePreparation(authorized);
+          if (language === 'python') {
+            const files = await abortable(
+              this.datasets.load(privateSignal),
+              privateSignal,
+            );
+            await abortable(
+              prepared.mount(files, privateSignal),
+              privateSignal,
+            );
+          }
         } finally {
           stopTimer();
         }
         signal.throwIfAborted();
-        if (
-          authorized.runtime.language !== language ||
-          authorized.runtime.manifest_digest !== runtime.key.digest
-        )
-          throw new Error('Runtime changed. Press Run again.');
-        validatePreparation(authorized);
       }
       markExecutionTiming('preparation-end');
       if (
@@ -355,6 +375,7 @@ export class ExecutionController {
         );
       }
     } catch (error) {
+      this.datasets.clear();
       if (!signal.aborted && !this.handleClosed(error)) {
         failure = messageFor(error);
       }
@@ -386,6 +407,7 @@ export class ExecutionController {
   }
 
   async stop(active?: ActiveRun, canStopPeer = false) {
+    this.datasets.clear();
     const ownActive = active?.client_id === this.options.clientID;
     if (this.awaitingPermission && ownActive) {
       this.stopRequested = true;
@@ -419,6 +441,7 @@ export class ExecutionController {
   }
 
   languageChanged(language?: ExecutionLanguage) {
+    this.datasets.clear();
     if (this.unresolved) this.unresolved = { ...this.unresolved, language };
     if (this.runtime) {
       this.unresolved = {
@@ -458,6 +481,7 @@ export class ExecutionController {
   }
 
   cancel() {
+    this.datasets.clear();
     this.resolution?.controller.abort();
     this.resolution = undefined;
     this.attempt?.abort();
@@ -481,13 +505,8 @@ function messageFor(error: unknown): string {
 }
 
 function validatePreparation(authorized: ExecutionPreparation) {
-  // M4 owns rich profiles/files; M5 owns separate prelude/main/postlude execution.
-  if (
-    (authorized.runtime.language === 'python' &&
-      authorized.runtime.profile_id !== 'python-base') ||
-    authorized.prelude !== '' ||
-    authorized.postlude !== ''
-  )
+  // M5 owns separate prelude/main/postlude execution.
+  if (authorized.prelude !== '' || authorized.postlude !== '')
     throw new Error('Runtime preparation is unavailable.');
 }
 

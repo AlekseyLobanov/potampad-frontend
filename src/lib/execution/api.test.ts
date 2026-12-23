@@ -53,3 +53,59 @@ it('reads preparation only through the authorized no-store room endpoint', async
     credentials: 'same-origin',
   });
 });
+it('M4 reads current metadata and original binary through authorized private no-store endpoints', async () => {
+  vi.stubGlobal('location', { origin: 'https://potampad.test' });
+  const fetcher = vi
+    .fn()
+    .mockImplementation(async (path) =>
+      String(path).endsWith('/files')
+        ? Response.json({ items: [] })
+        : new Response('original'),
+    );
+  vi.stubGlobal('fetch', fetcher);
+  const api = executionAPI('room', 'tab');
+  const signal = new AbortController().signal;
+  expect(await api.files(signal)).toEqual({ items: [] });
+  expect(await (await api.file('train.csv', signal)).text()).toBe('original');
+  expect(fetcher.mock.calls.map((call) => call[0])).toEqual([
+    '/api/v1/rooms/room/files',
+    '/api/v1/rooms/room/files/train.csv',
+  ]);
+  for (const [, init] of fetcher.mock.calls)
+    expect(init).toMatchObject({
+      signal,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'error',
+      mode: 'same-origin',
+    });
+});
+it('M4 rejects traversal before issuing any authorized file request', async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal('fetch', fetcher);
+  await expect(
+    executionAPI('room', 'tab').file(
+      '../private',
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+it('M4 preserves terminal room error codes without exposing backend details', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        { error: { code: 'room_closed', message: 'private-storage-path' } },
+        { status: 410 },
+      ),
+    ),
+  );
+  await expect(
+    executionAPI('room', 'tab').file('train.csv', new AbortController().signal),
+  ).rejects.toMatchObject({
+    status: 410,
+    code: 'room_closed',
+    message: 'Dataset preparation is unavailable.',
+  });
+});
