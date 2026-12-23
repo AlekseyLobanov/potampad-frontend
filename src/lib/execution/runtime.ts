@@ -84,6 +84,24 @@ export class RuntimePool {
     }
   }
 
+  /** Observe public preparation without consuming its warmed Worker. */
+  async preload(
+    key: RuntimeKey,
+    policy: PreloadPolicy,
+    progress: ProgressSink,
+  ): Promise<AbortSignal> {
+    const pending = this.obtain(key, policy);
+    pending.sinks.add(progress);
+    if (pending.progress) progress(pending.progress);
+    try {
+      await pending.result;
+      pending.signal.throwIfAborted();
+      return pending.signal;
+    } finally {
+      pending.sinks.delete(progress);
+    }
+  }
+
   takePrepared(
     key: RuntimeKey,
     signal: AbortSignal,

@@ -26,6 +26,7 @@ export interface ExecutionBootstrap {
   enabled: boolean;
   active_run: ActiveRun | null;
   show_active?: boolean;
+  runtime?: RuntimeReference | null;
 }
 
 export interface RecordedRun {
@@ -129,3 +130,14 @@ export interface PreparationProgress {
   expected: number | null;
 }
 export type ProgressSink = (progress: PreparationProgress) => void;
+
+export interface RuntimeReference {
+  language: ExecutionLanguage;
+  profile_id: 'python-base' | 'python-numpy' | 'python-ml' | null;
+  manifest_digest: string;
+  manifest_url: string;
+  download_bytes: number;
+}
+export interface PublicPreload extends RuntimeReference {
+  preload_policy: PreloadPolicy;
+}

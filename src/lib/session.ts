@@ -30,6 +30,52 @@ export function takeReviewerFragment(
   return secrets.length === 1 ? secrets[0] : '';
 }
 
+/** Read a current cookie session without creating or recovering a seat. */
+export async function currentRoomSession(
+  alias: string,
+  signal?: AbortSignal,
+): Promise<Session | undefined> {
+  try {
+    const session = await request<Session | { status: 'closed' }>(
+      `${roomEndpoint(alias)}/session`,
+      { signal },
+    );
+    if ('status' in session)
+      throw new ApiError(410, 'room_closed', 'This room has ended.');
+    return publicSession(session);
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 401 &&
+      error.code === 'session_required'
+    )
+      return;
+    throw error;
+  }
+}
+
+/** Called only by an explicit participant Join action. */
+export async function joinRoom(
+  alias: string,
+  displayName: string,
+  protocolVersion?: RoomProtocol,
+  signal?: AbortSignal,
+): Promise<Session> {
+  const name = displayName.trim();
+  if (!name)
+    throw new ApiError(400, 'display_name_required', 'Enter a display name.');
+  const result = await request<RoomSession>(`${roomEndpoint(alias)}/join`, {
+    method: 'POST',
+    signal,
+    ...jsonBody({
+      display_name: name,
+      ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
+    }),
+  });
+  rememberDisplayName(result.session.display_name);
+  return publicSession(result.session);
+}
+
 export async function enterRoom(
   alias: string,
   {
@@ -59,32 +105,11 @@ export async function enterRoom(
     if (displayName) rememberDisplayName(result.session.display_name);
     return publicSession(result.session);
   }
-  try {
-    const session = await request<Session | { status: 'closed' }>(
-      `${endpoint}/session`,
-      { signal },
-    );
-    if ('status' in session)
-      throw new ApiError(410, 'room_closed', 'This room has ended.');
-    return publicSession(session);
-  } catch (error) {
-    if (
-      !(error instanceof ApiError) ||
-      error.status !== 401 ||
-      error.code !== 'session_required'
-    )
-      throw error;
-  }
-  const result = await request<RoomSession>(`${endpoint}/join`, {
-    method: 'POST',
-    signal,
-    ...jsonBody({
-      display_name: displayName,
-      ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
-    }),
-  });
-  rememberDisplayName(result.session.display_name);
-  return publicSession(result.session);
+  const session = await currentRoomSession(alias, signal);
+  if (session) return session;
+  if (!displayName?.trim())
+    throw new ApiError(400, 'display_name_required', 'Enter a display name.');
+  return joinRoom(alias, displayName, protocolVersion, signal);
 }
 
 const positive = (value: number | undefined) =>

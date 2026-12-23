@@ -1,3 +1,4 @@
+import type { PublicPreload, RuntimeReference } from './execution/model';
 import type {
   Availability,
   Bootstrap,
@@ -147,6 +148,11 @@ export function publicBootstrap(bootstrap: Bootstrap): Bootstrap {
           ])
         : null,
     };
+    if (bootstrap.execution.runtime !== undefined)
+      result.execution.runtime =
+        bootstrap.execution.runtime === null
+          ? null
+          : publicRuntime(bootstrap.execution.runtime);
   }
   if (bootstrap.settings.protocol_version === 3 && bootstrap.exam_state)
     result.exam_state = publicExamState(bootstrap.exam_state);
@@ -191,6 +197,59 @@ export function publicExamState(state: ExamState): ExamState {
   ]);
 }
 
+function invalidRuntime(): never {
+  throw new ApiError(
+    0,
+    'invalid_availability',
+    'Runtime preparation is unavailable.',
+  );
+}
+export function publicRuntime(value: RuntimeReference): RuntimeReference {
+  if (
+    !value ||
+    !['python', 'go'].includes(value.language) ||
+    !(value.language === 'go'
+      ? value.profile_id === null
+      : ['python-base', 'python-numpy', 'python-ml'].includes(
+          value.profile_id as string,
+        )) ||
+    !/^[a-f0-9]{64}$/.test(value.manifest_digest) ||
+    value.manifest_url !== `/runtime/manifests/${value.manifest_digest}.json` ||
+    !Number.isSafeInteger(value.download_bytes) ||
+    value.download_bytes < 0
+  )
+    invalidRuntime();
+  return pick(value, [
+    'language',
+    'profile_id',
+    'manifest_digest',
+    'manifest_url',
+    'download_bytes',
+  ]);
+}
+function publicPreload(value: PublicPreload): PublicPreload {
+  const runtime = publicRuntime(value);
+  const policy = value.preload_policy;
+  if (
+    !policy ||
+    !['lazy', 'parallel', 'before_join'].includes(policy.preload_mode) ||
+    !Number.isSafeInteger(policy.preload_timeout_ms) ||
+    policy.preload_timeout_ms <= 0 ||
+    !Number.isSafeInteger(policy.preload_retries) ||
+    policy.preload_retries < 0 ||
+    policy.preload_retries > 2
+  )
+    invalidRuntime();
+  return {
+    ...runtime,
+    preload_policy: pick(policy, [
+      'preload_mode',
+      'preload_timeout_ms',
+      'preload_retries',
+    ]),
+  };
+}
+
 export async function getAvailability(
   alias: string,
   signal: AbortSignal,
@@ -205,20 +264,17 @@ export async function getAvailability(
     !validState(value.state) ||
     !validDate(value.server_now) ||
     !nullableDate(value.opens_at) ||
-    value.runtime !== null
+    value.runtime === undefined
   )
     throw new ApiError(
       0,
       'invalid_availability',
       'Room availability is unavailable.',
     );
-  return pick(value, [
-    'protocol_version',
-    'state',
-    'server_now',
-    'opens_at',
-    'runtime',
-  ]);
+  return {
+    ...pick(value, ['protocol_version', 'state', 'server_now', 'opens_at']),
+    runtime: value.runtime === null ? null : publicPreload(value.runtime),
+  };
 }
 
 export async function getExamState(

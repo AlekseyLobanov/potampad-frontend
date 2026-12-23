@@ -2,6 +2,7 @@ import type {
   ExecutionBootstrap,
   ExecutionPolicy,
   PreloadPolicy,
+  PublicPreload,
 } from './execution/model';
 
 export interface AliasRules {
@@ -65,7 +66,7 @@ export interface Availability {
   state: ClassroomState;
   server_now: string;
   opens_at: string | null;
-  runtime: null;
+  runtime: PublicPreload | null;
 }
 
 export interface ExamState {

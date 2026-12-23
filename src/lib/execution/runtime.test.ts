@@ -472,3 +472,31 @@ describe('typed Go profiles', () => {
     }
   });
 });
+
+describe('public preload cancellation', () => {
+  it.each(['dispose', 'replace'])(
+    'rejects observation of an already Ready Worker after %s',
+    async (action) => {
+      const pool = new RuntimePool(async () => ({
+        dispose: vi.fn(),
+        execute: vi.fn(),
+      }));
+      const key = {
+        language: 'python' as const,
+        digest: 'ready',
+        generation: 1,
+      };
+      const policy = {
+        preload_mode: 'before_join' as const,
+        preload_timeout_ms: 10000,
+        preload_retries: 0,
+      };
+      await pool.preload(key, policy, () => undefined);
+      const observation = pool.preload(key, policy, () => undefined);
+      if (action === 'dispose') pool.dispose();
+      else pool.warm({ ...key, generation: 2 }, policy, () => undefined);
+      await expect(observation).rejects.toHaveProperty('name', 'AbortError');
+      pool.dispose();
+    },
+  );
+});

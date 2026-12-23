@@ -13,6 +13,10 @@
   import RoomMenu from '../components/RoomMenu.svelte';
   import RunControls from '../components/RunControls.svelte';
   import RunOutput from '../components/RunOutput.svelte';
+  import RuntimePreload from '../components/RuntimePreload.svelte';
+  import { createEntry } from '../lib/entry';
+  import type { Availability } from '../lib/contracts';
+  import type { EntryPreparation } from '../lib/entry';
   import { executionAPI } from '../lib/execution/api';
   import {
     ExecutionController,
@@ -57,7 +61,7 @@
   import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
   import { bootstrap, enterRoom, takeReviewerFragment } from '../lib/session';
-  import { negotiateRoomProtocol, watchExamState } from '../lib/classroom';
+  import { watchExamState } from '../lib/classroom';
   import { participantColor, type PresenceEntry } from '../lib/editor/presence';
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
@@ -210,6 +214,14 @@
   let copyStatus = $state('');
   let copyTimer: number | undefined;
   const lifetime = new AbortController();
+  // App keys this page by alias; its entry and editor share one route lifetime.
+  const entryState = (() => createEntry(alias, lifetime.signal))();
+  let entryAvailability = $state.raw<Availability>();
+  let entryPreparation = $state.raw<EntryPreparation>({ status: 'idle' });
+  const stopEntrySubscription = entryState.subscribe(() => {
+    entryAvailability = entryState.availability;
+    entryPreparation = entryState.preparation;
+  });
   const selectedReviewRun = $derived(
     review.kind === 'revision' ? review.run : undefined,
   );
@@ -261,6 +273,10 @@
       switch (failure.code) {
         case 'client_upgrade_required':
           return 'Reload this page to update PotamPad.';
+        case 'admission_full':
+          return 'All admission places are in use. Ask your teacher to reset a lost session before joining again.';
+        case 'window_not_started':
+          return 'This room has not opened yet. Join when the opening time arrives.';
         case 'room_admission_locked':
           return 'This room is closed to new participants.';
         case 'room_closed':
@@ -281,6 +297,7 @@
   function installSnapshot(snapshot: Bootstrap) {
     executionController?.cancel();
     room = snapshot;
+    if (snapshot.room.status === 'closed') entryState.dispose();
     execution = initialExecution(snapshot.execution);
     executionEventSeq = snapshot.initial_event_seq;
     executionReceipt = undefined;
@@ -289,6 +306,7 @@
     runDiagnostic = '';
     executionController = new ExecutionController({
       api: executionAPI(alias, snapshot.client_id),
+      pool: entryState.pool,
       clientID: snapshot.client_id,
       signal: lifetime.signal,
       context() {
@@ -364,12 +382,15 @@
     entering = true;
     error = '';
     try {
-      protocolVersion = await negotiateRoomProtocol(alias, signal);
-      const session = await enterRoom(
-        alias,
-        { secret, displayName: name, protocolVersion },
-        signal,
-      );
+      const session =
+        name !== undefined && secret === undefined
+          ? await entryState.join(name)
+          : await entryState.open(secret, name);
+      protocolVersion = entryState.protocolVersion;
+      if (!session) {
+        entry = { secret };
+        return;
+      }
       const result = await bootstrap(alias, signal, protocolVersion);
       if (signal.aborted) return;
       role = session.role;
@@ -446,12 +467,14 @@
       window.clearTimeout(copyTimer);
       historyView.dispose();
       executionController?.cancel();
+      stopEntrySubscription();
       lifetime.abort();
     };
   });
 
   async function upgrade(secret: string, signal: AbortSignal) {
     try {
+      entryState.pool.dispose();
       const session = await enterRoom(
         alias,
         { secret, protocolVersion },
@@ -562,6 +585,7 @@
   function showClosed(version: typeof finalVersion) {
     if (!room || room.room.status === 'closed') return;
     executionController?.cancel();
+    entryState.dispose();
     reviewReset++;
     room = {
       ...room,
@@ -1388,6 +1412,16 @@
     <main class="route-message">
       <section class="entry room-entry">
         <h1>Join {alias}</h1>
+        {#if entryAvailability?.opens_at}
+          <p>Opens {new Date(entryAvailability.opens_at).toLocaleString()}</p>
+        {/if}
+        {#if !entry.secret && entryAvailability?.state !== 'closed' && entryAvailability?.runtime?.preload_policy.preload_mode === 'before_join'}
+          <RuntimePreload
+            runtime={entryAvailability.runtime}
+            preparation={entryPreparation}
+            preload={() => void entryState.preload()}
+          />
+        {/if}
         <form onsubmit={submitEntry}>
           <label for="entry-name">Display name</label>
           <input
