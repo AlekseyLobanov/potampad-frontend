@@ -584,3 +584,54 @@ it('sends an explicitly negotiated v2 on ordinary reviewer entry', async () => {
     protocol_version: 2,
   });
 });
+
+it.each(['closed-state', '410'])(
+  'terminal exam refresh %s stops fallback and explicit rereads',
+  async (kind) => {
+    response({});
+    const { watchExamState } = await import('./classroom');
+    vi.useFakeTimers();
+    const lifetime = new AbortController();
+    const changed = vi.fn();
+    const failed = vi.fn();
+    const fetch = vi.fn(async () =>
+      kind === '410'
+        ? Response.json(
+            {
+              error: {
+                code: 'room_closed',
+                message: 'Room is closed',
+                details: {},
+              },
+              request_id: 'fixture',
+            },
+            { status: 410 },
+          )
+        : Response.json({
+            ...exam,
+            state: 'closed',
+            closed_at: exam.server_now,
+            close_reason: 'window_end',
+          }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const refresh = watchExamState(alias, lifetime.signal, changed, failed);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(60000);
+      await refresh();
+      expect(fetch).toHaveBeenCalledOnce();
+      if (kind === '410')
+        expect(failed).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 410 }),
+        );
+      else
+        expect(changed).toHaveBeenCalledWith(
+          expect.objectContaining({ state: 'closed' }),
+        );
+    } finally {
+      lifetime.abort();
+      vi.useRealTimers();
+    }
+  },
+);

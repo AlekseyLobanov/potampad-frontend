@@ -1,3 +1,4 @@
+import { ApiError } from '../api';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionController, type RunSnapshot } from './controller';
 import type { ExecutionAPI } from './api';
@@ -835,4 +836,37 @@ it('missing supplied policy in a modern room cannot fall through to legacy loadi
   expect(run.loader).not.toHaveBeenCalled();
   expect(run.api.start).not.toHaveBeenCalled();
   run.controller.cancel();
+});
+
+it('410 during pending Run permission cancels runtime, reports terminal access, and prevents another Run', async () => {
+  const run = setup();
+  const closed = vi.fn();
+  // Use the real runtime/controller; only the network permission boundary fails.
+  const pool = new RuntimePool(async () => ({
+    execute: run.execute,
+    dispose: run.dispose,
+  }));
+  const controller = new ExecutionController({
+    pool,
+    signal: new AbortController().signal,
+    api: {
+      ...run.api,
+      start: vi
+        .fn()
+        .mockRejectedValue(new ApiError(410, 'room_closed', 'Room is closed')),
+    },
+    clientID: 'owner-tab',
+    context: () => ({ policy, language: 'python' }),
+    visibleSource: () => snapshot.source,
+    flush: async () => snapshot,
+    confirmed: () => snapshot,
+    feedback: run.feedback,
+    onRoomClosed: closed,
+  });
+  await controller.run();
+  expect(closed).toHaveBeenCalledOnce();
+  expect(run.dispose).toHaveBeenCalled();
+  expect(run.execute).not.toHaveBeenCalled();
+  await controller.run();
+  expect(closed).toHaveBeenCalledOnce();
 });

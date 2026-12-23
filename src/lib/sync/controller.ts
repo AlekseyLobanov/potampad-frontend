@@ -275,6 +275,11 @@ export class SyncController {
     }
   }
 
+  /** Terminal server state received outside the sync stream. */
+  close(): void {
+    this.stop('Closed');
+  }
+
   dispose(): void {
     this.stop();
   }

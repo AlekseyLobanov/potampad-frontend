@@ -62,6 +62,7 @@
 
   let host: HTMLDivElement;
   let liveController: SyncController | undefined;
+  let closeLive: (() => void) | undefined;
   let view = $state.raw<EditorView>();
   const access = new Compartment();
   const keyboardHelpID = $props.id();
@@ -423,6 +424,14 @@
           renderPeers();
         }, policy.heartbeat_interval_ms)
       : undefined;
+    closeLive = () => {
+      controller?.close();
+      lifetime.abort();
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      if (pendingPresence !== undefined) clearTimeout(pendingPresence);
+      clearTimeout(cursorTimer);
+      clearTimeout(authorRetry);
+    };
     const online = () => controller?.setOnline(true);
     const offline = () => controller?.setOnline(false);
     window.addEventListener('online', online);
@@ -439,7 +448,7 @@
       window.removeEventListener('blur', contextChanged);
       window.removeEventListener('focus', contextChanged);
       const lastRevision = latestEdit && confirmed.get(latestEdit);
-      if (lastRevision !== undefined)
+      if (lastRevision !== undefined && !lifetime.signal.aborted)
         void sendBoundary(lastRevision, 'disconnect', undefined).catch(
           () => undefined,
         );
@@ -449,6 +458,7 @@
       if (pendingPresence !== undefined) clearTimeout(pendingPresence);
       clearTimeout(cursorTimer);
       if (authorRetry !== undefined) clearTimeout(authorRetry);
+      closeLive = undefined;
       controller?.dispose();
       if (liveController === controller) liveController = undefined;
       selector.dispose();
@@ -469,6 +479,10 @@
       ],
     });
   });
+
+  export function close() {
+    closeLive?.();
+  }
 
   export function retryAdmission() {
     liveController?.retryAdmission();

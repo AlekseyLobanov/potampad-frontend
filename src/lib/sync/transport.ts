@@ -223,7 +223,7 @@ export function browserTransport(
           try {
             const notice = JSON.parse(event.data);
             if (
-              notice?.protocol_version === 1 &&
+              [1, 2, 3].includes(notice?.protocol_version) &&
               notice.type === 'access.closed'
             ) {
               finish();
@@ -464,7 +464,7 @@ export function browserTransport(
           return;
         }
         if (
-          message.protocol_version === 1 &&
+          [1, 2, 3].includes(message.protocol_version) &&
           message.type === 'access.closed'
         ) {
           finish();

@@ -772,3 +772,22 @@ it('continues reading on a legacy HTTP connection without enabling edits or Run'
   expect(test.push).not.toHaveBeenCalled();
   test.controller.dispose();
 });
+
+it('external terminal exam state stops reconnect and rejects a pending Run flush without discarding edits', async () => {
+  const test = rig({ protocolVersion: 3 });
+  await test.controller.reconnect();
+  test.push.mockImplementation(() => new Promise(() => {}));
+  test.edit('!');
+  const flush = test.controller.flushForRun(new AbortController().signal);
+  const rejected = expect(flush).rejects.toThrow('Could not confirm');
+  test.controller.close();
+  await rejected;
+  await test.controller.reconnect();
+  test.controller.setOnline(false);
+  test.controller.setOnline(true);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(test.connect).toHaveBeenCalledOnce();
+  expect(test.statuses.at(-1)).toBe('Closed');
+  expect(test.state().doc.toString()).toBe('x!');
+  expect(sendableUpdates(test.state())).toHaveLength(1);
+});

@@ -14,6 +14,8 @@
   import RunControls from '../components/RunControls.svelte';
   import RunOutput from '../components/RunOutput.svelte';
   import RuntimePreload from '../components/RuntimePreload.svelte';
+  import ExamClock from '../components/ExamClock.svelte';
+  import { ExamClock as ServerClock } from '../lib/exam-clock';
   import { createEntry } from '../lib/entry';
   import type { Availability } from '../lib/contracts';
   import type { EntryPreparation } from '../lib/entry';
@@ -98,10 +100,32 @@
   let savingName = $state(false);
   let room = $state.raw<Bootstrap>();
   let protocolVersion: RoomProtocol = 2;
-  let examReceivedAt = performance.now();
+  let examReceivedAt = $state(performance.now());
+  const serverClock = new ServerClock();
+  let examRemaining = $state<number | null>(null);
+  $effect(() => {
+    const exam = room?.exam_state;
+    serverClock.update(exam, examReceivedAt);
+    if (!exam || exam.deadline_at === null || room?.room.status === 'closed') {
+      examRemaining = null;
+      return;
+    }
+    function updateClock() {
+      examRemaining = serverClock.remaining();
+      if (serverClock.needsRefresh()) {
+        executionController?.cancel();
+        void refreshExamState?.();
+      }
+    }
+    updateClock();
+    const timer = setInterval(updateClock, 250);
+    return () => clearInterval(timer);
+  });
   let refreshExamState: (() => Promise<void>) | undefined;
   const examClient = $derived(
-    room?.settings.protocol_version === 3 ? room.client_id : undefined,
+    room?.settings.protocol_version === 3 && room.room.status === 'open'
+      ? room.client_id
+      : undefined,
   );
   $effect(() => {
     const client = examClient;
@@ -115,6 +139,10 @@
         if (room?.client_id === client) {
           examReceivedAt = performance.now();
           room = { ...room, exam_state: state };
+          if (state.state === 'closed') {
+            showClosed(undefined);
+            return;
+          }
           if (
             !executionWindowAllows(
               state,
@@ -127,6 +155,11 @@
         }
       },
       (failure) => {
+        if (
+          failure instanceof ApiError &&
+          (failure.status === 410 || failure.code === 'room_closed')
+        )
+          showClosed(undefined);
         roomFeedback = roomError(failure);
       },
     );
@@ -354,6 +387,7 @@
         editor?.flushForRun(signal) ??
         Promise.reject(new Error('The editor is unavailable.')),
       confirmed: () => editor?.confirmedDocument(),
+      onRoomClosed: () => showClosed(undefined),
       feedback(preparing, message) {
         preparingRun = preparing;
         runDiagnostic = message;
@@ -650,15 +684,19 @@
 
   function showClosed(version: typeof finalVersion) {
     if (!room || room.room.status === 'closed') return;
-    executionController?.cancel();
-    entryState.dispose();
-    reviewReset++;
+    preservePending();
     room = {
       ...room,
       room: { ...room.room, status: 'closed' },
       rights: { ...room.rights, can_edit: false, can_close: false },
     };
     finalVersion = version;
+    editor?.close();
+    executionController?.cancel();
+    entryState.dispose();
+    preparingRun = false;
+    syncStatus = 'Closed';
+    reviewReset++;
     if (room.rights.can_review) {
       if (version)
         void historyView.selectRevision(version.revision, version.event);
@@ -897,7 +935,15 @@
       }
     } catch (failure) {
       if (signal.aborted) return;
-      roomFeedback = 'Language could not be changed.';
+      roomFeedback =
+        failure instanceof ApiError && failure.code === 'language_locked'
+          ? 'The room’s language is locked by its execution configuration.'
+          : 'Language could not be changed.';
+      if (
+        failure instanceof ApiError &&
+        (failure.status === 410 || failure.code === 'room_closed')
+      )
+        showClosed(undefined);
       if (failure instanceof ApiError && failure.code === 'state_conflict') {
         try {
           const { language, event_seq } = await request<RoomDocument>(
@@ -1138,6 +1184,10 @@
   {#if room}
     <main class="work">
       <div class="editor-column">
+        <ExamClock
+          remaining={examRemaining}
+          deadline={room.exam_state?.deadline_at ?? null}
+        />
         {#if reviewOpen && mountedTimeline}
           <Timeline
             data={reviewTimeline}
@@ -1203,6 +1253,7 @@
               showRun={Boolean(runtimeLanguage)}
               disabled={Boolean(execution.active) ||
                 preparingRun ||
+                examRemaining === 0 ||
                 (syncStatus !== 'Synced' && syncStatus !== 'Saving') ||
                 !room.rights.can_edit}
               canStop={canStopRun}
@@ -1365,20 +1416,30 @@
           >
           <span>Ln {summary.line}, Col {summary.column}</span>
           <span>UTF-8</span>
-          <select
-            aria-label="Syntax language"
-            value={review.kind === 'live'
-              ? room.document.language
-              : (review.document?.language ?? room.document.language)}
-            disabled={review.kind !== 'live' ||
-              !room.rights.can_edit ||
-              languagePending}
-            onchange={(event) => void changeLanguage(event)}
-          >
-            {#each room.settings.allowed_languages as id (id)}<option value={id}
-                >{languageLabel(id)}</option
-              >{/each}
-          </select>
+          {#if room.settings.allowed_languages.length > 1}
+            <select
+              aria-label="Syntax language"
+              value={review.kind === 'live'
+                ? room.document.language
+                : (review.document?.language ?? room.document.language)}
+              disabled={review.kind !== 'live' ||
+                !room.rights.can_edit ||
+                languagePending}
+              onchange={(event) => void changeLanguage(event)}
+            >
+              {#each room.settings.allowed_languages as id (id)}<option
+                  value={id}>{languageLabel(id)}</option
+                >{/each}
+            </select>
+          {:else}
+            <span
+              >{languageLabel(
+                review.kind === 'live'
+                  ? room.document.language
+                  : (review.document?.language ?? room.document.language),
+              )}</span
+            >
+          {/if}
         </footer>
         <div class="room-feedback" role="status">
           {#if roomFeedback}<span>{roomFeedback}</span>{/if}

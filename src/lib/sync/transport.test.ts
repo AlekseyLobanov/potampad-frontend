@@ -673,3 +673,19 @@ it('retains the negotiated v3 batch and events over HTTP fallback', async () => 
   });
   connection.close();
 });
+
+it.each([false, true])(
+  'protocol3 access.closed retires stream without retry (SSE=%s)',
+  async (forceSSE) => {
+    const { connected, options } = open(forceSSE);
+    const stream = Socket.instances[0] ?? Source.instances[0];
+    stream.onopen?.();
+    await connected;
+    const notice = { ...accessClosed, protocol_version: 3 };
+    stream.message(JSON.stringify(notice), forceSSE ? notice.type : 'message');
+    stream.onerror?.();
+    expect(options.onAccessClosed).toHaveBeenCalledOnce();
+    expect(options.onClose).not.toHaveBeenCalled();
+    expect(stream.close).toHaveBeenCalledOnce();
+  },
+);

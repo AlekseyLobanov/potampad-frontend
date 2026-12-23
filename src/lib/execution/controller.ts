@@ -33,6 +33,7 @@ interface Options {
   flush(signal: AbortSignal): Promise<ConfirmedDocument>;
   confirmed(): ConfirmedDocument | undefined;
   feedback(preparing: boolean, message: string): void;
+  onRoomClosed?(): void;
 }
 
 const startWindowMs = 1000;
@@ -53,6 +54,7 @@ export function markExecutionTiming(
 
 export class ExecutionController {
   private readonly pool: RuntimePool;
+  private roomClosed = false;
   private runtimeRequired = false;
   private runtime?: { key: RuntimeKey; policy: PreloadPolicy };
   private unresolved?: {
@@ -156,6 +158,7 @@ export class ExecutionController {
     if (policy.preload_mode === 'parallel') {
       const resolution = this.resolveRuntime(policy.preload_timeout_ms, true);
       void resolution.catch((error: unknown) => {
+        if (this.handleClosed(error)) return;
         if (
           !(error instanceof DOMException && error.name === 'AbortError') &&
           !this.options.signal.aborted &&
@@ -206,6 +209,7 @@ export class ExecutionController {
   }
 
   async run() {
+    if (this.roomClosed) return;
     const context = this.options.context();
     if (
       !context ||
@@ -351,7 +355,7 @@ export class ExecutionController {
         );
       }
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && !this.handleClosed(error)) {
         failure = messageFor(error);
       }
     } finally {
@@ -404,7 +408,7 @@ export class ExecutionController {
         this.running === id ? this.permission : undefined,
       );
     } catch (error) {
-      if (!this.options.signal.aborted)
+      if (!this.options.signal.aborted && !this.handleClosed(error))
         this.options.feedback(false, messageFor(error));
     }
   }
@@ -437,6 +441,20 @@ export class ExecutionController {
           language,
         );
     }
+  }
+
+  private handleClosed(error: unknown): boolean {
+    if (
+      !(error instanceof ApiError) ||
+      (error.status !== 410 && error.code !== 'room_closed')
+    )
+      return false;
+    if (!this.roomClosed) {
+      this.roomClosed = true;
+      this.cancel();
+      this.options.onRoomClosed?.();
+    }
+    return true;
   }
 
   cancel() {

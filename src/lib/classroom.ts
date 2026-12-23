@@ -554,7 +554,13 @@ export function watchExamState(
     const requestSignal = AbortSignal.any([signal, current.signal]);
     try {
       const state = await getExamState(alias, requestSignal);
-      if (!requestSignal.aborted) changed(state);
+      if (!requestSignal.aborted) {
+        if (state.state === 'closed') {
+          terminal = true;
+          clearInterval(timer);
+        }
+        changed(state);
+      }
     } catch (error) {
       if (requestSignal.aborted) return;
       if (

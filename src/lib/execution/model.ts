@@ -1,3 +1,4 @@
+import { remainingMs } from '../exam-clock';
 import type { DurableEvent } from '../sync/consumer';
 import type { ExecutionLanguage, RunResult } from './sandbox';
 
@@ -180,12 +181,6 @@ export function executionWindowAllows(
   if (!exam) return true;
   if (exam.state === 'closed' || (exam.state === 'scheduled' && !reviewer))
     return false;
-  if (exam.deadline_at === null) return true;
-  const deadline = Date.parse(exam.deadline_at);
-  const serverNow = Date.parse(exam.server_now) + Math.max(0, now - receivedAt);
-  return (
-    Number.isFinite(deadline) &&
-    Number.isFinite(serverNow) &&
-    serverNow < deadline
-  );
+  const remaining = remainingMs(exam, now - receivedAt);
+  return remaining === null || remaining > 0;
 }
