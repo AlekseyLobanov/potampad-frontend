@@ -16,6 +16,8 @@ export function timelineBounds(
   start: string | null,
   end: string | null,
   notes: readonly Pick<ReviewNote, 'anchor_at'>[],
+  intervals: readonly ContextInterval[] = [],
+  liveNow?: number,
 ): { first: number; last: number } {
   let first = start ? Date.parse(start) : Infinity;
   let last = end ? Date.parse(end) : -Infinity;
@@ -25,7 +27,45 @@ export function timelineBounds(
     first = Math.min(first, at);
     last = Math.max(last, at);
   }
+  for (const interval of intervals) {
+    const start = Date.parse(interval.started_at ?? interval.observed_at);
+    const end = interval.ended_at ? Date.parse(interval.ended_at) : start;
+    if (!Number.isFinite(start + end)) continue;
+    first = Math.min(first, start);
+    last = Math.max(last, start, end);
+    if (!interval.finished && liveNow !== undefined && Number.isFinite(liveNow))
+      last = Math.max(last, liveNow);
+  }
   return { first, last };
+}
+
+interface TimelineTick {
+  at: number;
+  bold: boolean;
+}
+
+export function timelineAxisTicks(
+  ticks: readonly TimelineTick[],
+  first: number,
+  last: number,
+  width: number,
+): TimelineTick[] {
+  const span = last - first;
+  if (span <= 0 || !Number.isFinite(span) || width <= 0) return [];
+  const candidates = ticks.filter((tick) => tick.bold);
+  const plotWidth = width * 0.96;
+  const minimumGap = 60;
+  const spacing =
+    candidates.length > 1
+      ? ((candidates[1].at - candidates[0].at) / span) * plotWidth
+      : plotWidth;
+  const stride = Math.max(1, Math.ceil(minimumGap / spacing));
+  return candidates.filter(
+    (tick, index) =>
+      index % stride === 0 &&
+      ((tick.at - first) / span) * plotWidth >= minimumGap &&
+      ((last - tick.at) / span) * plotWidth >= minimumGap,
+  );
 }
 
 interface ContextSegment {

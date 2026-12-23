@@ -30,6 +30,83 @@ export function readPreload(settings: Settings): PreloadPolicy {
   };
 }
 
+export const requestScopes = [
+  { key: 'create', label: 'Create rooms' },
+  { key: 'join', label: 'Join rooms' },
+  { key: 'reviewer', label: 'Reviewer access' },
+  { key: 'reviewer_link', label: 'Reviewer links' },
+  { key: 'admin_login', label: 'Admin login' },
+  { key: 'api_auth', label: 'API authentication' },
+  { key: 'telemetry', label: 'Telemetry' },
+  { key: 'execution', label: 'Start execution' },
+  { key: 'execution_terminal', label: 'Execution completion' },
+  { key: 'challenge', label: 'Request verification' },
+  { key: 'verify', label: 'Submit verification' },
+];
+
+export const settingsSections = [
+  {
+    key: 'access',
+    label: 'Creation and access',
+    groups: ['creation', 'reviewer'],
+    advanced: [],
+  },
+  {
+    key: 'rooms',
+    label: 'Rooms',
+    groups: ['room_defaults'],
+    advanced: ['room_defaults.sync', 'room_defaults.presence'],
+  },
+  {
+    key: 'execution',
+    label: 'Code execution',
+    groups: ['code_execution'],
+    advanced: [],
+  },
+  {
+    key: 'history',
+    label: 'History and analytics',
+    groups: ['tracking', 'room_defaults.history'],
+    advanced: ['room_defaults.analytics'],
+  },
+  {
+    key: 'protection',
+    label: 'Protection',
+    groups: ['protection.pow'],
+    advanced: ['protection', 'protection.limits'],
+  },
+];
+
+export function settingsSection(group: string) {
+  return settingsSections.find((section) =>
+    [...section.groups, ...section.advanced].includes(group),
+  )!;
+}
+
+export interface SettingIssue {
+  field: string;
+  message: string;
+  hint: string;
+}
+
+export function settingIssues(details: unknown): SettingIssue[] {
+  if (
+    !details ||
+    typeof details !== 'object' ||
+    !('issues' in details) ||
+    !Array.isArray(details.issues)
+  )
+    return [];
+  return details.issues.filter(
+    (issue): issue is SettingIssue =>
+      issue &&
+      typeof issue === 'object' &&
+      typeof issue.field === 'string' &&
+      typeof issue.message === 'string' &&
+      typeof issue.hint === 'string',
+  );
+}
+
 export const settingsGroups = [
   {
     key: 'protection',
@@ -52,28 +129,24 @@ export const settingsGroups = [
       ['max_concurrent', 'Concurrent server verifications'],
     ],
   },
-  ...(
-    [
-      'create',
-      'join',
-      'reviewer',
-      'reviewer_link',
-      'admin_login',
-      'api_auth',
-      'telemetry',
-      'execution',
-      'execution_terminal',
-      'challenge',
-      'verify',
-    ] as const
-  ).map((scope) => ({
-    key: `protection.limits.${scope}`,
-    label: `Request budget: ${scope.replace(/_/g, ' ')}`,
+  {
+    key: 'protection.limits',
+    label: 'Request budgets',
+    fields: requestScopes.flatMap(
+      ({ key, label }) =>
+        [
+          [`${key}.per_minute`, `${label}: requests per minute`],
+          [`${key}.burst`, `${label}: burst requests`],
+        ] as const,
+    ),
+  },
+  {
+    key: 'tracking',
+    label: 'Participant context',
     fields: [
-      ['per_minute', 'Requests per minute'],
-      ['burst', 'Burst requests'],
-    ] as const,
-  })),
+      ['context_tracking_enabled', 'Track tab visibility and connection loss'],
+    ],
+  },
   {
     key: 'code_execution',
     label: 'Code execution',
@@ -154,7 +227,11 @@ export const settingsGroups = [
 ] satisfies SettingsGroup[];
 
 export const settingFields = settingsGroups.flatMap(({ key: group, fields }) =>
-  fields.map(([name, label]) => ({ group, key: `${group}.${name}`, label })),
+  fields.map(([name, label]) => ({
+    group,
+    key: group === 'tracking' ? name : `${group}.${name}`,
+    label,
+  })),
 );
 
 export function sameSetting(left: SettingValue, right: SettingValue): boolean {

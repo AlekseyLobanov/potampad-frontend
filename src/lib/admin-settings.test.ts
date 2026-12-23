@@ -129,3 +129,28 @@ it('accepts fractional request rates while keeping burst and time fields integra
   );
   expect(invalidSettingNumber('protection.pow.ttl', 2.5)).toBe(true);
 });
+
+it('places every setting in one of five sections and keeps request budgets together', async () => {
+  const { settingFields, settingsSections, settingsSection, settingIssues } =
+    await import('./admin-settings');
+  expect(settingsSections).toHaveLength(5);
+  for (const field of settingFields)
+    expect(settingsSection(field.group)).toBeDefined();
+  const rate = settingFields.find(
+    (field) => field.key === 'protection.limits.admin_login.burst',
+  )!;
+  expect(rate.group).toBe('protection.limits');
+  expect(settingsSection(rate.group).advanced).toContain(rate.group);
+  expect(
+    settingFields.some((field) => field.key === 'context_tracking_enabled'),
+  ).toBe(true);
+  expect(
+    settingIssues({
+      issues: [
+        { field: 'x', message: 'Problem', hint: 'Fix it' },
+        { field: 1 },
+      ],
+    }),
+  ).toEqual([{ field: 'x', message: 'Problem', hint: 'Fix it' }]);
+  expect(settingIssues(null)).toEqual([]);
+});

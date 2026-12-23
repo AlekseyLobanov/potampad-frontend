@@ -5,6 +5,7 @@
     formatInterviewElapsed,
     timelineContextTracks,
     timelineBounds,
+    timelineAxisTicks,
     timelineTooltipPosition,
     type InterviewClock,
     type TimelineData,
@@ -31,6 +32,7 @@
     showSeek,
     clock,
     addNote,
+    live = false,
   }: {
     data?: TimelineData;
     runs?: readonly HistoryRun[];
@@ -43,6 +45,7 @@
     showSeek: boolean;
     clock?: InterviewClock;
     addNote?: () => void;
+    live?: boolean;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -58,11 +61,19 @@
     above: boolean;
   }>();
   let timer: ReturnType<typeof setTimeout>;
+  let clockTick = $state(0);
   const bounds = $derived(
     timelineBounds(
       data?.range_start_at ?? null,
       data?.range_end_at ?? null,
       notes,
+      intervals,
+      live && clock
+        ? Date.parse(clock.status.closed_at ?? clock.status.server_now) +
+            (clock.status.closed_at
+              ? 0
+              : Math.max(0, clockTick - clock.receivedAt))
+        : undefined,
     ),
   );
   const first = $derived(bounds.first);
@@ -93,7 +104,7 @@
     minute: '2-digit',
     second: '2-digit',
   });
-  let clockTick = $state(0);
+  let graphWidth = $state(0);
   onMount(() => {
     const interval = setInterval(() => (clockTick = performance.now()), 250);
     return () => clearInterval(interval);
@@ -152,6 +163,7 @@
     }
     return result;
   });
+  const axisTicks = $derived(timelineAxisTicks(ticks, first, last, graphWidth));
   const sizePath = $derived(
     data?.size
       .map((point, index) => {
@@ -284,7 +296,11 @@
     >
   </div>
   {#if data && Number.isFinite(first)}
-    <div class="graph" style:--context-rows={contextTracks.length}>
+    <div
+      class="graph"
+      bind:clientWidth={graphWidth}
+      style:--context-rows={contextTracks.length}
+    >
       <svg
         viewBox="0 0 100 44"
         preserveAspectRatio="none"
@@ -414,7 +430,7 @@
     {/if}
     <div class="axis">
       <time>{time.format(first)}</time>
-      {#each ticks.filter((tick) => tick.bold).slice(0, 9) as tick (tick.at)}
+      {#each axisTicks as tick (tick.at)}
         <time class="internal" style:left={`${x(tick.at)}%`}
           >{time.format(tick.at)}</time
         >
@@ -702,9 +718,6 @@
   @media (max-width: 550px) {
     .marker-scroll {
       max-height: 38px;
-    }
-    .internal {
-      display: none;
     }
   }
 </style>

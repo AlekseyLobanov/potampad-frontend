@@ -137,3 +137,25 @@ here. For deployment, protocol or storage issues, use the
 ## License
 
 [GNU AGPL v3.0 only](LICENSE)
+
+Settings have five sections. In **Protection**, verification switches are
+visible immediately; work factors, identity tracking and the request-budget
+table are under **Additional settings**. Validation errors preserve the draft,
+explain recovery and link to the affected field, including hidden advanced
+fields. Participant context tracking is under **History and analytics** and
+applies to new rooms.
+
+The settings/context acceptance check uses a disposable instance with context
+tracking and verification initially disabled and no verification secret:
+
+```sh
+BASE_URL=http://localhost:5173 POTAMPAD_E2E_ADMIN_TOKEN="$(cat /path/to/test-token)" \
+  /path/to/venv/bin/python tests/e2e/admin_settings.py
+```
+
+It checks prerequisite and range errors, section navigation, configuration
+reset, new-room policy snapshots, context markers without document edits and
+responsive timeline labels. Visibility/focus changes are simulated because
+headless Chromium keeps test pages visible; offline/reconnect uses actual
+browser network emulation. The test changes admin defaults and creates rooms;
+use only a disposable instance.

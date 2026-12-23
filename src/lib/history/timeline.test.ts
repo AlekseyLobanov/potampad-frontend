@@ -143,3 +143,69 @@ it('gives each participant and signal a track and clips intervals to the chart',
   ]);
   expect(timelineContextTracks([interval], NaN, last)).toEqual([]);
 });
+
+it('includes context before the first edit and after the last edit without requiring another edit', () => {
+  const interval: ContextInterval = {
+    id: 'loss',
+    participant_id: 'p',
+    display_name: 'Candidate',
+    kind: 'room_connection_lost',
+    source: 'server',
+    observed_at: '2026-12-22T13:02:00Z',
+    started_at: '2026-12-22T13:02:00Z',
+    ended_at: null,
+    finished: false,
+    review_seq: 1,
+  };
+  const live = timelineBounds(
+    '2026-12-22T13:00:00Z',
+    '2026-12-22T13:01:00Z',
+    [],
+    [interval],
+    Date.parse('2026-12-22T13:03:00Z'),
+  );
+  expect(live.last).toBe(Date.parse('2026-12-22T13:03:00Z'));
+  expect(timelineContextTracks([interval], live.first, live.last)).toHaveLength(
+    1,
+  );
+  const historical = timelineBounds(null, null, [], [interval]);
+  expect(historical).toEqual({
+    first: Date.parse(interval.started_at!),
+    last: Date.parse(interval.started_at!),
+  });
+  const ended = {
+    ...interval,
+    finished: true,
+    ended_at: '2026-12-22T13:02:30Z',
+  };
+  expect(
+    timelineBounds(null, null, [], [ended], Date.parse('2026-12-22T14:00:00Z'))
+      .last,
+  ).toBe(Date.parse(ended.ended_at));
+});
+
+it('distributes readable axis labels across the complete 174-minute range', async () => {
+  const { timelineAxisTicks } = await import('./timeline');
+  const first = Date.parse('2026-12-22T11:16:00Z');
+  const last = first + 174 * 60_000;
+  const ticks = Array.from({ length: 34 }, (_, i) => ({
+    at: first + (i + 1) * 300_000,
+    bold: (i + 1) % 2 === 0,
+  }));
+  const labels = timelineAxisTicks(ticks, first, last, 1200);
+  expect(labels.at(-1)!.at).toBeGreaterThan(first + 150 * 60_000);
+  for (const width of [320, 600, 1200]) {
+    const positions = [
+      first,
+      ...timelineAxisTicks(ticks, first, last, width).map((t) => t.at),
+      last,
+    ];
+    expect(
+      positions.every(
+        (at, i) =>
+          i === 0 ||
+          ((at - positions[i - 1]) / (last - first)) * width * 0.96 >= 60,
+      ),
+    ).toBe(true);
+  }
+});

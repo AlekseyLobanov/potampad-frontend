@@ -1015,6 +1015,7 @@
           <Timeline
             data={reviewTimeline}
             clock={reviewClock}
+            live={review.kind === 'live' && room.room.status === 'open'}
             addNote={role === 'reviewer' &&
             room.room.status === 'open' &&
             review.kind === 'live'

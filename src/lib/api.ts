@@ -11,6 +11,7 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly retryAfterMs?: number,
+    readonly details?: unknown,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -81,6 +82,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       code,
       message,
       retryAfterMs(response.headers.get('Retry-After')),
+      body?.error?.details,
     );
   }
   return response.status === 204

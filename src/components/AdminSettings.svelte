@@ -17,6 +17,11 @@
     invalidSettingNumber as invalidNumber,
     settingFields,
     settingsGroups,
+    settingsSections,
+    settingsSection,
+    requestScopes,
+    settingIssues,
+    type SettingIssue,
   } from '../lib/admin-settings';
   import { languageIDs, languageLabel } from '../lib/editor/languages';
   import Dialog from './Dialog.svelte';
@@ -31,7 +36,9 @@
   };
   let settings = $state.raw<Settings>();
   let draft = $state<Overrides>({});
-  let group = $state('room_defaults');
+  let group = $state('rooms');
+  let advanced = $state(false);
+  let issues = $state<SettingIssue[]>([]);
   let busy = $state(false);
   let conflict = $state(false);
   let error = $state('');
@@ -39,9 +46,36 @@
   let toastTimer: ReturnType<typeof setTimeout>;
   let summary = $state<'saved' | 'pending'>();
   let includeEqual = $state(false);
-  const visible = $derived(
-    settingFields.filter((field) => field.group === group),
+  const section = $derived(
+    settingsSections.find((item) => item.key === group)!,
   );
+  function advancedField(key: string, fieldGroup: string) {
+    return (
+      settingsSection(fieldGroup).advanced.includes(fieldGroup) ||
+      (fieldGroup === 'protection.pow' && !key.endsWith('_enabled'))
+    );
+  }
+  function groupFields(fieldGroup: string, extra: boolean) {
+    return settingFields.filter(
+      (field) =>
+        field.group === fieldGroup &&
+        advancedField(field.key, field.group) === extra,
+    );
+  }
+  function fieldIssues(key: string) {
+    if (draft[key] !== undefined && invalidNumber(key, draft[key]))
+      return [
+        {
+          field: key,
+          message: 'Enter a finite number.',
+          hint:
+            key.endsWith('.per_minute') || key.endsWith('_ratio')
+              ? 'Fractions are supported.'
+              : 'Use a whole number within the supported range.',
+        },
+      ];
+    return issues.filter((issue) => issue.field === key);
+  }
   const pending = $derived(
     settingFields.filter(({ key }) => draft[key] !== undefined),
   );
@@ -70,6 +104,8 @@
 
   function edit(key: string, value: SettingValue | null) {
     if (!settings) return;
+    issues = issues.filter((issue) => issue.field !== key);
+    if (!issues.length && !conflict) error = '';
     const change = pendingSetting(settings, key, value);
     if (change === undefined) delete draft[key];
     else draft[key] = change;
@@ -93,6 +129,7 @@
     if (busy) return;
     busy = true;
     error = '';
+    issues = [];
     try {
       const current = await getSettings(lifetime.signal);
       if (lifetime.signal.aborted) return;
@@ -102,7 +139,8 @@
     } catch (failure) {
       if (!lifetime.signal.aborted) {
         if (failure instanceof ApiError && failure.status === 401) onExpired();
-        error = 'Settings could not be loaded.';
+        error =
+          'Settings could not be loaded. Check your connection and use Reload settings to try again.';
       }
     } finally {
       busy = false;
@@ -115,6 +153,7 @@
     busy = true;
     error = '';
     saved = false;
+    issues = [];
     clearTimeout(toastTimer);
     try {
       const result = await patchSettings(
@@ -133,7 +172,23 @@
         conflict = failure instanceof ApiError && failure.status === 409;
         error = conflict
           ? 'Settings changed elsewhere. Reload the current values to review your edits.'
-          : 'Settings could not be saved.';
+          : failure instanceof ApiError && failure.status === 400
+            ? failure.message
+            : failure instanceof ApiError && failure.status === 429
+              ? 'Too many requests. Wait a moment, then save again; your edits have been kept.'
+              : 'Settings could not be saved. Check your connection and retry; your edits have been kept.';
+        if (failure instanceof ApiError && failure.status === 400) {
+          issues = settingIssues(failure.details);
+          const first = issues
+            .map((issue) =>
+              settingFields.find((field) => field.key === issue.field),
+            )
+            .find(Boolean);
+          if (first) {
+            busy = false;
+            await focusField(first.group, first.key);
+          }
+        }
       }
     } finally {
       busy = false;
@@ -142,7 +197,8 @@
 
   async function focusField(fieldGroup: string, key: string) {
     summary = undefined;
-    group = fieldGroup;
+    group = settingsSection(fieldGroup).key;
+    advanced = advancedField(key, fieldGroup);
     await tick();
     document.getElementById(key)?.focus();
   }
@@ -166,17 +222,244 @@
     {/if}
   </div>
   {#if settings}
+    {#snippet fieldErrors(key: string)}
+      {#if fieldIssues(key).length}<div
+          id={`${key}-errors`}
+          class="field-error"
+        >
+          {#each fieldIssues(key) as issue}<p>
+              <strong>{issue.message}</strong>
+              {issue.hint}
+            </p>{/each}
+        </div>{/if}
+    {/snippet}
+    {#snippet settingField(key: string, label: string)}
+      {#if settings}
+        {@const current = settings.values[key]}
+        {@const baseline = settings.base_values[key]}
+        {@const stored = settings.sources[key] === 'admin'}
+        {@const dirty = draft[key] !== undefined}
+        {@const reset = draft[key] === null}
+        {@const value = reset ? baseline : (draft[key] ?? current)}
+        <div
+          class="setting"
+          class:dirty
+          class:invalid-field={fieldIssues(key).length > 0}
+        >
+          <div class="setting-head">
+            <label for={key}>{label}</label>
+            <span class="tag" class:stored
+              >{stored
+                ? sameSetting(current, baseline)
+                  ? 'Set in database · same value'
+                  : 'Set in database'
+                : 'From configuration'}</span
+            >
+            {#if dirty}<span class="tag changed">Pending change</span>{/if}
+          </div>
+          <div class="setting-body">
+            <div>
+              {#if typeof current === 'boolean'}
+                <input
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  type="checkbox"
+                  checked={value === true}
+                  onchange={(event) => edit(key, event.currentTarget.checked)}
+                />
+              {:else if typeof current === 'number'}
+                <input
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  class="field"
+                  type="number"
+                  min={key === 'code_execution.preload_retries'
+                    ? 0
+                    : key === 'code_execution.preload_timeout'
+                      ? 1
+                      : undefined}
+                  max={key === 'code_execution.preload_retries'
+                    ? 5
+                    : key === 'code_execution.preload_timeout'
+                      ? 900000
+                      : undefined}
+                  step={key.endsWith('_ratio') || key.endsWith('.per_minute')
+                    ? 'any'
+                    : 1}
+                  value={typeof value === 'number' && Number.isFinite(value)
+                    ? String(value)
+                    : ''}
+                  oninput={(event) =>
+                    edit(key, event.currentTarget.valueAsNumber)}
+                />
+              {:else if key === 'code_execution.preload_mode'}
+                <select
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  class="field"
+                  value={String(value)}
+                  onchange={(event) => edit(key, event.currentTarget.value)}
+                >
+                  {#each preloadModes as mode (mode.value)}
+                    <option value={mode.value}>{mode.label}</option>
+                  {/each}
+                </select>
+              {:else if key === 'room_defaults.default_language'}
+                <select
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  class="field"
+                  value={String(value)}
+                  onchange={(event) => edit(key, event.currentTarget.value)}
+                >
+                  {#each languageIDs as id (id)}<option value={id}
+                      >{languageLabel(id)}</option
+                    >{/each}
+                </select>
+              {:else if Array.isArray(current)}
+                <select
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  class="field"
+                  multiple
+                  size="5"
+                  value={Array.isArray(value) ? value : []}
+                  onchange={(event) =>
+                    editLanguages(key, current, event.currentTarget)}
+                >
+                  {#each languageIDs as id (id)}<option value={id}
+                      >{languageLabel(id)}</option
+                    >{/each}
+                </select>
+              {:else}
+                <input
+                  id={key}
+                  aria-invalid={fieldIssues(key).length ? true : undefined}
+                  aria-describedby={fieldIssues(key).length
+                    ? `${key}-errors`
+                    : undefined}
+                  class="field"
+                  value={String(value)}
+                  oninput={(event) => edit(key, event.currentTarget.value)}
+                />
+              {/if}
+            </div>
+            <div class="comparison">
+              <div>
+                Configuration <strong>{formatValue(baseline)}</strong>
+                <small>· {sources[settings.base_sources[key]]}</small>
+              </div>
+              {#if stored}<div>
+                  Database <strong>{formatValue(current)}</strong>
+                </div>{/if}
+              {#if dirty}
+                <div class="pending-value">
+                  {#if invalidNumber(key, value)}Enter a valid number.
+                  {:else if reset}Will inherit <strong
+                      >{formatValue(baseline)}</strong
+                    >
+                  {:else}Will save <strong>{formatValue(value)}</strong>{/if}
+                </div>
+              {/if}
+            </div>
+          </div>
+          {#if key === 'context_tracking_enabled'}<p class="help">
+              Applies to new rooms. Records ordinary participants’ tab
+              visibility, window focus and connection loss; reviewer activity is
+              excluded.
+            </p>{/if}
+          {@render fieldErrors(key)}
+          {#if dirty || stored}
+            <div class="field-actions">
+              {#if !reset}<button
+                  class="link"
+                  type="button"
+                  onclick={() => edit(key, null)}>Use configuration</button
+                >{/if}
+              {#if dirty}<button
+                  class="link"
+                  type="button"
+                  onclick={() => delete draft[key]}>Undo edit</button
+                >{/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+    {#snippet budgetInput(key: string, label: string)}
+      {#if settings}
+        {@const value =
+          draft[key] === null
+            ? settings.base_values[key]
+            : (draft[key] ?? settings.values[key])}
+        <div class:budget-dirty={draft[key] !== undefined}>
+          <input
+            id={key}
+            type="number"
+            class="field"
+            aria-label={label}
+            aria-invalid={fieldIssues(key).length ? true : undefined}
+            aria-describedby={fieldIssues(key).length
+              ? `${key}-errors`
+              : undefined}
+            step={key.endsWith('.per_minute') ? 'any' : 1}
+            value={typeof value === 'number' && Number.isFinite(value)
+              ? String(value)
+              : ''}
+            oninput={(event) => edit(key, event.currentTarget.valueAsNumber)}
+          />
+          <small
+            >Configuration: {formatValue(settings.base_values[key])} · {sources[
+              settings.base_sources[key]
+            ]}</small
+          >
+          {#if settings.sources[key] === 'admin'}<small
+              >Database: {formatValue(settings.values[key])}</small
+            >{/if}
+          <div class="field-actions">
+            {#if draft[key] !== null && (settings.sources[key] === 'admin' || draft[key] !== undefined)}
+              <button type="button" class="link" onclick={() => edit(key, null)}
+                >Use configuration</button
+              >
+            {/if}
+            {#if draft[key] !== undefined}<button
+                type="button"
+                class="link"
+                onclick={() => delete draft[key]}>Undo edit</button
+              >{/if}
+          </div>
+          {@render fieldErrors(key)}
+        </div>
+      {/if}
+    {/snippet}
     <div class="settings-layout">
       <nav class="groups" aria-label="Settings sections">
-        {#each settingsGroups as section (section.key)}
+        {#each settingsSections as section (section.key)}
           {@const count = pending.filter(
-            (field) => field.group === section.key,
+            (field) => settingsSection(field.group).key === section.key,
           ).length}
-          {#if section.key === 'room_defaults'}<p>New room defaults</p>{/if}
           <button
             type="button"
             aria-current={section.key === group ? 'true' : undefined}
-            onclick={() => (group = section.key)}
+            onclick={() => {
+              group = section.key;
+              advanced = false;
+            }}
           >
             {section.label}
             {#if count}<span class="draft-count" aria-label={`${count} pending`}
@@ -185,167 +468,108 @@
           </button>
         {/each}
       </nav>
-      <form onsubmit={(event) => void save(event)}>
+      <form novalidate onsubmit={(event) => void save(event)}>
         <div class="admin-card">
           <div class="admin-card-head group-title">
-            <h3>{settingsGroups.find(({ key }) => key === group)?.label}</h3>
-            <code>[{group}]</code>
+            <h3>{section.label}</h3>
           </div>
-          {#if group === 'code_execution'}
+          {#if group === 'execution'}
             <p class="setting">
               Environment preparation changes apply to new rooms. Existing rooms
               keep their saved policy.
             </p>
           {/if}
           <fieldset disabled={busy}>
-            {#each visible as { key, label } (key)}
-              {@const current = settings.values[key]}
-              {@const baseline = settings.base_values[key]}
-              {@const stored = settings.sources[key] === 'admin'}
-              {@const dirty = draft[key] !== undefined}
-              {@const reset = draft[key] === null}
-              {@const value = reset ? baseline : (draft[key] ?? current)}
-              <div class="setting" class:dirty>
-                <div class="setting-head">
-                  <label for={key}>{label}</label>
-                  <span class="tag" class:stored
-                    >{stored
-                      ? sameSetting(current, baseline)
-                        ? 'Set in database · same value'
-                        : 'Set in database'
-                      : 'From configuration'}</span
-                  >
-                  {#if dirty}<span class="tag changed">Pending change</span
-                    >{/if}
-                </div>
-                <div class="setting-body">
-                  <div>
-                    {#if typeof current === 'boolean'}
-                      <input
-                        id={key}
-                        type="checkbox"
-                        checked={value === true}
-                        onchange={(event) =>
-                          edit(key, event.currentTarget.checked)}
-                      />
-                    {:else if typeof current === 'number'}
-                      <input
-                        id={key}
-                        class="field"
-                        type="number"
-                        min={key === 'code_execution.preload_retries'
-                          ? 0
-                          : key === 'code_execution.preload_timeout'
-                            ? 1
-                            : undefined}
-                        max={key === 'code_execution.preload_retries'
-                          ? 5
-                          : key === 'code_execution.preload_timeout'
-                            ? 900000
-                            : undefined}
-                        step={key.endsWith('_ratio') ||
-                        key.endsWith('.per_minute')
-                          ? 'any'
-                          : 1}
-                        value={typeof value === 'number' &&
-                        Number.isFinite(value)
-                          ? String(value)
-                          : ''}
-                        oninput={(event) =>
-                          edit(key, event.currentTarget.valueAsNumber)}
-                      />
-                    {:else if key === 'code_execution.preload_mode'}
-                      <select
-                        id={key}
-                        class="field"
-                        value={String(value)}
-                        onchange={(event) =>
-                          edit(key, event.currentTarget.value)}
-                      >
-                        {#each preloadModes as mode (mode.value)}
-                          <option value={mode.value}>{mode.label}</option>
-                        {/each}
-                      </select>
-                    {:else if key === 'room_defaults.default_language'}
-                      <select
-                        id={key}
-                        class="field"
-                        value={String(value)}
-                        onchange={(event) =>
-                          edit(key, event.currentTarget.value)}
-                      >
-                        {#each languageIDs as id (id)}<option value={id}
-                            >{languageLabel(id)}</option
-                          >{/each}
-                      </select>
-                    {:else if Array.isArray(current)}
-                      <select
-                        id={key}
-                        class="field"
-                        multiple
-                        size="5"
-                        value={Array.isArray(value) ? value : []}
-                        onchange={(event) =>
-                          editLanguages(key, current, event.currentTarget)}
-                      >
-                        {#each languageIDs as id (id)}<option value={id}
-                            >{languageLabel(id)}</option
-                          >{/each}
-                      </select>
-                    {:else}
-                      <input
-                        id={key}
-                        class="field"
-                        value={String(value)}
-                        oninput={(event) =>
-                          edit(key, event.currentTarget.value)}
-                      />
-                    {/if}
-                  </div>
-                  <div class="comparison">
-                    <div>
-                      Configuration <strong>{formatValue(baseline)}</strong>
-                      <small>· {sources[settings.base_sources[key]]}</small>
-                    </div>
-                    {#if stored}<div>
-                        Database <strong>{formatValue(current)}</strong>
-                      </div>{/if}
-                    {#if dirty}
-                      <div class="pending-value">
-                        {#if invalidNumber(key, value)}Enter a valid number.
-                        {:else if reset}Will inherit <strong
-                            >{formatValue(baseline)}</strong
-                          >
-                        {:else}Will save <strong>{formatValue(value)}</strong
-                          >{/if}
-                      </div>
-                    {/if}
-                  </div>
-                </div>
-                {#if dirty || stored}
-                  <div class="field-actions">
-                    {#if !reset}<button
-                        class="link"
-                        type="button"
-                        onclick={() => edit(key, null)}
-                        >Use configuration</button
-                      >{/if}
-                    {#if dirty}<button
-                        class="link"
-                        type="button"
-                        onclick={() => delete draft[key]}>Undo edit</button
-                      >{/if}
-                  </div>
-                {/if}
-              </div>
+            {#each section.groups as fieldGroup (fieldGroup)}
+              <h4>
+                {settingsGroups.find((item) => item.key === fieldGroup)?.label}
+              </h4>
+              {#each groupFields(fieldGroup, false) as field (field.key)}
+                {@render settingField(field.key, field.label)}
+              {/each}
             {/each}
+            {#if [...section.groups, ...section.advanced].some((key) => groupFields(key, true).length)}
+              {@const count = pending.filter(
+                (field) =>
+                  settingsSection(field.group).key === group &&
+                  advancedField(field.key, field.group),
+              ).length}
+              <details class="advanced" bind:open={advanced}>
+                <summary
+                  >Additional settings
+                  {#if count}<span class="draft-count">{count} pending</span
+                    >{/if}
+                </summary>
+                {#each [...section.groups, ...section.advanced] as fieldGroup (fieldGroup)}
+                  {#if groupFields(fieldGroup, true).length}
+                    <h4>
+                      {settingsGroups.find((item) => item.key === fieldGroup)
+                        ?.label}
+                    </h4>
+                    {#if fieldGroup === 'protection.limits'}
+                      <div class="budget-scroll">
+                        <table class="budgets">
+                          <thead
+                            ><tr
+                              ><th>Operation</th><th>Requests per minute</th><th
+                                >Burst requests</th
+                              ></tr
+                            ></thead
+                          >
+                          <tbody
+                            >{#each requestScopes as scope (scope.key)}
+                              <tr
+                                ><th scope="row">{scope.label}</th>
+                                <td
+                                  >{@render budgetInput(
+                                    `protection.limits.${scope.key}.per_minute`,
+                                    `${scope.label}: requests per minute`,
+                                  )}</td
+                                >
+                                <td
+                                  >{@render budgetInput(
+                                    `protection.limits.${scope.key}.burst`,
+                                    `${scope.label}: burst requests`,
+                                  )}</td
+                                >
+                              </tr>
+                            {/each}</tbody
+                          >
+                        </table>
+                      </div>
+                    {:else}
+                      {#each groupFields(fieldGroup, true) as field (field.key)}
+                        {@render settingField(field.key, field.label)}
+                      {/each}
+                    {/if}
+                  {/if}
+                {/each}
+              </details>
+            {/if}
           </fieldset>
         </div>
         {#if settings.activation_pending}<p role="status">
             Settings are saved. Application is pending; the active version is {settings.active_version}.
             Reload to check the current status.
           </p>{/if}
-        {#if error}<p class="danger" role="alert">{error}</p>{/if}
+        {#if error}<div class="error-summary" role="alert">
+            <p>{error}</p>
+            {#each issues as issue}
+              {@const field = settingFields.find(
+                (item) => item.key === issue.field,
+              )}
+              <p>
+                {#if field}<button
+                    type="button"
+                    class="link"
+                    onclick={() => void focusField(field.group, field.key)}
+                    >{field.label}</button
+                  >:
+                {/if}{issue.message}
+                {issue.hint}
+              </p>
+            {/each}
+          </div>{/if}
         <div class="settings-actions">
           {#if pending.length}
             <div class="unsaved">
@@ -367,7 +591,11 @@
             type="button"
             class="discard"
             disabled={busy || !pending.length}
-            onclick={() => (draft = {})}>Discard edits</button
+            onclick={() => {
+              draft = {};
+              issues = [];
+              error = '';
+            }}>Discard edits</button
           >
           <button
             type="submit"
@@ -477,6 +705,69 @@
 {/if}
 
 <style>
+  h4 {
+    margin: 0;
+    padding: 14px 16px 6px;
+  }
+  .advanced {
+    border-top: 1px solid var(--border);
+  }
+  .advanced summary {
+    cursor: pointer;
+    padding: 16px;
+    font-weight: 650;
+  }
+  .help {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .field-error,
+  .error-summary {
+    color: var(--danger);
+  }
+  .error-summary {
+    padding: 12px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    margin-top: 12px;
+  }
+  .field-error p,
+  .error-summary p {
+    margin: 6px 0;
+  }
+  .invalid-field {
+    box-shadow: inset 3px 0 var(--danger);
+  }
+  .budget-scroll {
+    overflow-x: auto;
+    padding: 12px 16px;
+  }
+  .budgets {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .budgets td,
+  .budgets th {
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .budgets td {
+    min-width: 150px;
+  }
+  .budgets input {
+    width: 100%;
+  }
+  .budgets small {
+    display: block;
+    font-size: 11px;
+  }
+  .budget-dirty {
+    border-left: 3px solid var(--warn);
+    padding-left: 8px;
+  }
+
   .settings-head {
     display: flex;
     flex-wrap: wrap;
@@ -505,11 +796,6 @@
     flex-direction: column;
     gap: 4px;
   }
-  .groups p {
-    margin: 12px 10px 0;
-    color: var(--muted);
-    font-size: 12px;
-  }
   .groups button {
     display: flex;
     justify-content: space-between;
@@ -527,12 +813,10 @@
   .group-title {
     display: block;
   }
-  .group-title code,
   small,
   code {
     color: var(--muted);
   }
-  .group-title code,
   .summary-scroll code {
     font-size: 11px;
     overflow-wrap: anywhere;
@@ -698,9 +982,6 @@
     .groups {
       flex-direction: row;
       flex-wrap: wrap;
-    }
-    .groups p {
-      flex-basis: 100%;
     }
   }
   @media (max-width: 440px) {
