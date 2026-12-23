@@ -344,7 +344,8 @@ function preloading(mode: 'lazy' | 'parallel' | 'before_join') {
     feedback,
     lifetime,
     supplied,
-    ready: () => loading.resolve({ execute, dispose, mount }),
+    ready: () =>
+      loading.resolve({ execute, dispose, mount, supportsPythonBlocks: true }),
     change: (next: RunSnapshot) => {
       document = next;
     },
@@ -477,7 +478,7 @@ describe('authorized runtime preparation', () => {
     run.controller.cancel();
   });
   it.each(['prelude', 'postlude'] as const)(
-    'fails closed for nonempty %s until block execution exists',
+    'passes private %s only to the authorized execution and keeps the editor snapshot clean',
     async (block) => {
       const run = preloading('lazy');
       const dto = await run.api.preparation(new AbortController().signal);
@@ -489,11 +490,48 @@ describe('authorized runtime preparation', () => {
       const action = run.controller.run();
       run.ready();
       await action;
-      expect(run.api.start).not.toHaveBeenCalled();
+      expect(run.api.start).toHaveBeenCalledExactlyOnceWith(
+        { ...snapshot, manifest_digest: runtimeKey.digest },
+        expect.any(AbortSignal),
+      );
+      expect(run.execute).toHaveBeenCalledExactlyOnceWith(
+        {
+          prelude: '',
+          postlude: '',
+          [block]: 'print("private")',
+          source: snapshot.source,
+        },
+        {
+          maxOutputBytes: policy.max_output_bytes,
+          executionTimeoutMs: policy.execution_timeout_ms,
+        },
+      );
+      expect(JSON.stringify(run.api.finish.mock.calls)).not.toContain(
+        'private',
+      );
       expect(JSON.stringify(run.feedback.mock.calls)).not.toContain('private');
       run.controller.cancel();
     },
   );
+  it('refuses private blocks on a retained Worker before requesting Run permission', async () => {
+    const run = preloading('lazy');
+    const dto = await run.api.preparation(new AbortController().signal);
+    run.api.preparation.mockResolvedValue({
+      ...dto,
+      prelude: 'print("private")',
+    });
+    run.controller.prepareAfterEntry(runtimeKey, run.supplied);
+    const action = run.controller.run();
+    run.loading.resolve({
+      execute: run.execute,
+      dispose: run.dispose,
+      mount: run.mount,
+    });
+    await action;
+    expect(run.api.start).not.toHaveBeenCalled();
+    expect(run.execute).not.toHaveBeenCalled();
+    run.controller.cancel();
+  });
   it('does not request private preparation during public parallel warming', () => {
     const run = preloading('parallel');
     run.controller.prepareAfterEntry(runtimeKey, run.supplied);

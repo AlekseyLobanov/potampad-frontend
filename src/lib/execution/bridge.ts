@@ -69,7 +69,12 @@ export function bridge(origin: string) {
             if (programURL) URL.revokeObjectURL(programURL);
             programURL = undefined;
             phase = 'ready';
-            port.postMessage({ type: 'ready', id, protocol: message.protocol });
+            port.postMessage({
+              type: 'ready',
+              id,
+              protocol: message.protocol,
+              pythonBlocks: message.pythonBlocks === true,
+            });
           } else if (
             phase === 'mounting' &&
             message.type === 'mounted' &&
@@ -135,7 +140,12 @@ export function bridge(origin: string) {
       } else if (
         phase === 'ready' &&
         data.type === 'execute' &&
-        typeof data.source === 'string'
+        (typeof data.source === 'string' ||
+          (data.source &&
+            typeof data.source === 'object' &&
+            typeof data.source.prelude === 'string' &&
+            typeof data.source.source === 'string' &&
+            typeof data.source.postlude === 'string'))
       ) {
         phase = 'running';
         instance?.postMessage({ type: 'execute', id, source: data.source });

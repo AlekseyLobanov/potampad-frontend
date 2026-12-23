@@ -16,9 +16,15 @@ export type Limits = {
   executionTimeoutMs: number;
   maxOutputBytes: number;
 };
+export type PythonBlocks = {
+  prelude: string;
+  source: string;
+  postlude: string;
+};
 export type PreparedRun = {
+  readonly supportsPythonBlocks?: boolean;
   mount(files: ReadonlyArray<Dataset>, signal: AbortSignal): Promise<void>;
-  execute(source: string, limits: Limits): Promise<RunResult>;
+  execute(source: string | PythonBlocks, limits: Limits): Promise<RunResult>;
   dispose(): void;
 };
 
@@ -59,6 +65,7 @@ export async function prepare(
 
   let protocol: number | undefined;
   let mounted = false;
+  let pythonBlocks = false;
   let mountDone: (() => void) | undefined;
   let mountFailed: ((error: unknown) => void) | undefined;
   function tearDown() {
@@ -118,6 +125,7 @@ export async function prepare(
         );
       } else if (phase === 'preparing' && data.type === 'ready') {
         protocol = data.protocol;
+        pythonBlocks = data.pythonBlocks === true;
         if (packages.length && protocol !== 2) return fail();
         phase = 'ready';
         rejectPreparation = undefined;
@@ -158,6 +166,7 @@ export async function prepare(
   await prepared;
 
   return {
+    supportsPythonBlocks: language === 'python' && pythonBlocks,
     async mount(datasets, mountSignal) {
       mountSignal.throwIfAborted();
       if (
@@ -221,6 +230,8 @@ export async function prepare(
     execute(source, limits) {
       if (
         phase !== 'ready' ||
+        (typeof source !== 'string' &&
+          (language !== 'python' || !pythonBlocks)) ||
         (language === 'python' && runtimeKey.digest && !mounted)
       )
         return Promise.reject(new Error('Runtime is not ready'));

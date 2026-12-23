@@ -268,5 +268,87 @@ def test_river_execution(base, mode):
         print(f"execution OK: {mode}", flush=True)
 
 
+def test_python_teaching_blocks(base, mode):
+    """Explicit classroom gate; default execution scenarios remain unchanged."""
+    token = os.environ.get("POTAMPAD_E2E_ADMIN_TOKEN")
+    if not token:
+        raise SystemExit("TEACHING_BLOCKS=1 requires POTAMPAD_E2E_ADMIN_TOKEN.")
+    headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
+    source = "from __future__ import annotations\ndef solve(x: Missing): return teaching_value + 2\n"
+    cases = [
+        ("block-order", "teaching_value = 40", source, "print(solve(None))", "completed", "42\n", None),
+        ("prelude-error", "\nraise ValueError('setup failed')", "print('main ran')", "print('postlude ran')", "error", "", ("prelude.py", 2)),
+        ("main-error", "teaching_value = 40", "\n\nraise ValueError('solution failed')", "print('postlude ran')", "error", "", ("main.py", 3)),
+        ("postlude-error", "teaching_value = 40", source, "\nraise ValueError('check failed')", "error", "", ("postlude.py", 2)),
+        ("block-timeout", "teaching_value = 40", "while True: pass", "print('postlude ran')", "timed_out", "", None),
+        ("block-stop", "teaching_value = 40", "while True: pass", "print('postlude ran')", "stopped", "", None),
+        ("block-network", "teaching_value = 40", "try:\n import js\n js.fetch('https://example.invalid/blocked')\nexcept Exception:\n print('network-blocked')", "teaching_value += 2", "completed", "network-blocked\n", None),
+    ]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        admin = browser.new_context()
+        login = admin.request.post(f"{base}/api/v1/admin/session", data={"token": token}, headers=headers)
+        assert login.ok, login.status
+        try:
+            for name, prelude, source, postlude, status, stdout, location in cases:
+                created = admin.request.post(
+                    f"{base}/api/v1/manage/rooms",
+                    data={"title": name, "language": "python", "runtime": "python-base", "content": source, "prelude": prelude, "postlude": postlude},
+                    headers={**headers, "Idempotency-Key": str(uuid4())},
+                )
+                assert created.status == 201, created.status
+                room = created.json()
+                reviewer_context = browser.new_context()
+                participant_context = browser.new_context()
+                try:
+                    link = admin.request.post(f"{base}/api/v1/manage/rooms/{room['id']}/reviewer-links", headers=headers)
+                    assert link.ok, link.status
+                    reviewer = reviewer_context.new_page()
+                    participant = participant_context.new_page()
+                    configure_transport(reviewer, mode)
+                    configure_transport(participant, mode)
+                    bootstraps = []
+                    participant.on("response", lambda response: bootstraps.append(response.json()) if response.ok and response.url.endswith("/clients") else None)
+                    reviewer.goto(link.json()["reviewer_url"])
+                    participant.goto(f"{base}/r/{room['alias']}")
+                    participant.get_by_label("Display name").fill("Block student")
+                    participant.get_by_role("button", name="Join room", exact=True).click()
+                    expect(participant.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
+                    expect(participant.get_by_label("Code editor")).to_have_text(source)
+                    participant.get_by_role("button", name="Run", exact=True).click()
+                    if status == "stopped":
+                        expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=30000)
+                        reviewer.get_by_role("button", name="Stop", exact=True).click()
+                    label = {"completed": "Completed", "error": "Error", "timed_out": "Timed out", "stopped": "Stopped"}[status]
+                    expect(reviewer.get_by_text(label, exact=True)).to_be_visible(timeout=30000)
+                    archive = reviewer.request.get(f"{base}/api/v1/rooms/{room['alias']}/history/export")
+                    assert archive.ok, archive.status
+                    replayed = list(replay_runs(archive.json()).values())
+                    assert len(replayed) == 1
+                    assert replayed[0]["source"] == source
+                    result = replayed[0]["result"]
+                    assert result["status"] == status
+                    assert result["stdout"] == stdout
+                    if location:
+                        assert f'File "{location[0]}", line {location[1]}' in result["stderr"]
+                    assert "postlude ran" not in result["stdout"]
+                    assert bootstraps
+                    for public in [*bootstraps, archive.json()]:
+                        assert "prelude" not in public and "postlude" not in public
+                        assert json.dumps(prelude)[1:-1] not in json.dumps(public)
+                        assert json.dumps(postlude)[1:-1] not in json.dumps(public)
+                    expect(participant.get_by_label("Code editor")).to_have_text(source)
+                finally:
+                    participant_context.close()
+                    reviewer_context.close()
+                    deleted = admin.request.delete(f"{base}/api/v1/admin/rooms/{room['id']}", headers=headers)
+                    assert deleted.status == 204, deleted.status
+        finally:
+            admin.close()
+            browser.close()
+    print(f"teaching blocks OK: {mode}", flush=True)
+
+
 if __name__ == "__main__":
-    test_river_execution(os.environ["BASE_URL"].rstrip("/"), os.environ.get("TRANSPORT", "ws"))
+    test = test_python_teaching_blocks if os.environ.get("TEACHING_BLOCKS") == "1" else test_river_execution
+    test(os.environ["BASE_URL"].rstrip("/"), os.environ.get("TRANSPORT", "ws"))

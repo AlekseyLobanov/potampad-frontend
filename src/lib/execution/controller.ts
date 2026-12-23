@@ -13,7 +13,7 @@ import { suppliedPreloadPolicy } from './model';
 import { RuntimePool } from './runtime';
 import { DatasetCache } from './datasets';
 import { startTimer } from './timer';
-import type { ExecutionLanguage, PreparedRun } from './sandbox';
+import type { ExecutionLanguage, PreparedRun, PythonBlocks } from './sandbox';
 
 export interface RunSnapshot extends ConfirmedDocument {
   language: ExecutionLanguage;
@@ -235,6 +235,7 @@ export class ExecutionController {
     const unresolved = this.unresolved;
     let prepared: PreparedRun | undefined;
     let executed = false;
+    let blocks: Omit<PythonBlocks, 'source'> | undefined;
     let failure = '';
     try {
       if (unresolved) {
@@ -290,6 +291,15 @@ export class ExecutionController {
           }
           validatePreparation(authorized);
           if (language === 'python') {
+            blocks = {
+              prelude: authorized.prelude,
+              postlude: authorized.postlude,
+            };
+            if (
+              (blocks.prelude || blocks.postlude) &&
+              prepared.supportsPythonBlocks !== true
+            )
+              throw new Error('Runtime preparation is unavailable.');
             const files = await abortable(
               this.datasets.load(privateSignal),
               privateSignal,
@@ -361,10 +371,15 @@ export class ExecutionController {
       this.permission = permission.finish_token;
       this.options.feedback(false, '');
       executed = true;
-      const result = await prepared.execute(snapshot.source, {
-        executionTimeoutMs: policy.execution_timeout_ms,
-        maxOutputBytes: policy.max_output_bytes,
-      });
+      const result = await prepared.execute(
+        blocks && (blocks.prelude || blocks.postlude)
+          ? { ...blocks, source: snapshot.source }
+          : snapshot.source,
+        {
+          executionTimeoutMs: policy.execution_timeout_ms,
+          maxOutputBytes: policy.max_output_bytes,
+        },
+      );
       if (!signal.aborted && result.status !== 'interrupted') {
         markExecutionTiming('finish-submit');
         await this.options.api.finish(
@@ -505,8 +520,10 @@ function messageFor(error: unknown): string {
 }
 
 function validatePreparation(authorized: ExecutionPreparation) {
-  // M5 owns separate prelude/main/postlude execution.
-  if (authorized.prelude !== '' || authorized.postlude !== '')
+  if (
+    authorized.runtime.language !== 'python' &&
+    (authorized.prelude !== '' || authorized.postlude !== '')
+  )
     throw new Error('Runtime preparation is unavailable.');
 }
 

@@ -1,3 +1,5 @@
+type PythonBlocks = { prelude: string; source: string; postlude: string };
+
 type Channel = Pick<Worker, 'onmessage' | 'postMessage'>;
 type Stream = 'stdout' | 'stderr';
 type Python = {
@@ -134,9 +136,10 @@ async function preparePython(
     "(lambda out, err: lambda: out() or err())(__import__('sys').stdout.flush, __import__('sys').stderr.flush)",
     { filename: '<stdio>' },
   ) as () => void;
-  const run = (source: string) => {
+  const execute = pythonRunner(runtime);
+  const run = (source: string | PythonBlocks) => {
     try {
-      runtime.runPython(source, { filename: 'main.py' });
+      execute(source);
     } finally {
       flush();
     }
@@ -149,6 +152,22 @@ async function preparePython(
         runtime.FS.writeFile('/data/' + file.name, new Uint8Array(file.bytes));
       runtime.FS.chdir('/data');
     },
+  };
+}
+
+// Capture dispatch before either teaching code or the solution can rebind globals.
+function pythonRunner(runtime: Pick<Python, 'runPython'>) {
+  const execute = runtime.runPython(
+    "(lambda compile, execute, namespace: lambda source, filename: execute(compile(source, filename, 'exec', dont_inherit=True), namespace))(compile, exec, globals())",
+    { filename: '<blocks>' },
+  ) as (source: string, filename: string) => void;
+  return (source: string | PythonBlocks) => {
+    if (typeof source === 'string') execute(source, 'main.py');
+    else {
+      execute(source.prelude, 'prelude.py');
+      execute(source.source, 'main.py');
+      execute(source.postlude, 'postlude.py');
+    }
   };
 }
 
@@ -213,8 +232,9 @@ worker.onmessage = async ({ data }) => {
       language === 'python'
         ? await preparePython(files, stdout.write, stderr.write, packages)
         : undefined;
-    const run =
-      python?.run ?? (await prepareGo(files, stdout.write, stderr.write));
+    const go = python
+      ? undefined
+      : await prepareGo(files, stdout.write, stderr.write);
     let mounted = false;
     worker.onmessage = ({ data: command }) => {
       if (command?.id !== id) {
@@ -259,14 +279,26 @@ worker.onmessage = async ({ data }) => {
         return;
       }
       worker.onmessage = null;
-      if (command.type !== 'execute') {
+      const source = command.source;
+      const validBlocks =
+        python &&
+        source &&
+        typeof source === 'object' &&
+        typeof source.prelude === 'string' &&
+        typeof source.source === 'string' &&
+        typeof source.postlude === 'string';
+      if (
+        command.type !== 'execute' ||
+        (typeof source !== 'string' && !validBlocks)
+      ) {
         send({ type: 'failed', id });
         return;
       }
       const started = performance.now();
       let status = 'completed';
       try {
-        run(command.source);
+        if (python) python.run(source);
+        else go!(source);
       } catch (error) {
         status = 'error';
         stderr.write(new TextEncoder().encode(String(error) + '\n'));
@@ -280,7 +312,7 @@ worker.onmessage = async ({ data }) => {
         durationMs: Math.round(performance.now() - started),
       });
     };
-    send({ type: 'ready', id, protocol: 2 });
+    send({ type: 'ready', id, protocol: 2, pythonBlocks: !!python });
   } catch {
     send({ type: 'failed', id });
   }
