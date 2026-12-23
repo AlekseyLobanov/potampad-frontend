@@ -1,11 +1,16 @@
 """Live execution smoke check using two independent Chromium browsers."""
 import json
 import os
+import re
+import sys
 from time import sleep
 from uuid import uuid4
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+
+RUNTIME_MANIFEST = re.compile(r"/runtime/(?:manifest\.json|manifests/[a-f0-9]{64}\.json)(?:\?.*)?$")
 
 BLOCK_ROOM_WEBSOCKET = r"""() => {
       if (window.roomWebSocketBlocked) return;
@@ -138,18 +143,18 @@ def test_river_execution(base, mode):
         expect(execution).to_be_checked()
         expect(execution).to_be_visible()
         execution.press("Escape")
-        reviewer.route("**/runtime/manifest.json", lambda route: route.abort())
+        reviewer.route(RUNTIME_MANIFEST, lambda route: route.abort())
         reviewer.get_by_role("button", name="Run", exact=True).click()
         expect(reviewer.get_by_text("Run unavailable", exact=True)).to_be_visible()
-        reviewer.unroute("**/runtime/manifest.json")
+        reviewer.unroute(RUNTIME_MANIFEST)
         reviewer.on("request", lambda request: reviewer_assets.append(request.url) if "/runtime/" in request.url else None)
 
         contender = reviewer_context.new_page()
         held_manifest = []
-        contender.route("**/runtime/manifest.json", lambda route: held_manifest.append(route))
+        contender.route(RUNTIME_MANIFEST, lambda route: held_manifest.append(route))
         contender.goto(f"{base}/r/{alias}")
         expect(contender.get_by_text("Synced", exact=True)).to_be_visible()
-        with contender.expect_request("**/runtime/manifest.json"):
+        with contender.expect_request(RUNTIME_MANIFEST):
             contender.get_by_role("button", name="Run", exact=True).click()
 
         run = participant.get_by_role("button", name="Run", exact=True)
@@ -309,12 +314,17 @@ def test_python_teaching_blocks(base, mode):
                     configure_transport(participant, mode)
                     bootstraps = []
                     participant.on("response", lambda response: bootstraps.append(response.json()) if response.ok and response.url.endswith("/clients") else None)
-                    reviewer.goto(link.json()["reviewer_url"])
+                    reviewer_url = urljoin(base, link.json()["reviewer_url"])
+                    assert urlsplit(reviewer_url)[:2] == urlsplit(base)[:2]
+                    reviewer.goto(reviewer_url)
+                    reviewer.get_by_label("Display name").fill("Block reviewer")
+                    reviewer.get_by_role("button", name="Join room", exact=True).click()
+                    expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
                     participant.goto(f"{base}/r/{room['alias']}")
                     participant.get_by_label("Display name").fill("Block student")
                     participant.get_by_role("button", name="Join room", exact=True).click()
                     expect(participant.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
-                    expect(participant.get_by_label("Code editor")).to_have_text(source)
+                    expect(participant.get_by_label("Code editor").locator(".cm-line")).to_have_text([re.compile(r"^" + re.escape(line) + r"(?![\s\S])") for line in source.split("\n")])
                     participant.get_by_role("button", name="Run", exact=True).click()
                     if status == "stopped":
                         expect(reviewer.get_by_text("Running", exact=True)).to_be_visible(timeout=30000)
@@ -337,12 +347,16 @@ def test_python_teaching_blocks(base, mode):
                         assert "prelude" not in public and "postlude" not in public
                         assert json.dumps(prelude)[1:-1] not in json.dumps(public)
                         assert json.dumps(postlude)[1:-1] not in json.dumps(public)
-                    expect(participant.get_by_label("Code editor")).to_have_text(source)
+                    expect(participant.get_by_label("Code editor").locator(".cm-line")).to_have_text([re.compile(r"^" + re.escape(line) + r"(?![\s\S])") for line in source.split("\n")])
                 finally:
+                    failure = sys.exception()
                     participant_context.close()
                     reviewer_context.close()
                     deleted = admin.request.delete(f"{base}/api/v1/admin/rooms/{room['id']}", headers=headers)
-                    assert deleted.status == 204, deleted.status
+                    if deleted.status != 204 and failure is not None:
+                        failure.add_note(f"Fixture deletion also failed with status {deleted.status}")
+                    else:
+                        assert deleted.status == 204, deleted.status
         finally:
             admin.close()
             browser.close()
