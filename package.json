@@ -12,10 +12,12 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "pretest": "node scripts/build-runtime.mjs",
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "preview": "vite preview --host 0.0.0.0",
+    "precoverage": "node scripts/build-runtime.mjs",
     "coverage": "vitest run --coverage"
   },
   "dependencies": {
