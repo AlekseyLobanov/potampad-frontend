@@ -223,11 +223,11 @@ const contextFixture: ContextInterval = {
   review_seq: 1,
 };
 
-it('keeps ongoing context widths at End Room, including legacy unknown ends', () => {
+it('keeps ongoing context widths at the recorded End Room boundary', () => {
   const closedAt = '2026-01-01T13:58:02Z';
   const first = '2026-01-01T13:55:43Z';
   const lastEdit = '2026-01-01T13:56:40Z';
-  const legacy = { ...contextFixture, finished: true };
+  const closed = { ...contextFixture, finished: true, ended_at: closedAt };
   const before = timelineBounds(
     first,
     lastEdit,
@@ -239,19 +239,17 @@ it('keeps ongoing context widths at End Room, including legacy unknown ends', ()
     first,
     lastEdit,
     [],
-    [legacy],
+    [closed],
     undefined,
     closedAt,
   );
   expect(after).toEqual(before);
   expect(
-    timelineContextTracks([legacy], after.first, after.last, closedAt)[0][1][0]
-      .end,
+    timelineContextTracks([closed], after.first, after.last)[0][1][0].end,
   ).toBe(Date.parse(closedAt));
-  const ended = { ...legacy, ended_at: '2026-01-01T13:57:20Z' };
+  const ended = { ...closed, ended_at: '2026-01-01T13:57:20Z' };
   expect(
-    timelineContextTracks([ended], after.first, after.last, closedAt)[0][1][0]
-      .end,
+    timelineContextTracks([ended], after.first, after.last)[0][1][0].end,
   ).toBe(Date.parse(ended.ended_at));
 });
 
@@ -319,4 +317,19 @@ it('does not hide a new connected tab behind a previous tab’s connection loss'
       .find(([key]) => key === 'p:window_unfocused')![1]
       .map(({ interval }) => interval.id),
   ).toEqual(['rejoined']);
+});
+
+it('does not extend an earlier uncertain browser finish to room closure', () => {
+  const closedAt = '2026-01-01T14:00:00Z';
+  const finished = { ...contextFixture, finished: true };
+  const bounds = timelineBounds(
+    null,
+    null,
+    [],
+    [finished],
+    undefined,
+    closedAt,
+  );
+  const tracks = timelineContextTracks([finished], bounds.first, bounds.last);
+  expect(tracks[0][1][0].end).toBe(Date.parse(finished.started_at!));
 });

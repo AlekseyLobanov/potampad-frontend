@@ -98,9 +98,7 @@
       (note) => !Number.isFinite(last) || Date.parse(note.recorded_at) > last,
     ),
   );
-  const contextTracks = $derived(
-    timelineContextTracks(intervals, first, last, closedAt),
-  );
+  const contextTracks = $derived(timelineContextTracks(intervals, first, last));
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',

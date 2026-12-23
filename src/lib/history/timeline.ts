@@ -81,7 +81,6 @@ export function timelineContextTracks(
   intervals: readonly ContextInterval[],
   first: number,
   last: number,
-  closedAt?: string,
 ): [string, ContextSegment[]][] {
   if (!Number.isFinite(first + last) || last < first) return [];
   const tracks = new Map<string, ContextSegment[]>();
@@ -90,9 +89,7 @@ export function timelineContextTracks(
     const end = interval.ended_at
       ? Date.parse(interval.ended_at)
       : interval.finished
-        ? closedAt
-          ? Date.parse(closedAt)
-          : start
+        ? start
         : last;
     if (!Number.isFinite(start + end) || start > last || end < first) continue;
     const key = `${interval.participant_id}:${interval.kind}`;
