@@ -33,6 +33,7 @@
     Bootstrap,
     RoomDocument,
     RoomPolicy,
+    RoomProtocol,
     Session,
   } from '../lib/contracts';
   import { languageFilename, languageLabel } from '../lib/editor/languages';
@@ -56,6 +57,7 @@
   import { downloadCode } from '../lib/history/download';
   import { issueReviewerLink, participantURL } from '../lib/links';
   import { bootstrap, enterRoom, takeReviewerFragment } from '../lib/session';
+  import { negotiateRoomProtocol, watchExamState } from '../lib/classroom';
   import { participantColor, type PresenceEntry } from '../lib/editor/presence';
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
@@ -89,6 +91,31 @@
   let renameError = $state('');
   let savingName = $state(false);
   let room = $state.raw<Bootstrap>();
+  let protocolVersion: RoomProtocol = 2;
+  let refreshExamState: (() => Promise<void>) | undefined;
+  const examClient = $derived(
+    room?.settings.protocol_version === 3 ? room.client_id : undefined,
+  );
+  $effect(() => {
+    const client = examClient;
+    if (!client) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, controller.signal]);
+    refreshExamState = watchExamState(
+      alias,
+      signal,
+      (state) => {
+        if (room?.client_id === client) room = { ...room, exam_state: state };
+      },
+      (failure) => {
+        roomFeedback = roomError(failure);
+      },
+    );
+    return () => {
+      controller.abort();
+      refreshExamState = undefined;
+    };
+  });
   let role = $state<Session['role']>();
   let languagePending = $state(false);
   let execution = $state.raw(initialExecution());
@@ -316,7 +343,7 @@
     if (reloading) return;
     reloading = true;
     try {
-      const next = await bootstrap(alias, lifetime.signal);
+      const next = await bootstrap(alias, lifetime.signal, protocolVersion);
       if (lifetime.signal.aborted || !shouldInstall()) return;
       preservePending();
       installSnapshot(next);
@@ -337,12 +364,13 @@
     entering = true;
     error = '';
     try {
+      protocolVersion = await negotiateRoomProtocol(alias, signal);
       const session = await enterRoom(
         alias,
-        { secret, displayName: name },
+        { secret, displayName: name, protocolVersion },
         signal,
       );
-      const result = await bootstrap(alias, signal);
+      const result = await bootstrap(alias, signal, protocolVersion);
       if (signal.aborted) return;
       role = session.role;
       participantID = session.participant_id;
@@ -424,7 +452,11 @@
 
   async function upgrade(secret: string, signal: AbortSignal) {
     try {
-      const session = await enterRoom(alias, { secret }, signal);
+      const session = await enterRoom(
+        alias,
+        { secret, protocolVersion },
+        signal,
+      );
       const endpoint = roomEndpoint(alias);
       const settings =
         room?.room.status === 'open' && session.rights.can_edit
@@ -442,7 +474,7 @@
               rights: session.rights,
               settings,
             }
-          : await bootstrap(alias, signal);
+          : await bootstrap(alias, signal, protocolVersion);
       if (signal.aborted || lifetime.signal.aborted) return;
       role = session.role;
       if (participantID !== session.participant_id)
@@ -1120,6 +1152,7 @@
                 syncStatus !== 'Update required' &&
                 syncStatus !== 'Closed' &&
                 room.rights.can_edit}
+              onExamStateChanged={() => void refreshExamState?.()}
               {onSyncStatus}
               {onDurableEvent}
               onPeers={(entries, count) => {

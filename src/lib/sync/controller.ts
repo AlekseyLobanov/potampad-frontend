@@ -46,6 +46,7 @@ interface ControllerOptions {
   getState(): EditorState;
   apply(transactions: readonly Transaction[]): void;
   onStatus(status: SyncStatus): void;
+  onExamStateChanged?(): void;
   onEvent?(event: DurableEvent, transactions: readonly Transaction[]): void;
   onPresence?(notice: PresenceNotice): void;
   presenceRenameEpoch?(): number;
@@ -424,6 +425,7 @@ export class SyncController {
           this.healthySince ??= now;
           if (now - this.healthySince >= stableConnectionMs) this.retryStep = 0;
         },
+        onExamStateChanged: this.options.onExamStateChanged,
         onAccessClosed: () => {
           if (!signal.aborted) this.stop('Closed');
         },

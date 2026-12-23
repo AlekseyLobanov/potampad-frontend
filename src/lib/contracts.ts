@@ -57,7 +57,39 @@ export interface RoomPolicy {
   };
 }
 
+export type RoomProtocol = 2 | 3;
+export type ClassroomState = 'scheduled' | 'waiting' | 'running' | 'closed';
+
+export interface Availability {
+  protocol_version: 1 | 2 | 3;
+  state: ClassroomState;
+  server_now: string;
+  opens_at: string | null;
+  runtime: null;
+}
+
+export interface ExamState {
+  protocol_version: 3;
+  state: ClassroomState;
+  server_now: string;
+  opens_at: string | null;
+  end_at: string | null;
+  first_join_at: string | null;
+  deadline_at: string | null;
+  closed_at: string | null;
+  close_reason: string | null;
+  version: number;
+}
+
+export interface ReviewerExamState extends ExamState {
+  admission_locked: boolean;
+  max_users: number | null;
+  active_seats: number;
+}
+
 export interface Capabilities {
+  supported_protocol_versions?: number[];
+  classroom_available?: boolean;
   stage: string;
   protocol_version: number;
   room_operations_available: boolean;
@@ -109,6 +141,7 @@ export interface RoomDocument {
 }
 
 export interface Bootstrap {
+  exam_state?: ExamState;
   report_context?: boolean;
   execution?: ExecutionBootstrap;
   sync_metrics_enabled?: boolean;

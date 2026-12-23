@@ -246,3 +246,341 @@ describe('classroom-contract', () => {
     });
   });
 });
+
+const availability = {
+  protocol_version: 3,
+  state: 'scheduled',
+  server_now: '2027-01-15T06:55:00Z',
+  opens_at: '2027-01-15T07:00:00Z',
+  runtime: null,
+};
+const exam = {
+  protocol_version: 3,
+  state: 'running',
+  server_now: '2027-01-15T07:01:00Z',
+  opens_at: '2027-01-15T07:00:00Z',
+  end_at: '2027-01-15T08:00:00Z',
+  first_join_at: '2027-01-15T07:00:30Z',
+  deadline_at: '2027-01-15T07:30:30Z',
+  closed_at: null,
+  close_reason: null,
+  version: 1,
+};
+
+describe('classroom v3 contract', () => {
+  it('negotiates capabilities before availability and entry, preserving v2 ordinary rooms', async () => {
+    const { negotiateRoomProtocol } = await import('./classroom');
+    const paths: string[] = [];
+    response({});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string) => {
+        paths.push(path);
+        return Response.json(
+          path.endsWith('/capabilities')
+            ? {
+                protocol_version: 2,
+                supported_protocol_versions: [1, 2, 3],
+                classroom_available: false,
+              }
+            : availability,
+        );
+      }),
+    );
+    expect(
+      await negotiateRoomProtocol(alias, new AbortController().signal),
+    ).toBe(3);
+    expect(paths).toEqual([
+      '/api/v1/capabilities',
+      `/api/v1/rooms/${alias}/availability`,
+    ]);
+    response({ protocol_version: 2 });
+    expect(
+      await negotiateRoomProtocol(alias, new AbortController().signal),
+    ).toBe(2);
+  });
+
+  it('projects exact B4 availability and participant exam DTOs, dropping private and reviewer extras', async () => {
+    const { getAvailability, getExamState } = await import('./classroom');
+    const signal = new AbortController().signal;
+    response({
+      ...availability,
+      title: 'Private',
+      active_seats: 1,
+      prelude: 'Private',
+    });
+    expect(await getAvailability(alias, signal)).toEqual(availability);
+    response({
+      ...exam,
+      title: 'Private',
+      admission_locked: true,
+      active_seats: 1,
+      max_users: 3,
+    });
+    expect(await getExamState(alias, signal)).toEqual(exam);
+  });
+
+  it('sends v3 on entry and bootstrap and preserves only public exam state', async () => {
+    const location = new URL(`/r/${alias}`, 'https://potampad.test');
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { location });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'session_required' } }, { status: 401 }),
+      )
+      .mockResolvedValueOnce(Response.json(examples.join_room.response))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...examples.bootstrap,
+          settings: { ...examples.bootstrap.settings, protocol_version: 3 },
+          exam_state: { ...exam, title: 'Private', active_seats: 1 },
+        }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    await enterRoom(alias, {
+      displayName: 'Synthetic Student',
+      protocolVersion: 3,
+    });
+    const result = await bootstrap(alias, undefined, 3);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+      display_name: 'Synthetic Student',
+      protocol_version: 3,
+    });
+    expect(JSON.parse(fetch.mock.calls[2][1].body).protocol_version).toBe(3);
+    expect(result.exam_state).toEqual(exam);
+    expect(result.settings.protocol_version).toBe(3);
+  });
+
+  it.each([
+    [409, 'client_upgrade_required'],
+    [410, 'room_closed'],
+  ])('never retries terminal %s entry', async (status, code) => {
+    const location = new URL(`/r/${alias}`, 'https://potampad.test');
+    vi.stubGlobal('location', location);
+    vi.stubGlobal('window', { location });
+    const fetch = vi.fn().mockResolvedValue(
+      Response.json(
+        {
+          error: { code, message: 'Synthetic error', details: {} },
+          request_id: 'fixture',
+        },
+        { status },
+      ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    await expect(
+      enterRoom(alias, { protocolVersion: 3 }),
+    ).rejects.toMatchObject({ status, code });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('classroom management contract', () => {
+  it('uses cookie CSRF management and preserves idempotency and optimistic version', async () => {
+    const {
+      createGroup,
+      patchGroup,
+      createManagedRoom,
+      getRoomMetadata,
+      listAdmissions,
+      revokeAdmission,
+    } = await import('./classroom');
+    const group = {
+      title: 'Synthetic exam',
+      notes: 'Operator note',
+      version: 1,
+      id: '019b3f00-0000-7000-8000-000000000001',
+      created_at: '2027-01-15T06:00:00Z',
+      expires_at: null,
+    };
+    response(group);
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockImplementation(async (path) => {
+      if (String(path).endsWith('/metadata'))
+        return Response.json({
+          title: 'Synthetic exam',
+          notes: 'Operator note',
+          version: 1,
+        });
+      if (String(path).includes('/admissions'))
+        return Response.json({ items: [], next_cursor: null });
+      if (String(path).endsWith('/manage/rooms'))
+        return Response.json({
+          title: 'Synthetic exam',
+          notes: '',
+          version: 1,
+          id: '019b3f00-0000-7000-8000-000000000003',
+          alias,
+          room_url: `/r/${alias}`,
+          group_id: group.id,
+          status: 'waiting',
+          created_at: '2027-01-15T06:00:00Z',
+          begin_at: null,
+          end_at: null,
+          time_limit_ms: 1800000,
+          max_users: null,
+          effective_policy: examples.bootstrap.settings,
+          summary: {
+            first_join_at: null,
+            last_edit_at: null,
+            deadline_at: null,
+            closed_at: null,
+            close_reason: null,
+            participant_count: 0,
+            active_seats: 0,
+            revision: 0,
+            run_count: 0,
+            size_bytes: 19,
+          },
+        });
+      return Response.json(group);
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await createGroup(
+        { title: 'Synthetic exam', expires_at: null },
+        '019b3f00-0000-7000-8000-000000000002',
+        signal,
+      ),
+    ).toEqual(group);
+    await patchGroup(
+      group.id,
+      { expected_version: 1, notes: 'Updated', expires_at: null },
+      signal,
+    );
+    await createManagedRoom(
+      {
+        group_id: '019b3f00-0000-7000-8000-000000000001',
+        content: "print('synthetic')\n",
+        time_limit_ms: 1800000,
+      },
+      '019b3f00-0000-7000-8000-000000000004',
+      signal,
+    );
+    await getRoomMetadata(alias, signal);
+    await listAdmissions(alias, signal, 'opaque + cursor');
+    fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await revokeAdmission(alias, 'participant', signal);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/manage/groups',
+      `/api/v1/manage/groups/${group.id}`,
+      '/api/v1/manage/rooms',
+      `/api/v1/rooms/${alias}/metadata`,
+      `/api/v1/rooms/${alias}/admissions?cursor=opaque+%2B+cursor`,
+      `/api/v1/rooms/${alias}/admissions/participant`,
+    ]);
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      credentials: 'same-origin',
+      mode: 'same-origin',
+      signal,
+    });
+    expect(
+      new Headers(fetch.mock.calls[0][1]?.headers).get('Idempotency-Key'),
+    ).toBe('019b3f00-0000-7000-8000-000000000002');
+    expect(
+      new Headers(fetch.mock.calls[0][1]?.headers).get('X-PotamPad-CSRF'),
+    ).toBe('1');
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({
+      expected_version: 1,
+      notes: 'Updated',
+      expires_at: null,
+    });
+    expect(
+      new Headers(fetch.mock.calls[2][1]?.headers).get('Idempotency-Key'),
+    ).toBe('019b3f00-0000-7000-8000-000000000004');
+  });
+});
+
+it('refreshes whole exam state at fifteen seconds even when configuration version is unchanged and stops on abort', async () => {
+  const { watchExamState } = await import('./classroom');
+  vi.useFakeTimers();
+  const lifetime = new AbortController();
+  const changed = vi.fn();
+  response({});
+  let calls = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        ...exam,
+        deadline_at: calls++ === 0 ? null : exam.deadline_at,
+      }),
+    ),
+  );
+  try {
+    const refresh = watchExamState(alias, lifetime.signal, changed, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(changed).toHaveBeenLastCalledWith({ ...exam, deadline_at: null });
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(changed).toHaveBeenLastCalledWith(exam);
+    await refresh();
+    expect(calls).toBe(3);
+    lifetime.abort();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(calls).toBe(3);
+  } finally {
+    lifetime.abort();
+    vi.useRealTimers();
+  }
+});
+
+it('rejects unknown runtime objects instead of retaining unapproved profile data', async () => {
+  const { getAvailability } = await import('./classroom');
+  response({ ...availability, runtime: { prelude: 'Private' } });
+  await expect(
+    getAvailability(alias, new AbortController().signal),
+  ).rejects.toMatchObject({ code: 'invalid_availability' });
+});
+
+it('rejects incomplete v3 exam state', async () => {
+  const { getExamState } = await import('./classroom');
+  response({ ...exam, deadline_at: undefined });
+  await expect(
+    getExamState(alias, new AbortController().signal),
+  ).rejects.toMatchObject({ code: 'invalid_exam_state' });
+});
+
+it('rejects missing v3 bootstrap exam state', async () => {
+  response({
+    ...examples.bootstrap,
+    settings: { ...examples.bootstrap.settings, protocol_version: 3 },
+  });
+  await expect(bootstrap(alias, undefined, 3)).rejects.toMatchObject({
+    code: 'invalid_bootstrap',
+  });
+});
+
+it('keeps reviewer seat fields in a separate authorized projection', async () => {
+  const { getReviewerExamState } = await import('./classroom');
+  response({
+    ...exam,
+    admission_locked: true,
+    max_users: 3,
+    active_seats: 1,
+    title: 'Private',
+  });
+  expect(
+    await getReviewerExamState(alias, new AbortController().signal),
+  ).toEqual({ ...exam, admission_locked: true, max_users: 3, active_seats: 1 });
+});
+
+it('keeps a legacy bootstrap free of unexpected classroom fields', async () => {
+  response({ ...examples.bootstrap, exam_state: exam });
+  expect(await bootstrap(alias)).toEqual(examples.bootstrap);
+});
+
+it('sends an explicitly negotiated v2 on ordinary reviewer entry', async () => {
+  const location = new URL(`/r/${alias}`, 'https://potampad.test');
+  vi.stubGlobal('location', location);
+  vi.stubGlobal('window', { location });
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(Response.json(examples.reviewer_exchange.response));
+  vi.stubGlobal('fetch', fetch);
+  await enterRoom(alias, { secret: 'Synthetic reviewer', protocolVersion: 2 });
+  expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({
+    secret: 'Synthetic reviewer',
+    protocol_version: 2,
+  });
+});

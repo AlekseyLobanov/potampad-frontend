@@ -620,6 +620,7 @@ describe('recovery backoff', () => {
     ['invalid_cursor', 400, 'Sync error'],
     ['invalid_request', 400, 'Sync error'],
     ['client_upgrade_required', 426, 'Update required'],
+    ['client_upgrade_required', 409, 'Update required'],
     ['room_closed', 410, 'Closed'],
   ])('stops polling recovery on %s', async (code, status, expected) => {
     const test = rig({ kind: 'http' });

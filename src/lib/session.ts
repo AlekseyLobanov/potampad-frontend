@@ -1,6 +1,11 @@
 import { browserClientID, rememberDisplayName } from './browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from './api';
-import type { Bootstrap, RoomSession, Session } from './contracts';
+import type {
+  Bootstrap,
+  RoomProtocol,
+  RoomSession,
+  Session,
+} from './contracts';
 import { parseRoute } from './route';
 import { publicBootstrap, publicSession } from './classroom';
 
@@ -27,7 +32,15 @@ export function takeReviewerFragment(
 
 export async function enterRoom(
   alias: string,
-  { secret, displayName }: { secret?: string; displayName?: string } = {},
+  {
+    secret,
+    displayName,
+    protocolVersion,
+  }: {
+    secret?: string;
+    displayName?: string;
+    protocolVersion?: RoomProtocol;
+  } = {},
   signal?: AbortSignal,
 ): Promise<Session> {
   const endpoint = roomEndpoint(alias);
@@ -37,7 +50,11 @@ export async function enterRoom(
     const result = await request<RoomSession>(`${endpoint}/reviewer`, {
       method: 'POST',
       signal,
-      ...jsonBody({ secret: reviewer, display_name: displayName }),
+      ...jsonBody({
+        secret: reviewer,
+        display_name: displayName,
+        ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
+      }),
     });
     if (displayName) rememberDisplayName(result.session.display_name);
     return publicSession(result.session);
@@ -61,7 +78,10 @@ export async function enterRoom(
   const result = await request<RoomSession>(`${endpoint}/join`, {
     method: 'POST',
     signal,
-    ...jsonBody({ display_name: displayName }),
+    ...jsonBody({
+      display_name: displayName,
+      ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
+    }),
   });
   rememberDisplayName(result.session.display_name);
   return publicSession(result.session);
@@ -73,11 +93,12 @@ const positive = (value: number | undefined) =>
 function usablePolicy(
   value: Bootstrap['settings'] | undefined,
   language: string,
+  protocolVersion: RoomProtocol,
 ): boolean {
   if (
     !value ||
     value.settings_schema_version !== 1 ||
-    value.protocol_version !== 2 ||
+    value.protocol_version !== protocolVersion ||
     value.changes_format !== 'codemirror.changeset.v1' ||
     !Array.isArray(value.allowed_languages) ||
     !value.allowed_languages.includes(language)
@@ -103,14 +124,19 @@ function usablePolicy(
 export async function bootstrap(
   alias: string,
   signal?: AbortSignal,
+  protocolVersion: RoomProtocol = 2,
 ): Promise<Bootstrap> {
   const result = await request<Bootstrap>(`${roomEndpoint(alias)}/clients`, {
     method: 'POST',
     signal,
-    ...jsonBody({ protocol_version: 2, browser_client_id: browserClientID() }),
+    ...jsonBody({
+      protocol_version: protocolVersion,
+      browser_client_id: browserClientID(),
+    }),
   });
   const { document, room, rights, settings } = result ?? {};
   if (
+    (protocolVersion === 3 && !result?.exam_state) ||
     typeof result?.client_id !== 'string' ||
     !result.client_id ||
     room?.alias !== alias ||
@@ -128,7 +154,7 @@ export async function bootstrap(
     typeof rights.can_review !== 'boolean' ||
     typeof rights.can_close !== 'boolean' ||
     typeof rights.can_issue_reviewer_link !== 'boolean' ||
-    !usablePolicy(settings, document.language)
+    !usablePolicy(settings, document.language, protocolVersion)
   ) {
     throw new ApiError(0, 'invalid_bootstrap', 'Room policy is unavailable.');
   }

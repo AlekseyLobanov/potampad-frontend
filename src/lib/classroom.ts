@@ -1,4 +1,20 @@
-import type { Bootstrap, Rights, RoomPolicy, Session } from './contracts';
+import type {
+  Availability,
+  Bootstrap,
+  ExamState,
+  Rights,
+  RoomPolicy,
+  RoomProtocol,
+  ReviewerExamState,
+  Session,
+} from './contracts';
+import {
+  ApiError,
+  getCapabilities,
+  jsonBody,
+  request,
+  roomEndpoint,
+} from './api';
 
 // Keep participant state an explicit public projection. Server authorization
 // remains responsible for ensuring private data never crosses the wire.
@@ -132,5 +148,408 @@ export function publicBootstrap(bootstrap: Bootstrap): Bootstrap {
         : null,
     };
   }
+  if (bootstrap.settings.protocol_version === 3 && bootstrap.exam_state)
+    result.exam_state = publicExamState(bootstrap.exam_state);
   return result;
+}
+
+const validDate = (value: unknown) =>
+  typeof value === 'string' && Number.isFinite(Date.parse(value));
+const nullableDate = (value: unknown) => value === null || validDate(value);
+const validState = (value: unknown) =>
+  ['scheduled', 'waiting', 'running', 'closed'].includes(value as string);
+
+export function publicExamState(state: ExamState): ExamState {
+  if (
+    !state ||
+    state.protocol_version !== 3 ||
+    !validState(state.state) ||
+    !validDate(state.server_now) ||
+    ![
+      state.opens_at,
+      state.end_at,
+      state.first_join_at,
+      state.deadline_at,
+      state.closed_at,
+    ].every(nullableDate) ||
+    !(state.close_reason === null || typeof state.close_reason === 'string') ||
+    !Number.isSafeInteger(state.version) ||
+    state.version < 0
+  )
+    throw new ApiError(0, 'invalid_exam_state', 'Room state is unavailable.');
+  return pick(state, [
+    'protocol_version',
+    'state',
+    'server_now',
+    'opens_at',
+    'end_at',
+    'first_join_at',
+    'deadline_at',
+    'closed_at',
+    'close_reason',
+    'version',
+  ]);
+}
+
+export async function getAvailability(
+  alias: string,
+  signal: AbortSignal,
+): Promise<Availability> {
+  const value = await request<Availability>(
+    `${roomEndpoint(alias)}/availability`,
+    { signal },
+  );
+  if (
+    !value ||
+    ![1, 2, 3].includes(value.protocol_version) ||
+    !validState(value.state) ||
+    !validDate(value.server_now) ||
+    !nullableDate(value.opens_at) ||
+    value.runtime !== null
+  )
+    throw new ApiError(
+      0,
+      'invalid_availability',
+      'Room availability is unavailable.',
+    );
+  return pick(value, [
+    'protocol_version',
+    'state',
+    'server_now',
+    'opens_at',
+    'runtime',
+  ]);
+}
+
+export async function getExamState(
+  alias: string,
+  signal: AbortSignal,
+): Promise<ExamState> {
+  return publicExamState(
+    await request<ExamState>(`${roomEndpoint(alias)}/exam-state`, { signal }),
+  );
+}
+
+export async function negotiateRoomProtocol(
+  alias: string,
+  signal: AbortSignal,
+): Promise<RoomProtocol> {
+  const capabilities = await getCapabilities(signal);
+  if (!capabilities.supported_protocol_versions?.includes(3)) return 2;
+  const availability = await getAvailability(alias, signal);
+  if (availability.protocol_version > 3)
+    throw new ApiError(
+      409,
+      'client_upgrade_required',
+      'Reload this page to update PotamPad',
+    );
+  return availability.protocol_version === 3 ? 3 : 2;
+}
+
+export interface RoomMetadata {
+  title: string;
+  notes: string;
+  version: number;
+}
+export interface MetadataPatch {
+  expected_version: number;
+  title?: string;
+  notes?: string;
+}
+export interface GroupInput {
+  title: string;
+  notes?: string;
+  expires_at?: string | null;
+}
+export interface ClassroomGroup extends RoomMetadata {
+  id: string;
+  created_at: string;
+  expires_at: string | null;
+}
+export interface GroupPatch extends MetadataPatch {
+  expires_at?: string | null;
+}
+export interface ManagedRoomInput {
+  group_id?: string | null;
+  title?: string;
+  notes?: string;
+  begin_at?: string | null;
+  end_at?: string | null;
+  time_limit_ms?: number | null;
+  max_users?: number | null;
+  language?: string;
+  content?: string;
+  runtime?: string;
+  prelude?: string;
+  postlude?: string;
+}
+export interface ManagedRoomSummary {
+  first_join_at: string | null;
+  last_edit_at: string | null;
+  deadline_at: string | null;
+  closed_at: string | null;
+  close_reason: string | null;
+  participant_count: number;
+  active_seats: number;
+  revision: number;
+  run_count: number;
+  size_bytes: number;
+}
+export interface ManagedRoom extends RoomMetadata {
+  id: string;
+  alias: string;
+  room_url: string;
+  group_id: string | null;
+  status: Availability['state'];
+  created_at: string;
+  begin_at: string | null;
+  end_at: string | null;
+  time_limit_ms: number | null;
+  max_users: number | null;
+  effective_policy: Record<string, unknown>;
+  summary: ManagedRoomSummary;
+}
+export interface ClassroomPage<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+export interface GroupSummary {
+  total: number;
+  statuses: Record<string, number>;
+  close_reasons: Record<string, number>;
+}
+export interface Admission {
+  participant_id: string;
+  display_name: string;
+  admitted_at: string;
+  revoked_at: string | null;
+}
+
+const managedRoom = (id: string) => `/manage/rooms/${encodeURIComponent(id)}`;
+const managedGroup = (id: string) => `/manage/groups/${encodeURIComponent(id)}`;
+const pageQuery = (cursor?: string) =>
+  cursor ? `?${new URLSearchParams({ cursor })}` : '';
+
+export function createGroup(
+  input: GroupInput,
+  key: string,
+  signal: AbortSignal,
+): Promise<ClassroomGroup> {
+  return request('/manage/groups', {
+    method: 'POST',
+    signal,
+    ...jsonBody(input),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  });
+}
+export function listGroups(
+  signal: AbortSignal,
+  cursor?: string,
+): Promise<ClassroomPage<ClassroomGroup>> {
+  return request(`/manage/groups${pageQuery(cursor)}`, { signal });
+}
+export function getGroup(
+  id: string,
+  signal: AbortSignal,
+): Promise<ClassroomGroup> {
+  return request(managedGroup(id), { signal });
+}
+export function patchGroup(
+  id: string,
+  patch: GroupPatch,
+  signal: AbortSignal,
+): Promise<ClassroomGroup> {
+  return request(managedGroup(id), {
+    method: 'PATCH',
+    signal,
+    ...jsonBody(patch),
+  });
+}
+export function groupRooms(
+  id: string,
+  signal: AbortSignal,
+  cursor?: string,
+): Promise<ClassroomPage<ManagedRoom>> {
+  return request(`${managedGroup(id)}/rooms${pageQuery(cursor)}`, { signal });
+}
+export function groupSummary(
+  id: string,
+  signal: AbortSignal,
+): Promise<GroupSummary> {
+  return request(`${managedGroup(id)}/summary`, { signal });
+}
+export function createManagedRoom(
+  input: ManagedRoomInput,
+  key: string,
+  signal: AbortSignal,
+): Promise<ManagedRoom> {
+  return request('/manage/rooms', {
+    method: 'POST',
+    signal,
+    ...jsonBody(input),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  });
+}
+export function listManagedRooms(
+  signal: AbortSignal,
+  cursor?: string,
+): Promise<ClassroomPage<ManagedRoom>> {
+  return request(`/manage/rooms${pageQuery(cursor)}`, { signal });
+}
+export function getManagedRoom(
+  id: string,
+  signal: AbortSignal,
+): Promise<ManagedRoom> {
+  return request(managedRoom(id), { signal });
+}
+export function patchManagedRoom(
+  id: string,
+  patch: MetadataPatch,
+  signal: AbortSignal,
+): Promise<ManagedRoom> {
+  return request(managedRoom(id), {
+    method: 'PATCH',
+    signal,
+    ...jsonBody(patch),
+  });
+}
+export function getRoomMetadata(
+  alias: string,
+  signal: AbortSignal,
+): Promise<RoomMetadata> {
+  return request(`${roomEndpoint(alias)}/metadata`, { signal });
+}
+export function patchRoomMetadata(
+  alias: string,
+  patch: MetadataPatch,
+  signal: AbortSignal,
+): Promise<RoomMetadata> {
+  return request(`${roomEndpoint(alias)}/metadata`, {
+    method: 'PATCH',
+    signal,
+    ...jsonBody(patch),
+  });
+}
+export function listAdmissions(
+  alias: string,
+  signal: AbortSignal,
+  cursor?: string,
+): Promise<ClassroomPage<Admission>> {
+  return request(`${roomEndpoint(alias)}/admissions${pageQuery(cursor)}`, {
+    signal,
+  });
+}
+export function revokeAdmission(
+  alias: string,
+  participantID: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return request(
+    `${roomEndpoint(alias)}/admissions/${encodeURIComponent(participantID)}`,
+    { method: 'DELETE', signal },
+  );
+}
+export function listManagedAdmissions(
+  id: string,
+  signal: AbortSignal,
+  cursor?: string,
+): Promise<ClassroomPage<Admission>> {
+  return request(`${managedRoom(id)}/admissions${pageQuery(cursor)}`, {
+    signal,
+  });
+}
+export function revokeManagedAdmission(
+  id: string,
+  participantID: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return request(
+    `${managedRoom(id)}/admissions/${encodeURIComponent(participantID)}`,
+    { method: 'DELETE', signal },
+  );
+}
+
+/** Refreshes server-clock state; version alone does not identify a fresh deadline. */
+export function watchExamState(
+  alias: string,
+  signal: AbortSignal,
+  changed: (state: ExamState) => void,
+  failed: (error: unknown) => void,
+): () => Promise<void> {
+  let pending: AbortController | undefined;
+  let terminal = false;
+  const timer = setInterval(() => void refresh(), 15000);
+  signal.addEventListener(
+    'abort',
+    () => {
+      clearInterval(timer);
+      pending?.abort();
+    },
+    { once: true },
+  );
+  async function refresh() {
+    if (signal.aborted || terminal) {
+      clearInterval(timer);
+      return;
+    }
+    pending?.abort();
+    const current = new AbortController();
+    pending = current;
+    const requestSignal = AbortSignal.any([signal, current.signal]);
+    try {
+      const state = await getExamState(alias, requestSignal);
+      if (!requestSignal.aborted) changed(state);
+    } catch (error) {
+      if (requestSignal.aborted) return;
+      if (
+        error instanceof ApiError &&
+        [401, 403, 404, 409, 410].includes(error.status)
+      ) {
+        terminal = true;
+        clearInterval(timer);
+      }
+      failed(error);
+    }
+  }
+  void refresh();
+  return refresh;
+}
+
+export async function getReviewerExamState(
+  alias: string,
+  signal: AbortSignal,
+): Promise<ReviewerExamState> {
+  const state = await request<ReviewerExamState>(
+    `${roomEndpoint(alias)}/exam-state`,
+    { signal },
+  );
+  const publicState = publicExamState(state);
+  if (
+    typeof state.admission_locked !== 'boolean' ||
+    !(
+      state.max_users === null ||
+      (Number.isSafeInteger(state.max_users) && state.max_users > 0)
+    ) ||
+    !Number.isSafeInteger(state.active_seats) ||
+    state.active_seats < 0
+  )
+    throw new ApiError(
+      0,
+      'invalid_exam_state',
+      'Room admission state is unavailable.',
+    );
+  return {
+    ...publicState,
+    ...pick(state, ['admission_locked', 'max_users', 'active_seats']),
+  };
+}
+
+export function issueManagedReviewerLink(
+  id: string,
+  signal: AbortSignal,
+): Promise<{ reviewer_secret: string; reviewer_url: string }> {
+  return request(`${managedRoom(id)}/reviewer-links`, {
+    method: 'POST',
+    signal,
+  });
 }

@@ -18,6 +18,7 @@ export interface StreamOptions {
   onClose(error?: unknown): void;
   onPollSuccess?(): void;
   onAccessClosed(): void;
+  onExamStateChanged?(): void;
   onPresence?(notice: PresenceNotice): void;
   presenceRenameEpoch?(): number;
   onPresenceSnapshot?(clients: PresenceEntry[]): void;
@@ -234,6 +235,52 @@ export function browserTransport(
         },
         { signal: listeners.signal },
       );
+      source.addEventListener(
+        'client.upgrade_required',
+        (event: MessageEvent<string>) => {
+          if (signal.aborted) return;
+          try {
+            if (
+              JSON.parse(event.data)?.type === 'client.upgrade_required' &&
+              finish()
+            )
+              onClose(
+                new ApiError(
+                  409,
+                  'client_upgrade_required',
+                  'Reload this page to update PotamPad',
+                ),
+              );
+          } catch {
+            /* An incomplete terminal notice is followed by normal recovery. */
+          }
+        },
+        { signal: listeners.signal },
+      );
+      for (const type of ['exam.state_changed', 'access.revoked'])
+        source.addEventListener(
+          type,
+          (event: MessageEvent<string>) => {
+            if (signal.aborted) return;
+            try {
+              const notice = JSON.parse(event.data);
+              if (notice?.protocol_version !== 3 || notice.type !== type)
+                return;
+              if (type === 'exam.state_changed') options.onExamStateChanged?.();
+              else if (finish())
+                onClose(
+                  new ApiError(
+                    401,
+                    'session_required',
+                    'A valid room session is required',
+                  ),
+                );
+            } catch {
+              /* Ephemeral frames do not affect the durable cursor. */
+            }
+          },
+          { signal: listeners.signal },
+        );
       for (const type of presenceTypes)
         source.addEventListener(
           type,
@@ -380,6 +427,34 @@ export function browserTransport(
         }
         if (durableTypes.some((type) => type === message.type)) {
           onEvent(message as DurableEvent);
+          return;
+        }
+        if (message.type === 'client.upgrade_required') {
+          const error = new ApiError(
+            409,
+            'client_upgrade_required',
+            'Reload this page to update PotamPad',
+          );
+          if (finish(error)) onClose(error);
+          return;
+        }
+        if (
+          message.protocol_version === 3 &&
+          message.type === 'exam.state_changed'
+        ) {
+          options.onExamStateChanged?.();
+          return;
+        }
+        if (
+          message.protocol_version === 3 &&
+          message.type === 'access.revoked'
+        ) {
+          const error = new ApiError(
+            401,
+            'session_required',
+            'A valid room session is required',
+          );
+          if (finish(error)) onClose(error);
           return;
         }
         if (presenceTypes.some((type) => type === message.type)) {

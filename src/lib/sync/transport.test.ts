@@ -599,3 +599,77 @@ it('keeps polling durable events when the legacy API has no admission route', as
   expect(options.onEvent).toHaveBeenCalledExactlyOnceWith(durable);
   expect(options.onClose).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  'handles v3 service notices outside the durable cursor (SSE=%s)',
+  async (sse) => {
+    const options = { ...openOptions(sse), onExamStateChanged: vi.fn() };
+    const connected = browserTransport('test-room', 'client').connect(options);
+    const stream = sse ? Source.instances[0] : Socket.instances[0];
+    stream.onopen?.();
+    await connected;
+    stream.message(
+      JSON.stringify({
+        protocol_version: 3,
+        type: 'exam.state_changed',
+        payload: {},
+      }),
+      sse ? 'exam.state_changed' : 'message',
+    );
+    expect(options.onExamStateChanged).toHaveBeenCalledOnce();
+    expect(options.onEvent).not.toHaveBeenCalled();
+    stream.message(
+      JSON.stringify({
+        protocol_version: 3,
+        type: 'access.revoked',
+        payload: {},
+      }),
+      sse ? 'access.revoked' : 'message',
+    );
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(options.onClose).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: 401, code: 'session_required' }),
+    );
+  },
+);
+
+it.each([false, true])(
+  'surfaces server upgrade controls as terminal 409 (SSE=%s)',
+  async (sse) => {
+    const { options, connected } = open(sse);
+    const stream = sse ? Source.instances[0] : Socket.instances[0];
+    stream.onopen?.();
+    await connected;
+    stream.message(
+      JSON.stringify({ type: 'client.upgrade_required' }),
+      sse ? 'client.upgrade_required' : 'message',
+    );
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(options.onClose).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: 409, code: 'client_upgrade_required' }),
+    );
+  },
+);
+
+it('retains the negotiated v3 batch and events over HTTP fallback', async () => {
+  const { connection, options } = await openHTTP();
+  const v3batch = { ...batch, protocol_version: 3 };
+  fetchMock.mockResolvedValueOnce(Response.json(receipt));
+  expect(await connection.push(v3batch, lifetime.signal)).toEqual(receipt);
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(v3batch);
+  fetchMock.mockResolvedValueOnce(
+    Response.json({
+      events: [{ ...durable, protocol_version: 3 }],
+      next_event_seq: 5,
+      head_revision: 0,
+      head_event_seq: 5,
+      has_more: false,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(options.onEvent).toHaveBeenCalledExactlyOnceWith({
+    ...durable,
+    protocol_version: 3,
+  });
+  connection.close();
+});
