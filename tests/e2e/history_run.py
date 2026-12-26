@@ -8,11 +8,13 @@ from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import Error, expect, sync_playwright
 
 
-def open_room(browser, base):
+def open_room(browser, base, *, controlled_clock=False):
     alias = "history-run-" + uuid4().hex[:15]
     endpoint = f"{base}/api/v1/rooms/{alias}"
     headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
     reviewer = browser.new_context(viewport={"width": 1360, "height": 900}, timezone_id="UTC").new_page()
+    if controlled_clock:
+        reviewer.clock.install()
     participant = browser.new_context().new_page()
 
     response = reviewer.request.post(

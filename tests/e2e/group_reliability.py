@@ -66,9 +66,12 @@ def accepted_read_failure(browser):
             page.locator('#group-action').select_option('extend')
             actions.get_by_label('Additional minutes').fill('10')
             posts = []
+            reads = []
             def posted(response):
                 if response.request.method == 'POST' and response.url.endswith('/actions'):
                     posts.append(response.json()['operation_id'])
+                elif response.request.method == 'GET' and '/manage/operations/' in response.url and response.status == 200:
+                    reads.append(response.json())
             page.on('response', posted)
             if previous_success:
                 apply.click(); completed(actions)
@@ -97,7 +100,14 @@ def accepted_read_failure(browser):
             assert limit(context, room) == (1800000 if previous_success else 1200000)
             assert len(posts) == old_count+1
             expect(apply).to_be_enabled()
-            apply.click(); completed(actions)
+            with page.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/actions')) as fresh:
+                apply.click()
+            next_id = fresh.value.json()['operation_id']
+            deadline = time.monotonic()+15
+            while not any(value['operation_id'] == next_id and value['state'] == 'completed' for value in reads):
+                assert time.monotonic() < deadline, 'new accepted operation did not complete through UI polling'
+                page.wait_for_timeout(10)
+            completed(actions)
             assert limit(context, room) == (2400000 if previous_success else 1800000)
             assert len(set(posts)) == old_count+2
         finally:

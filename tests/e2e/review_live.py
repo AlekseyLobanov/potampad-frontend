@@ -17,9 +17,19 @@ class ReviewLive(unittest.TestCase):
         self.addCleanup(playwright.stop)
         browser = playwright.chromium.launch()
         self.addCleanup(browser.close)
-        self.reviewer, self.participant, self.endpoint, self.headers, _ = open_room(
-            browser, os.environ["BASE_URL"].rstrip("/")
+        self.controlled_clock = self._testMethodName in (
+            'test_metric_survives_live_update',
+            'test_refresh_retries_failed_playback_continuation_for_the_same_cut',
+            'test_slow_details_make_progress_during_continuous_edits',
         )
+        self.reviewer, self.participant, self.endpoint, self.headers, _ = open_room(
+            browser, os.environ["BASE_URL"].rstrip("/"), controlled_clock=self.controlled_clock
+        )
+        if self.controlled_clock:
+            policy = self.reviewer.request.get(self.endpoint+'/settings')
+            self.assertEqual(policy.status, 200)
+            self.poll_interval = policy.json()['history']['refresh_interval_ms']
+            self.assertGreater(self.poll_interval, 0)
         self.panel = self.reviewer.get_by_role("complementary", name="Room history")
         self.timeline = self.reviewer.get_by_role("region", name="History timeline")
         self.editor = self.participant.get_by_label("Code editor")
@@ -30,8 +40,17 @@ class ReviewLive(unittest.TestCase):
 
     def first_edit(self):
         self.editor.fill("one")
+        self.poll_after_edit("one")
         expect(self.timeline).to_have_attribute("data-last-revision", "1")
         expect(self.button("Play")).to_be_visible()
+
+    def poll_after_edit(self, code):
+        if self.controlled_clock:
+            # Observe the real server-applied echo before advancing one configured
+            # client polling interval. Never race that interval against the same
+            # five-second assertion timeout or change server time/settings.
+            expect(self.reviewer.get_by_label('Code editor')).to_have_text(code)
+            self.reviewer.clock.fast_forward(self.poll_interval)
 
     def test_slow_details_make_progress_during_continuous_edits(self):
         self.first_edit()
@@ -56,6 +75,7 @@ class ReviewLive(unittest.TestCase):
             step = int((time.monotonic() - start) * 2)
             if step != last_step:
                 self.editor.fill("edit" + str(step))
+                self.poll_after_edit("edit" + str(step))
                 last_step = step
                 revision_count += 1
                 samples.append((
@@ -524,6 +544,7 @@ class ReviewLive(unittest.TestCase):
         self.first_edit()
         self.editor.press("End")
         self.editor.press_sequentially("wxyz")
+        self.poll_after_edit("onewxyz")
         expect(self.timeline).to_have_attribute("data-last-revision", "5")
         self.panel.get_by_label("History detail").press("End")
         continuation = re.compile(r"/history/revisions\?.*&after_revision=2$")
@@ -568,6 +589,7 @@ class ReviewLive(unittest.TestCase):
             if revision == 2:
                 metric.press("Space")
             self.editor.fill(code)
+            self.poll_after_edit(code)
             expect(self.timeline).to_have_attribute("data-last-revision", str(revision))
             expect(metric).to_have_attribute("aria-pressed", "true")
             expect(metric).to_be_focused()
