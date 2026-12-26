@@ -189,6 +189,20 @@ describe('group management available contracts', () => {
     expect(fetch.mock.calls[1][0]).toBe('/api/v1/manage/rooms/room%2Fid/close');
     expect(fetch.mock.calls[1][1].method).toBe('POST');
   });
+  it('formats local dates with seconds and relative deadlines', async () => {
+    const { localDateInput, relativeTime } = await import('./groups');
+    const original = '2027-01-15T07:00:12Z';
+    expect(Date.parse(utcInput(localDateInput(original))!)).toBe(
+      Date.parse(original),
+    );
+    expect(localDateInput(null)).toBe('');
+    expect(
+      relativeTime('2027-01-15T07:30:00Z', Date.parse('2027-01-15T07:00:00Z')),
+    ).toBe('in 30 minutes');
+    expect(
+      relativeTime('2027-01-15T06:00:00Z', Date.parse('2027-01-15T07:00:00Z')),
+    ).toBe('1 hour ago');
+  });
   it('passes the sort mode to each managed room page', async () => {
     const fetch = vi
       .fn()

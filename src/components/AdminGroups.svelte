@@ -34,6 +34,8 @@
     managedRooms,
     metadataInput,
     utcInput,
+    localDateInput,
+    relativeTime,
     profileChoices,
     closeManagedRoom,
     ReviewerAddress,
@@ -67,7 +69,7 @@
   let summary = $state.raw<GroupSummary>();
   const stamp = new Intl.DateTimeFormat('en', {
     dateStyle: 'medium',
-    timeStyle: 'long',
+    timeStyle: 'medium',
   });
   let groupSearch = $state(''),
     roomSearch = $state(''),
@@ -92,8 +94,9 @@
     conflict = $state(false);
   let closing = $state<ManagedRoom>(),
     created = $state<ManagedRoom>(),
-    secret = $state(''),
-    secretOpen = $state(false);
+    copied = $state(''),
+    pendingCopyRoom = $state<string>();
+  let now = $state(Date.now());
   const visibleGroups = $derived(
     groups.items.filter((g) =>
       `${g.title} ${g.id}`
@@ -104,18 +107,18 @@
   $effect(() => {
     if (signingOut) {
       address.clear();
-      secret = '';
-      secretOpen = false;
+      pendingCopyRoom = undefined;
     }
   });
   onMount(() => {
     void initialize();
+    const timer = window.setInterval(() => (now = Date.now()), 60000);
     return () => {
       lifetime.abort();
       groupPages.dispose();
       roomPages.dispose();
       address.dispose();
-      secret = '';
+      window.clearInterval(timer);
     };
   });
   function failed(failure: unknown) {
@@ -211,7 +214,10 @@
     deletionConfirm = '';
     deletionAccepted = false;
     deletionKey = '';
-    expiryDraft = group?.expires_at ?? '';
+    expiryDraft = localDateInput(group?.expires_at ?? null);
+    address.clear();
+    pendingCopyRoom = undefined;
+    copied = '';
     void refreshSummary();
     roomSearch = '';
     resetRoomPages();
@@ -323,21 +329,46 @@
       busy = false;
     }
   }
+  async function participant(room: ManagedRoom) {
+    copied = '';
+    try {
+      await navigator.clipboard.writeText(
+        new URL(room.room_url, location.origin).href,
+      );
+      copied = 'Participant link copied.';
+    } catch {
+      error = 'Could not copy the participant link. Try again.';
+    }
+  }
   async function reviewer(room: ManagedRoom) {
     if (busy || signingOut) return;
     busy = true;
     error = '';
-    secretOpen = true;
-    const generation = address.begin();
-    secret = '';
+    copied = '';
+    const group = expanded?.id;
     try {
-      const reply = await issueManagedReviewerLink(room.id, lifetime.signal);
-      if (secretOpen && !lifetime.signal.aborted && !signingOut) {
+      if (pendingCopyRoom !== room.id || !address.value) {
+        const generation = address.begin();
+        const reply = await issueManagedReviewerLink(room.id, lifetime.signal);
+        if (group !== expanded?.id || lifetime.signal.aborted || signingOut)
+          return;
         address.show(reply.reviewer_url, generation);
-        secret = address.value;
+        if (address.value) pendingCopyRoom = room.id;
       }
+      if (!address.value) return;
+      await navigator.clipboard.writeText(
+        new URL(address.value, location.origin).href,
+      );
+      if (group !== expanded?.id || lifetime.signal.aborted || signingOut)
+        return;
+      copied = 'Reviewer link copied.';
+      address.clear();
+      pendingCopyRoom = undefined;
     } catch (failure) {
-      failed(failure);
+      if (failure instanceof ApiError) failed(failure);
+      else
+        error =
+          'Could not copy the reviewer link. Use Copy reviewer link again to retry.';
     } finally {
       busy = false;
     }
@@ -351,7 +382,10 @@
         expanded.id,
         {
           expected_version: expanded.version,
-          expires_at: utcInput(expiryDraft),
+          expires_at:
+            expiryDraft === localDateInput(expanded.expires_at)
+              ? expanded.expires_at
+              : utcInput(expiryDraft),
         },
         lifetime.signal,
       );
@@ -397,11 +431,6 @@
       busy = false;
     }
   }
-  function clearSecret() {
-    secretOpen = false;
-    address.clear();
-    secret = '';
-  }
 </script>
 
 {#snippet sortHeading(field: ManagedRoomSortField, label: string)}
@@ -443,31 +472,40 @@
     >
   </div>
   <label class="search"
-    >Search loaded groups<input
+    ><span>Search loaded groups</span><input
       type="search"
       class="field"
       bind:value={groupSearch}
     /></label
   >
   <p class="admin-note">
-    {groups.items.length} groups loaded. Load more to search additional groups.
+    {groups.items.length} groups loaded.{#if groups.next_cursor}
+      Load more to search additional groups.{/if}
   </p>
   {#each visibleGroups as group (group.id)}
-    <div class="group">
+    <div class="group" class:selected={expanded?.id === group.id}>
       <button
         type="button"
         disabled={busy}
         aria-expanded={expanded?.id === group.id}
         onclick={() => expand(expanded?.id === group.id ? undefined : group)}
         >{group.title}</button
-      ><code>{group.id}</code><span
-        >Deletion: {group.expires_at
-          ? stamp.format(new Date(group.expires_at))
-          : 'No date set'}</span
+      ><span class="group-deletion"
+        >Deletion: {#if group.expires_at}<!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose the exact local date on keyboard focus.) -->
+          <time
+            class="relative-date"
+            tabindex="0"
+            datetime={group.expires_at}
+            aria-label={stamp.format(new Date(group.expires_at))}
+            title={stamp.format(new Date(group.expires_at))}
+            >{relativeTime(group.expires_at, now)}</time
+          >{:else}No date set{/if}</span
       ><button
         type="button"
         disabled={busy || loadingRooms || loadingGroups}
-        onclick={() => edit(group, 'group')}>Edit metadata</button
+        aria-label="Edit group metadata"
+        title="Edit group metadata"
+        onclick={() => edit(group, 'group')}>ⓘ</button
       >
     </div>
   {/each}
@@ -484,7 +522,7 @@
     Group deletion accepted. The group is unavailable while cleanup proceeds.
   </p>{/if}
 {#if expanded}{#key expanded.id}<section
-      class="admin-card"
+      class="admin-card group-controls"
       aria-label="Selected group controls"
     >
       <GroupActions
@@ -498,27 +536,41 @@
         label="Download ZIP"
         {onExpired}
       />
-      <label
-        >Deletion date (empty removes date)<input
+      <details>
+        <summary>Group details and deletion</summary><code>{expanded.id}</code>
+        <button
+          type="button"
+          onclick={() =>
+            navigator.clipboard
+              .writeText(expanded!.id)
+              .then(() => (copied = 'Group ID copied.'))
+              .catch(() => (error = 'Could not copy group ID.'))}
+          >Copy ID</button
+        >
+        <label
+          >Deletion date (empty removes date)<input
+            class="field"
+            type="datetime-local"
+            step="1"
+            bind:value={expiryDraft}
+          /></label
+        ><button disabled={busy} onclick={() => void saveExpiry()}
+          >Save deletion date</button
+        >
+        <p>
+          Deletion removes this group and all its rooms, including active work.
+          Type group ID: <code>{expanded.id}</code>
+        </p>
+        <input
           class="field"
-          bind:value={expiryDraft}
-        /></label
-      ><button disabled={busy} onclick={() => void saveExpiry()}
-        >Save deletion date</button
-      >
-      <p>
-        Deletion removes this group and all its rooms, including active work.
-        Type group ID: <code>{expanded.id}</code>
-      </p>
-      <input
-        class="field"
-        aria-label="Confirm group ID"
-        bind:value={deletionConfirm}
-      /><button
-        disabled={busy ||
-          deletionConfirm.toLowerCase() !== expanded.id.toLowerCase()}
-        onclick={() => void removeGroup()}>Delete group permanently</button
-      >
+          aria-label="Confirm group ID"
+          bind:value={deletionConfirm}
+        /><button
+          disabled={busy ||
+            deletionConfirm.toLowerCase() !== expanded.id.toLowerCase()}
+          onclick={() => void removeGroup()}>Delete group permanently</button
+        >
+      </details>
     </section>{/key}{/if}
 <section class="admin-card" aria-label="Room group rooms">
   <div class="admin-card-head">
@@ -573,33 +625,76 @@
             ><th scope="row">{room.title}<br /><code>{room.alias}</code></th><td
               >{room.status}</td
             ><td>{room.summary.active_seats} / {room.max_users ?? '—'}</td><td
-              >{room.summary.deadline_at
-                ? stamp.format(new Date(room.summary.deadline_at))
-                : '—'}</td
+              >{#if room.summary.deadline_at}<!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose the exact local date on keyboard focus.) -->
+                <time
+                  class="relative-date"
+                  tabindex="0"
+                  datetime={room.summary.deadline_at}
+                  aria-label={stamp.format(new Date(room.summary.deadline_at))}
+                  title={stamp.format(new Date(room.summary.deadline_at))}
+                  >{relativeTime(room.summary.deadline_at, now)}</time
+                >{:else}—{/if}</td
             ><td
               >{room.summary.revision} revisions · {room.summary.run_count} runs</td
-            ><td class="actions"
-              ><button
-                type="button"
-                disabled={busy}
-                onclick={() => (tools = room.id)}>Manage room</button
-              ><button
-                type="button"
-                disabled={busy || loadingRooms || loadingGroups}
-                onclick={() => edit(room, 'room')}>Edit metadata</button
-              ><button
-                type="button"
-                disabled={busy || signingOut}
-                onclick={() => void reviewer(room)}>Reviewer link</button
-              >{#if room.status !== 'closed'}<button
+            ><td
+              ><div class="actions">
+                <button
                   type="button"
-                  class="danger"
+                  disabled={busy}
+                  aria-label="Manage room"
+                  title="Manage room"
+                  onclick={() => (tools = room.id)}>⚙</button
+                ><button
+                  type="button"
                   disabled={busy || loadingRooms || loadingGroups}
-                  onclick={() => {
-                    closing = room;
-                    error = '';
-                  }}>End Room</button
-                >{/if}</td
+                  aria-label="Edit room metadata"
+                  title="Edit room metadata"
+                  onclick={() => edit(room, 'room')}>ⓘ</button
+                ><button
+                  type="button"
+                  aria-label="Copy link"
+                  title="Copy link"
+                  onclick={() => void participant(room)}
+                  ><svg
+                    class="icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    aria-hidden="true"
+                    ><path
+                      d="M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"
+                    /></svg
+                  ></button
+                ><button
+                  type="button"
+                  disabled={busy || signingOut}
+                  aria-label={pendingCopyRoom === room.id && address.value
+                    ? 'Retry copy reviewer link'
+                    : 'Copy reviewer link'}
+                  title="Copy reviewer link"
+                  onclick={() => void reviewer(room)}
+                  ><svg
+                    class="icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    aria-hidden="true"
+                    ><circle cx="8" cy="8" r="4" /><path
+                      d="m11 11 9 9m-4-4 3-3m-1 5 3-3"
+                    /></svg
+                  ></button
+                >{#if room.status !== 'closed'}<button
+                    type="button"
+                    class="danger"
+                    disabled={busy || loadingRooms || loadingGroups}
+                    onclick={() => {
+                      closing = room;
+                      error = '';
+                    }}>End Room</button
+                  >{/if}
+              </div></td
             ></tr
           >{/each}
       </tbody>
@@ -616,6 +711,7 @@
       onclick={() => void loadRooms(true)}>Load more rooms</button
     >{/if}
 </section>
+{#if copied}<p role="status">{copied}</p>{/if}
 {#if error}<p role="alert" class="danger">{error}</p>{/if}
 {#if tools}{#key tools}<ManagedRoomTools
       id={tools}
@@ -661,6 +757,8 @@
       ><label
         >Deletion date (optional, local time or UTC offset)<input
           class="field"
+          type="datetime-local"
+          step="1"
           bind:value={groupExpiry}
           placeholder="2027-02-01T10:00+03:00"
         /></label
@@ -709,24 +807,31 @@
       >
     </div></Dialog
   >{/if}
-{#if secretOpen}<Dialog title="Reviewer link" onClose={clearSecret}
-    ><p>
-      This address grants reviewer access. Copy it before closing this dialog.
-    </p>
-    {#if secret}<input
-        class="field"
-        readonly
-        value={secret}
-        aria-label="Reviewer address"
-      />{:else if busy}<p role="status">
-        Creating reviewer link…
-      </p>{/if}{#if error}<p role="alert" class="danger">{error}</p>{/if}<button
-      type="button"
-      onclick={clearSecret}>Close</button
-    ></Dialog
-  >{/if}
 
 <style>
+  .relative-date {
+    position: relative;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 2px;
+    text-align: left;
+  }
+  .relative-date:hover::after,
+  .relative-date:focus-visible::after {
+    content: attr(title);
+    position: absolute;
+    z-index: 5;
+    top: 100%;
+    left: 0;
+    white-space: nowrap;
+    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
   .sort-heading {
     font: inherit;
     color: inherit;
@@ -755,12 +860,57 @@
     width: 100%;
   }
   .group {
-    display: flex;
+    display: grid;
     align-items: center;
     gap: 12px;
-    flex-wrap: wrap;
+    grid-template-columns: minmax(12rem, 1fr) minmax(9rem, auto) auto;
     padding: 10px 15px;
     border-bottom: 1px solid var(--border);
+  }
+  .group.selected {
+    background: var(--soft);
+  }
+  .group button {
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 600px) {
+    .group {
+      grid-template-columns: 1fr;
+    }
+  }
+  .group button:first-child {
+    justify-content: flex-start;
+    text-align: left;
+  }
+  .group-controls {
+    padding: 16px;
+  }
+  .group-controls > :global(section),
+  .group-controls > details {
+    max-width: 760px;
+    margin-bottom: 16px;
+  }
+  .group-controls > details {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  label.search {
+    align-items: center;
+    margin: 0;
+  }
+  label.search span {
+    white-space: nowrap;
+  }
+  label.search .field {
+    margin: 0;
+    min-width: 0;
+  }
+  @media (max-width: 600px) {
+    label.search {
+      flex-wrap: wrap;
+    }
   }
   .table-scroll {
     overflow: auto;
@@ -770,6 +920,7 @@
     border-collapse: collapse;
     font-size: 12px;
     text-align: left;
+    min-width: 760px;
   }
   th,
   td {

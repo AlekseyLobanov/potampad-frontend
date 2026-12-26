@@ -3,6 +3,7 @@
   import Dialog from './Dialog.svelte';
   import ManagedFiles from './ManagedFiles.svelte';
   import ManagedDownload from './ManagedDownload.svelte';
+  import { localDateInput, relativeTime } from '../lib/groups';
   import { ApiError } from '../lib/api';
   import { getManagedRoom, type ManagedRoom } from '../lib/classroom';
   import {
@@ -26,8 +27,9 @@
   const lifetime = new AbortController();
   const stamp = new Intl.DateTimeFormat('en', {
     dateStyle: 'medium',
-    timeStyle: 'long',
+    timeStyle: 'medium',
   });
+  let now = $state(Date.now());
   let room = $state<ManagedRoom>(),
     windowChange = $state(false),
     limitChange = $state(false),
@@ -40,7 +42,11 @@
     conflict = $state(false);
   onMount(() => {
     void load();
-    return () => lifetime.abort();
+    const timer = window.setInterval(() => (now = Date.now()), 60000);
+    return () => {
+      lifetime.abort();
+      window.clearInterval(timer);
+    };
   });
   function fail(failure: unknown) {
     if (lifetime.signal.aborted) return;
@@ -52,8 +58,8 @@
       const value = await getManagedRoom(id, lifetime.signal);
       if (lifetime.signal.aborted) return;
       room = value;
-      begin = value.begin_at ?? '';
-      end = value.end_at ?? '';
+      begin = localDateInput(value.begin_at);
+      end = localDateInput(value.end_at);
       minutes =
         value.time_limit_ms === null ? '' : String(value.time_limit_ms / 60000);
       conflict = false;
@@ -71,7 +77,18 @@
     try {
       const input = temporalPatch(room.version, {
         ...(windowChange
-          ? { ...(room.summary.first_join_at ? {} : { begin }), end }
+          ? {
+              ...(room.summary.first_join_at
+                ? {}
+                : {
+                    begin:
+                      begin === localDateInput(room.begin_at)
+                        ? (room.begin_at ?? '')
+                        : begin,
+                  }),
+              end:
+                end === localDateInput(room.end_at) ? (room.end_at ?? '') : end,
+            }
           : {}),
         ...(limitChange ? { minutes } : {}),
       });
@@ -107,9 +124,14 @@
 <Dialog title="Manage room" {onClose} wide
   >{#if room}<h3>{room.title || room.alias}</h3>
     <p>
-      Status: {room.status} · Deadline: {room.summary.deadline_at
-        ? stamp.format(new Date(room.summary.deadline_at))
-        : 'No deadline'} · Version: {room.version}
+      Status: {room.status} · Deadline: {#if room.summary.deadline_at}<!-- svelte-ignore a11y_no_noninteractive_tabindex (Expose the exact local date on keyboard focus.) -->
+        <time
+          class="relative-date"
+          datetime={room.summary.deadline_at}
+          tabindex="0"
+          title={stamp.format(new Date(room.summary.deadline_at))}
+          >{relativeTime(room.summary.deadline_at, now)}</time
+        >{:else}No deadline{/if} · Version: {room.version}
     </p>
     <details>
       <summary>Room policy snapshot</summary>
@@ -144,10 +166,19 @@
         >{#if windowChange}<label
             >Window begins<input
               class="field"
+              type="datetime-local"
+              step="1"
               bind:value={begin}
               disabled={!!room.summary.first_join_at}
             /></label
-          ><label>Window ends<input class="field" bind:value={end} /></label>
+          ><label
+            >Window ends<input
+              class="field"
+              type="datetime-local"
+              step="1"
+              bind:value={end}
+            /></label
+          >
           <p>
             Clear both to remove the window. A started room's beginning is
             immutable.
@@ -203,3 +234,22 @@
       {error}
     </p>{/if}<button onclick={onClose}>Close</button></Dialog
 >
+
+<style>
+  .relative-date {
+    position: relative;
+  }
+  .relative-date:hover::after,
+  .relative-date:focus-visible::after {
+    content: attr(title);
+    position: absolute;
+    z-index: 5;
+    top: 100%;
+    left: 0;
+    white-space: nowrap;
+    padding: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+</style>

@@ -58,6 +58,22 @@ export function utcInput(value: string): string | null {
   const tail = match[7]?.slice(3) ?? '';
   return tail ? iso.replace('Z', `${tail}Z`) : iso;
 }
+export function localDateInput(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+export function relativeTime(iso: string, now: number): string {
+  const minutes = (Date.parse(iso) - now) / 60000;
+  const formatter = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  if (Math.abs(minutes) < 60)
+    return formatter.format(Math.round(minutes), 'minute');
+  if (Math.abs(minutes) < 1440)
+    return formatter.format(Math.round(minutes / 60), 'hour');
+  return formatter.format(Math.round(minutes / 1440), 'day');
+}
 function text(value: string, label: string, bytes: number) {
   if (
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|\0/.test(

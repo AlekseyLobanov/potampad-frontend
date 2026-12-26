@@ -141,21 +141,23 @@
         <label
           >Window begins<input
             class="field"
-            placeholder="2027-01-15T10:00+03:00"
+            type="datetime-local"
+            step="1"
             bind:value={draft.begin}
           /></label
         >
         <label
           >Window ends<input
             class="field"
-            placeholder="2027-01-15T11:00+03:00"
+            type="datetime-local"
+            step="1"
             bind:value={draft.end}
           /></label
         >
       </div>
       <p class="admin-note">
-        Enter local date and time or include a UTC offset. Both window edges are
-        required together. Times are saved in UTC.
+        Enter local date and time. Both window edges are required together.
+        Times are saved in UTC.
       </p>
       <div class="pair">
         <label

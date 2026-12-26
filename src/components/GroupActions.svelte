@@ -114,6 +114,7 @@
   <form onsubmit={(event) => void submit(event)}>
     <label for="group-action">Action</label><select
       id="group-action"
+      class="field"
       bind:value={action}
       ><option value="close">End rooms</option><option value="extend"
         >Extend time limits</option
@@ -124,11 +125,22 @@
       <p>
         No-limit rooms are skipped. Existing windows still cap deadlines.
       </p>{:else if action === 'window'}<label
-        >Window begins<input class="field" bind:value={begin} /></label
-      ><label>Window ends<input class="field" bind:value={end} /></label>
+        >Window begins<input
+          class="field"
+          type="datetime-local"
+          step="1"
+          bind:value={begin}
+        /></label
+      ><label
+        >Window ends<input
+          class="field"
+          type="datetime-local"
+          step="1"
+          bind:value={end}
+        /></label
+      >
       <p>
-        Use local time or a UTC offset. A started room's beginning cannot
-        change.
+        Use local time. A started room's beginning cannot change.
       </p>{/if}<label
       ><input type="checkbox" bind:checked={confirmed} />I confirm this action
       for the captured rooms.</label
@@ -180,3 +192,26 @@
       }}>Refresh operation</button
     >{/if}{#if error}<p role="alert">{error}</p>{/if}
 </section>
+
+<style>
+  form {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  section {
+    padding: 0;
+  }
+  label {
+    display: block;
+  }
+  button {
+    justify-self: start;
+  }
+  .field {
+    display: block;
+    width: 100%;
+  }
+</style>
