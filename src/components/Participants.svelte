@@ -57,10 +57,6 @@
           : ` / ${quota.max_users}`}
       </p>
     {:else}<p>Seat count unavailable</p>{/if}
-    <p>
-      Admissions include offline participants and revoked seats. Online presence
-      is shown separately.
-    </p>
     {#if admissions.length}<ol>
         {#each admissions as admission (admission.participant_id)}
           <li>

@@ -12,7 +12,15 @@
     alias,
     role,
     canReview,
-  }: { alias: string; role: Session['role']; canReview: boolean } = $props();
+    onSaved,
+    onAccessLost,
+  }: {
+    alias: string;
+    role: Session['role'];
+    canReview: boolean;
+    onSaved?: () => void;
+    onAccessLost?: () => void;
+  } = $props();
   let workspace: ReviewerWorkspace | undefined;
   let view = $state.raw<ReviewerWorkspaceState>();
   let editing = $state<'title' | 'notes'>();
@@ -26,7 +34,7 @@
   let panelLeft = $state(8);
   let panelTop = $state(8);
   let pendingSave: Promise<void> | undefined;
-  let saved = $state(false);
+  let dismissGeneration = 0;
   const canWrite = $derived(role === 'reviewer' && canReview);
   const lifetime = new AbortController();
 
@@ -53,7 +61,7 @@
         view = value;
         if (value.accessLost) {
           editing = undefined;
-          saved = false;
+          onAccessLost?.();
         }
         void tick().then(positionPanel);
       },
@@ -72,13 +80,19 @@
     };
     document.addEventListener('visibilitychange', visible);
     const outside = (event: PointerEvent) => {
+      if (!details?.open || !(event.target instanceof Node)) return;
+      const attempt = ++dismissGeneration;
+      const dismiss = !details.contains(event.target);
       if (
         editing &&
         editorContainer &&
-        event.target instanceof Node &&
         !editorContainer.contains(event.target)
-      )
-        void save(false);
+      ) {
+        void save(false).then(() => {
+          if (dismiss && attempt === dismissGeneration && !editing && details)
+            details.open = false;
+        });
+      } else if (dismiss && !editing) details.open = false;
     };
     document.addEventListener('pointerdown', outside, true);
     return () => {
@@ -108,7 +122,6 @@
       !view?.draft
     )
       return;
-    saved = false;
     workspace?.edit({});
     editing = field;
     await tick();
@@ -124,12 +137,13 @@
     if (!editing || saving || view?.busy || view?.conflict)
       return Promise.resolve();
     const field = editing;
+    const version = view?.metadata?.version;
     saving = true;
     pendingSave = (async () => {
       await workspace?.save();
       if (!view?.error && !view?.conflict && !view?.accessLost) {
         editing = undefined;
-        saved = true;
+        if (view?.metadata?.version !== version) onSaved?.();
         if (focus) focusField(field);
       }
     })().finally(() => {
@@ -154,11 +168,12 @@
     }
     saving = true;
     const field = editing;
+    const version = view.metadata?.version;
     await workspace?.retry(view.conflictVersion);
     saving = false;
     if (!view?.error && !view?.conflict && !view?.accessLost) {
       editing = undefined;
-      saved = true;
+      if (view?.metadata?.version !== version) onSaved?.();
       focusField(field);
     }
   }
@@ -279,7 +294,6 @@
       style:top={`${panelTop}px`}
       style:max-height={`calc(100vh - ${panelTop + 8}px)`}
     >
-      <h2>Private task information</h2>
       {#if view?.metadata}
         {#if view.conflict && view.conflictVersion === undefined}<p
             role="status"
@@ -320,14 +334,8 @@
               {view.metadata.notes || 'No notes'}
             </p>{/if}
         </section>
-        <small
-          >Visible to reviewers only. Changes do not create a document revision.</small
-        >
-        {#if view.busy}<p role="status">Saving…</p>{:else if saved}<p
-            role="status"
-          >
-            Saved
-          </p>{/if}
+        <small>Visible to reviewers only.</small>
+        {#if view.busy}<p role="status">Saving…</p>{/if}
       {:else}<p role="status">
           {view?.error || 'Loading task information…'}
         </p>{/if}
@@ -392,12 +400,8 @@
     border-radius: var(--radius);
     box-shadow: 0 8px 24px #0003;
   }
-  h2 {
-    font-size: 16px;
-    margin: 0 0 12px;
-  }
   section {
-    margin: 12px 0;
+    margin: 0 0 12px;
   }
   .inline-value {
     background: transparent;

@@ -1,19 +1,56 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Dialog from './Dialog.svelte';
   import { participantURL, reviewerURL } from '../lib/links';
 
   let {
     alias,
     secret,
+    requestReviewer,
     onClose,
-  }: { alias: string; secret: string; onClose: () => void } = $props();
+  }: {
+    alias: string;
+    secret?: string;
+    requestReviewer?: (signal: AbortSignal) => Promise<string>;
+    onClose: () => void;
+  } = $props();
   const baseID = $props.id();
   let status = $state('');
+  let issuedSecret = $state<string>();
+  let loading = $state(false);
+  let issueError = $state(false);
+  const lifetime = new AbortController();
+  const reviewerSecret = $derived(secret ?? issuedSecret);
   const items = $derived([
     { label: 'Participant link', value: participantURL(alias) },
-    { label: 'Reviewer link', value: reviewerURL(alias, secret) },
-    { label: 'Reviewer secret', value: secret },
+    ...(reviewerSecret
+      ? [{ label: 'Reviewer link', value: reviewerURL(alias, reviewerSecret) }]
+      : []),
+    ...(secret ? [{ label: 'Reviewer secret', value: secret }] : []),
   ]);
+  async function loadReviewer() {
+    if (!requestReviewer || loading || reviewerSecret) return;
+    loading = true;
+    issueError = false;
+    try {
+      const grant = await requestReviewer(lifetime.signal);
+      if (!lifetime.signal.aborted) {
+        if (!grant) throw new Error('Reviewer link unavailable');
+        issuedSecret = grant;
+      }
+    } catch {
+      if (!lifetime.signal.aborted) issueError = true;
+    } finally {
+      loading = false;
+    }
+  }
+  onMount(() => {
+    void loadReviewer();
+    return () => {
+      lifetime.abort();
+      issuedSecret = undefined;
+    };
+  });
 
   async function copy(label: string, value: string) {
     try {
@@ -26,7 +63,9 @@
 </script>
 
 <Dialog title="Room created" {onClose}>
-  <p>Save the reviewer link or secret to access the room history.</p>
+  <p>
+    Save the reviewer link{secret ? ' or secret' : ''} to access the room history.
+  </p>
   {#each items as item, index (item.label)}
     <label for={`${baseID}-${index}`}>{item.label}</label>
     <div class="copy-field">
@@ -44,6 +83,11 @@
       >
     </div>
   {/each}
+  {#if loading}<p role="status">Preparing reviewer link…</p>
+  {:else if issueError}<p role="alert">Reviewer link unavailable.</p>
+    <button type="button" onclick={() => void loadReviewer()}
+      >Retry reviewer link</button
+    >{/if}
   {#if status}<p role="status">{status}</p>{/if}
   <form class="dialog-actions" method="dialog">
     <button type="submit" class="primary">Done</button>
@@ -67,5 +111,6 @@
   }
   .copy-field input {
     min-width: 0;
+    flex: 1;
   }
 </style>

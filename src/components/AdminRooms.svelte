@@ -276,7 +276,7 @@
     <button
       type="button"
       class="sort-heading"
-      disabled={loading}
+      aria-disabled={loading}
       onclick={() => changeSort(field)}
     >
       {label}

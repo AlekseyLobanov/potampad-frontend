@@ -10,6 +10,7 @@
     resource,
   } from '../lib/group-management';
   import Dialog from './Dialog.svelte';
+  import InviteDialog from './InviteDialog.svelte';
   import RoomPolicyDialog from './RoomPolicyDialog.svelte';
   import { ApiError, getCapabilities } from '../lib/api';
   import { getSettings } from '../lib/admin';
@@ -53,6 +54,7 @@
   let roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
     managedRooms(query, cursor, signal),
   );
+  let pendingSortPages: ManagementPages<ManagedRoom> | undefined;
   const groupAttempt = new CreationAttempt<GroupInput, ClassroomGroup>(
     createGroup,
     lifetime.signal,
@@ -109,6 +111,7 @@
     if (signingOut) {
       address.clear();
       pendingCopyRoom = undefined;
+      created = undefined;
     }
   });
   onMount(() => {
@@ -118,6 +121,7 @@
       lifetime.abort();
       groupPages.dispose();
       roomPages.dispose();
+      pendingSortPages?.dispose();
       address.dispose();
       window.clearInterval(timer);
     };
@@ -225,6 +229,8 @@
     resetRoomPages();
   }
   function resetRoomPages() {
+    pendingSortPages?.dispose();
+    pendingSortPages = undefined;
     roomPages.dispose();
     const group = expanded?.id;
     const mode = sort;
@@ -235,13 +241,37 @@
     loadingRooms = false;
     void loadRooms();
   }
-  function changeSort(field: ManagedRoomSortField) {
-    sort = {
+  async function changeSort(field: ManagedRoomSortField) {
+    if (busy || loadingRooms) return;
+    error = '';
+    const mode: ManagedRoomSort = {
       sort: field,
       direction:
         sort?.sort === field && sort.direction === 'asc' ? 'desc' : 'asc',
     };
-    resetRoomPages();
+    const group = expanded?.id;
+    const current = roomPages;
+    const next = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
+      managedRooms(query, cursor, signal, group, mode),
+    );
+    pendingSortPages = next;
+    loadingRooms = true;
+    try {
+      await next.load(roomSearch);
+      if (lifetime.signal.aborted || pendingSortPages !== next) return;
+      current.dispose();
+      roomPages = next;
+      rooms = next.page;
+      sort = mode;
+    } catch (failure) {
+      if (pendingSortPages === next) failed(failure);
+    } finally {
+      if (pendingSortPages === next) {
+        pendingSortPages = undefined;
+        loadingRooms = false;
+      }
+      if (roomPages !== next) next.dispose();
+    }
   }
 
   async function submitGroup(event: SubmitEvent) {
@@ -453,8 +483,8 @@
     <button
       class="sort-heading"
       type="button"
-      disabled={busy}
-      onclick={() => changeSort(field)}
+      aria-disabled={busy || loadingRooms}
+      onclick={() => void changeSort(field)}
     >
       {label}
       <span aria-hidden="true"
@@ -748,16 +778,25 @@
       void Promise.all([loadRooms(), refreshSummary()]);
     }}
   />{/if}
-{#if created}<Dialog title="Room created" onClose={() => (created = undefined)}
-    ><p>Participant address</p>
-    <input
-      class="field"
-      readonly
-      value={created.room_url}
-      aria-label="Participant address"
-    /><button type="button" onclick={() => (created = undefined)}>Close</button
-    ></Dialog
-  >{/if}
+{#if created}{#key created.id}<InviteDialog
+      alias={created.alias}
+      requestReviewer={async (signal) => {
+        if (!created) throw new Error('Room creation is closed.');
+        try {
+          const reply = await issueManagedReviewerLink(created.id, signal);
+          return reply.reviewer_secret;
+        } catch (failure) {
+          if (
+            !signal.aborted &&
+            failure instanceof ApiError &&
+            failure.status === 401
+          )
+            onExpired();
+          throw failure;
+        }
+      }}
+      onClose={() => (created = undefined)}
+    />{/key}{/if}
 {#if createGroupOpen}<Dialog
     title="Create group"
     onClose={() => (createGroupOpen = false)}

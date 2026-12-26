@@ -273,8 +273,8 @@
   let pendingEntry = Promise.resolve();
   let canTryReviewer = $state(false);
   let roomFeedback = $state('');
-  let copyStatus = $state('');
-  let copyTimer: number | undefined;
+  let noticeStatus = $state('');
+  let noticeTimer: number | undefined;
   const lifetime = new AbortController();
   // App keys this page by alias; its entry and editor share one route lifetime.
   const entryState = (() => createEntry(alias, lifetime.signal))();
@@ -615,7 +615,7 @@
     return () => {
       window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('beforeunload', guard);
-      window.clearTimeout(copyTimer);
+      window.clearTimeout(noticeTimer);
       historyView.dispose();
       executionController?.cancel();
       stopEntrySubscription();
@@ -680,16 +680,16 @@
     }
   }
 
-  function confirmCopy(title: string) {
-    window.clearTimeout(copyTimer);
-    copyStatus = `${title} copied`;
-    copyTimer = window.setTimeout(() => (copyStatus = ''), 2000);
+  function showNotice(message: string) {
+    window.clearTimeout(noticeTimer);
+    noticeStatus = message;
+    noticeTimer = window.setTimeout(() => (noticeStatus = ''), 2000);
   }
 
   async function copy(title: string, value: string, multiline = false) {
     try {
       await navigator.clipboard.writeText(value);
-      if (!lifetime.signal.aborted) confirmCopy(title);
+      if (!lifetime.signal.aborted) showNotice(`${title} copied`);
     } catch {
       if (!lifetime.signal.aborted) share = { title, value, multiline };
     }
@@ -1161,6 +1161,10 @@
           {alias}
           {role}
           canReview={!!room?.rights.can_review}
+          onSaved={() => showNotice('Saved')}
+          onAccessLost={() => {
+            if (noticeStatus === 'Saved') noticeStatus = '';
+          }}
         />
       {/key}
     {/if}
@@ -1552,9 +1556,13 @@
             >
           {/if}
         </footer>
-        <div class="room-feedback" role="status">
+        <div
+          class="room-feedback"
+          class:notice-active={!!noticeStatus}
+          role="status"
+        >
           {#if roomFeedback}<span>{roomFeedback}</span>{/if}
-          {#if copyStatus}
+          {#if noticeStatus}
             <span
               out:fade={{
                 duration: matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -1562,7 +1570,7 @@
                   : 180,
               }}
             >
-              {copyStatus}
+              {noticeStatus}
             </span>
           {/if}
         </div>
@@ -1884,6 +1892,9 @@
     pointer-events: none;
     width: max-content;
     max-width: 90vw;
+  }
+  .room-feedback.notice-active {
+    z-index: 25;
   }
   .room-feedback span {
     padding: 8px 12px;

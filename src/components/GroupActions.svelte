@@ -24,13 +24,15 @@
     minutes = $state(''),
     begin = $state(''),
     end = $state(''),
-    confirmed = $state(false),
     busy = $state(false),
     polling = $state(false),
     error = $state(''),
     operation = $state<Operation>(),
     cursor = $state<string>(),
     pages = $state<Operation['items']>([]);
+  const pending = $derived(
+    !!operation && !['completed', 'failed'].includes(operation.state),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   onDestroy(() => {
@@ -68,7 +70,7 @@
   }
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || polling || !confirmed) return;
+    if (busy || polling || pending) return;
     error = '';
     try {
       let input: GroupAction;
@@ -141,15 +143,7 @@
       >
       <p>
         Use local time. A started room's beginning cannot change.
-      </p>{/if}<label
-      ><input type="checkbox" bind:checked={confirmed} />I confirm this action
-      for the captured rooms.</label
-    ><button
-      type="submit"
-      disabled={busy ||
-        polling ||
-        !confirmed ||
-        (!!operation && !['completed', 'failed'].includes(operation.state))}
+      </p>{/if}<button type="submit" disabled={busy || polling || pending}
       >Apply group action</button
     >
   </form>
