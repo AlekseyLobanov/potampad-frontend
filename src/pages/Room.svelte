@@ -6,6 +6,8 @@
   import HistoryEditor from '../components/HistoryEditor.svelte';
   import Participants from '../components/Participants.svelte';
   import ReviewerMetadata from '../components/ReviewerMetadata.svelte';
+  import TaskPreviewPanel from '../components/TaskPreview.svelte';
+  import { readTaskPreview, type TaskPreview } from '../lib/task-preview';
   import Timeline from '../components/Timeline.svelte';
   import type { ReviewStatus, TimelineData } from '../lib/history/timeline';
   import { isFinalReview } from '../lib/history/review-state';
@@ -261,6 +263,8 @@
   );
   let error = $state('');
   let entry = $state<{ secret?: string }>();
+  let previewOffer = $state.raw<{ grant: string; snapshot: TaskPreview }>();
+  let testingTask = $state(false);
   let entryName = $state(savedDisplayName());
   let savingAdmission = $state(false);
   let admissionError = $state('');
@@ -538,10 +542,34 @@
     });
   }
 
+  async function offerReviewer(secret: string | undefined) {
+    if (secret === undefined) return open(undefined);
+    try {
+      const snapshot = await readTaskPreview(alias, secret, lifetime.signal);
+      if (!lifetime.signal.aborted) previewOffer = { grant: secret, snapshot };
+    } catch (failure) {
+      if (lifetime.signal.aborted) return;
+      // Ordinary rooms and ended tasks retain the existing reviewer flow.
+      if (failure instanceof ApiError && [404, 410].includes(failure.status))
+        return open(secret);
+      error = roomError(failure);
+    }
+  }
+  function enterPreviewRoom() {
+    const grant = previewOffer?.grant;
+    previewOffer = undefined;
+    testingTask = false;
+    pendingEntry = open(grant);
+  }
+  function leavePreview() {
+    previewOffer = undefined;
+    testingTask = false;
+    onHome();
+  }
   onMount(() => {
     const { signal } = lifetime;
     const fragment = takeReviewerFragment(alias);
-    pendingEntry = open(initialReviewerSecret ?? fragment);
+    pendingEntry = offerReviewer(initialReviewerSecret ?? fragment);
     function onHashChange() {
       const secret = takeReviewerFragment(alias);
       if (secret === undefined) return;
@@ -549,7 +577,7 @@
         .then(async () => {
           if (signal.aborted) return;
           if (room) await upgrade(secret, signal);
-          else await open(secret);
+          else await offerReviewer(secret);
         })
         .catch((failure) => {
           if (!signal.aborted) roomFeedback = failure.message;
@@ -1565,6 +1593,37 @@
         />
       {/if}
     </main>
+  {:else if previewOffer}
+    {#if testingTask}
+      {#key previewOffer}
+        <TaskPreviewPanel
+          {alias}
+          grant={previewOffer.grant}
+          initial={previewOffer.snapshot}
+          onExit={leavePreview}
+          onEnter={enterPreviewRoom}
+          onDenied={() => {
+            previewOffer = undefined;
+            testingTask = false;
+            error = 'Task access is no longer available.';
+          }}
+        />
+      {/key}
+    {:else}
+      <main class="route-message">
+        <section class="entry room-entry">
+          <h1>Review {alias}</h1>
+          <p>Test the original task locally, or enter the live room.</p>
+          <button class="primary wide" onclick={() => (testingTask = true)}
+            >Test task</button
+          >
+          <button class="wide" onclick={enterPreviewRoom}
+            >Enter live room</button
+          >
+          <button class="wide" onclick={leavePreview}>Back to home</button>
+        </section>
+      </main>
+    {/if}
   {:else if entry}
     <main class="route-message">
       <section class="entry room-entry">

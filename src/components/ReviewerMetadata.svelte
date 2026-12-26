@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Participants from './Participants.svelte';
+  import { getReviewerTaskBlocks } from '../lib/task-preview';
   import {
     createReviewerWorkspace,
     type ReviewerWorkspace,
@@ -15,6 +16,7 @@
   }: { alias: string; role: Session['role']; canReview: boolean } = $props();
   let workspace: ReviewerWorkspace | undefined;
   let view = $state.raw<ReviewerWorkspaceState>();
+  let blocks = $state.raw<{ prelude: string; postlude: string }>();
   const canWrite = $derived(role === 'reviewer' && canReview);
   onMount(() => {
     const controller = new AbortController();
@@ -26,11 +28,20 @@
       (value) => (view = value),
     );
     void workspace?.refresh();
+    if (role === 'reviewer' && canReview)
+      void getReviewerTaskBlocks(alias, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted) blocks = result;
+        })
+        .catch(() => {
+          blocks = undefined;
+        });
     const timer = setInterval(() => void workspace?.refreshQuota(), 15000);
     return () => {
       clearInterval(timer);
       controller.abort();
       workspace = undefined;
+      blocks = undefined;
     };
   });
   export function refreshAdmissions() {
@@ -105,6 +116,14 @@
         disabled={view?.busy}
         onclick={() => void workspace?.refresh()}>Refresh information</button
       >
+      {#if blocks?.prelude}<details>
+          <summary>Prelude (private)</summary>
+          <pre>{blocks.prelude}</pre>
+        </details>{/if}
+      {#if blocks?.postlude}<details>
+          <summary>Postlude (private)</summary>
+          <pre>{blocks.postlude}</pre>
+        </details>{/if}
       <Participants
         entries={[]}
         admissions={view?.admissions ?? []}
