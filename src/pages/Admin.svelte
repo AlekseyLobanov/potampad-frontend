@@ -175,7 +175,7 @@
           type="button"
           aria-current={section === 'groups' ? 'page' : undefined}
           aria-controls="admin-groups"
-          onclick={() => (section = 'groups')}>Classroom</button
+          onclick={() => (section = 'groups')}>Room Groups</button
         >{/if}
     </nav>
     <div id="admin-rooms" hidden={section !== 'rooms'}>
@@ -215,10 +215,13 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-    margin: 0 auto;
-    max-width: 1240px;
     width: 100%;
+    box-sizing: border-box;
     padding: 36px;
+  }
+  #admin-settings,
+  #admin-tokens {
+    max-width: 1240px;
   }
   .admin-title {
     display: flex;
@@ -234,6 +237,7 @@
   .admin-tabs {
     display: flex;
     gap: 20px;
+    flex-wrap: wrap;
     margin-bottom: 20px;
     border-bottom: 1px solid var(--border);
   }

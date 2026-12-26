@@ -171,7 +171,7 @@
   <div class="admin-card-head">
     <h2>Rooms</h2>
     {#if classroomAvailable}<button type="button" onclick={onManageClassroom}
-        >Manage classroom rooms</button
+        >Manage room groups</button
       >{/if}
     <span class="spacer"></span>
     <button

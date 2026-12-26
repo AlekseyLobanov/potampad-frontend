@@ -35,7 +35,7 @@
   [popover] {
     inset: calc(var(--header-height) - 2px) 15px auto auto;
     margin: 0;
-    width: min(218px, calc(100% - 30px));
+    width: min(260px, calc(100% - 30px));
     padding: 10px;
     background: var(--surface);
     color: var(--text);

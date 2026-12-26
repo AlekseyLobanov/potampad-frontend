@@ -427,7 +427,7 @@
     </button>
   </th>
 {/snippet}
-<section class="admin-card" aria-label="Classroom groups">
+<section class="admin-card" aria-label="Room Groups">
   <div class="admin-card-head">
     <h2>Groups</h2>
     <span class="spacer"></span><button
@@ -520,7 +520,7 @@
         onclick={() => void removeGroup()}>Delete group permanently</button
       >
     </section>{/key}{/if}
-<section class="admin-card" aria-label="Classroom rooms">
+<section class="admin-card" aria-label="Room group rooms">
   <div class="admin-card-head">
     <h2>{expanded ? `Rooms in ${expanded.title}` : 'All rooms'}</h2>
     <span class="spacer"></span>{#if expanded}<button
@@ -531,7 +531,7 @@
       class="primary"
       type="button"
       disabled={!policy || busy || loadingRooms || loadingGroups}
-      onclick={() => (createRoom = true)}>Create classroom room</button
+      onclick={() => (createRoom = true)}>Create room</button
     >
   </div>
   {#if summary}<p class="admin-note">

@@ -35,6 +35,7 @@
     type OutputMode,
   } from '../lib/execution/model';
   import Shell from '../components/Shell.svelte';
+  import SourceLink from '../components/SourceLink.svelte';
   import {
     rememberDisplayName,
     savedDisplayName,
@@ -1044,7 +1045,7 @@
   }
 </script>
 
-<Shell label={alias} {onHome}>
+<Shell label={alias} {onHome} showSource={!room}>
   {#snippet afterLabel()}
     {#if room && displayName}
       {#if room.rights.can_edit}
@@ -1165,7 +1166,7 @@
             onclick={() => {
               close();
               void copy('Participant link', participantURL(alias));
-            }}>Copy participant link</button
+            }}>Copy link</button
           >
           <button
             type="button"
@@ -1173,6 +1174,9 @@
             disabled={review.kind !== 'live' && !review.document}
             onclick={() => downloadVisible(close)}>Download code</button
           >
+          {#if room?.rights.can_issue_reviewer_link || (role === 'reviewer' && room?.room.status === 'open') || canSetExecution || (room?.rights.can_close && room?.room.status === 'open')}
+            <hr class="menu-divider" />
+          {/if}
           {#if room?.rights.can_issue_reviewer_link}
             <button
               class="ghost"
@@ -1185,13 +1189,18 @@
           {#if role === 'reviewer' && room?.room.status === 'open'}
             <button
               type="button"
-              class="ghost"
+              class="ghost execution-toggle"
+              role="switch"
+              aria-label="Allow new participants"
+              aria-checked={!room.room.admission_locked}
               disabled={savingAdmission}
               onclick={() => void toggleAdmission()}
             >
-              {room.room.admission_locked
-                ? 'Allow new participants'
-                : 'Block new participants'}
+              Allow new participants
+              <span class="execution-state" aria-hidden="true">
+                {room.room.admission_locked ? 'Off' : 'On'}
+                <span class="switch-track"></span>
+              </span>
             </button>
             {#if admissionError}<p class="error" role="alert">
                 {admissionError}
@@ -1462,6 +1471,7 @@
             </button>
           {/if}{#if online}<span>{online} online</span>{/if}<span class="spacer"
           ></span>
+          <SourceLink />
           <span class="document-size"
             >{summary.lines}
             {summary.lines === 1 ? 'line' : 'lines'} · {summary.chars} chars</span
@@ -1799,6 +1809,13 @@
 </Shell>
 
 <style>
+  .menu-divider {
+    width: calc(100% - 16px);
+    margin: 4px 8px;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+
   .room-entry {
     width: min(390px, calc(100vw - 50px));
     text-align: left;

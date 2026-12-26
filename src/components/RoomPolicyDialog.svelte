@@ -105,7 +105,7 @@
   }
 </script>
 
-<Dialog title="Create classroom room" {onClose} wide>
+<Dialog title="Create room" {onClose} wide>
   <form onsubmit={(event) => void submit(event)}>
     <fieldset disabled={busy || !!preparedRoom}>
       <label
