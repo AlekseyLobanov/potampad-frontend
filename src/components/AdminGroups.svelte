@@ -181,7 +181,10 @@
     }
   }
   async function loadRooms(more = false) {
-    if (loadingRooms) return;
+    if (loadingRooms) {
+      roomsRefreshRequested = true;
+      return;
+    }
     const current = roomPages;
     loadingRooms = true;
     try {
@@ -191,8 +194,17 @@
     } catch (failure) {
       if (current === roomPages) failed(failure);
     } finally {
-      if (current === roomPages) loadingRooms = false;
+      if (current === roomPages) {
+        loadingRooms = false;
+        flushRoomsRefresh();
+      }
     }
+  }
+  let roomsRefreshRequested = false;
+  function flushRoomsRefresh() {
+    if (!roomsRefreshRequested) return;
+    roomsRefreshRequested = false;
+    void loadRooms();
   }
   let summaryGeneration = 0;
   async function refreshSummary() {
@@ -229,6 +241,7 @@
     resetRoomPages();
   }
   function resetRoomPages() {
+    roomsRefreshRequested = false;
     pendingSortPages?.dispose();
     pendingSortPages = undefined;
     roomPages.dispose();
@@ -269,6 +282,7 @@
       if (pendingSortPages === next) {
         pendingSortPages = undefined;
         loadingRooms = false;
+        flushRoomsRefresh();
       }
       if (roomPages !== next) next.dispose();
     }
@@ -627,11 +641,30 @@
       onclick={() => (createRoom = true)}>Create room</button
     >
   </div>
-  {#if summary}<p class="admin-note">
-      {summary.total} rooms. {#each Object.entries(summary.statuses) as [status, count]}{status}:
-        {count}.
-      {/each}{#each Object.entries(summary.close_reasons) as [reason, count]}{reason}:
-        {count}.
+  {#if summary}<p class="admin-note group-summary">
+      <span>{summary.total} {summary.total === 1 ? 'room' : 'rooms'}</span>
+      {#each Object.entries(summary.statuses) as [status, count]}
+        <span
+          >{(
+            {
+              waiting: 'Waiting',
+              scheduled: 'Scheduled',
+              running: 'Running',
+              closed: 'Closed',
+            } as Record<string, string>
+          )[status] ?? status}: {count}</span
+        >
+      {/each}{#each Object.entries(summary.close_reasons) as [reason, count]}
+        <span
+          >{(
+            {
+              admin_closed: 'Ended by administrator',
+              reviewer_closed: 'Ended by reviewer',
+              time_limit: 'Time limit reached',
+              active_window: 'Availability window ended',
+            } as Record<string, string>
+          )[reason] ?? reason.replace(/_/g, ' ')}: {count}</span
+        >
       {/each}
     </p>{/if}
   <form
@@ -865,6 +898,11 @@
   >{/if}
 
 <style>
+  .group-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+  }
   .relative-date {
     position: relative;
     font: inherit;

@@ -76,20 +76,21 @@ For local acceptance, start the frontend and a compatible backend as described
 under Development. Use a disposable instance with a fresh SQLite database,
 public room creation, custom aliases, and a one-time token configured via
 `[admin].token_file` for River. Align `[server].public_url` with `BASE_URL`.
-Set `BASE_URL` for the matrix and individual suites. Only River receives the
-admin token.
+Set `BASE_URL` for the matrix and individual suites. River and the Room Groups
+scenarios receive the admin token.
 Run the targets serially on a given instance. River changes instance settings
 and permanently deletes test rooms. Discard the database after testing.
 
-| Target              | Scenarios                                       | Admin token |
-| ------------------- | ----------------------------------------------- | ----------- |
-| `e2e-smoke`         | Editor and run history                          |             |
-| `e2e-collaboration` | River over WS fallback and SSE, including admin | Required    |
-| `e2e-execution`     | Execution over WS and SSE                       |             |
-| `e2e-http`          | Polling presence and execution over HTTP        |             |
-| `e2e-public`        | Smoke, collaboration and execution              | Required    |
-| `e2e`               | All four suites plus authorship and rename      | Required    |
-| `e2e-capacity`      | Editing admission at limits 1 and 2             |             |
+| Target              | Scenarios                                                                | Admin token |
+| ------------------- | ------------------------------------------------------------------------ | ----------- |
+| `e2e-smoke`         | Editor and run history                                                   |             |
+| `e2e-collaboration` | River over WS fallback and SSE, including admin                          | Required    |
+| `e2e-execution`     | Execution over WS and SSE                                                |             |
+| `e2e-http`          | Polling presence and execution over HTTP                                 |             |
+| `e2e-public`        | Smoke, collaboration and execution                                       | Required    |
+| `e2e-classroom`     | Room Groups, accepted action recovery, delayed lists and reviewer drafts | Required    |
+| `e2e`               | All suites, authorship, rename and Room Groups                           | Required    |
+| `e2e-capacity`      | Editing admission at limits 1 and 2                                      |             |
 
 The authorship scenarios cover WS, SSE, HTTP and a WS reviewer observing an HTTP
 author. They verify the name after the last author tab closes and the name saved
@@ -122,6 +123,24 @@ browser artifacts. To reproduce it after `npm ci`:
 ```sh
 /path/to/venv/bin/python scripts/ci-e2e.py e2e-public
 ```
+
+For Room Groups, use a clean local backend checkout that implements management
+operations. The following command snapshots its committed source, embeds the
+matching frontend runtime resources and creates its own loopback SQLite
+database, admin token and Vite server; temporary data
+and processes are removed at the end. Python 3.12 or newer is required for
+the local archive extraction. It uses existing locked frontend dependencies.
+
+```sh
+/path/to/venv/bin/python scripts/ci-e2e.py e2e-classroom \
+  --backend-source /path/to/clean/backend
+```
+
+Use the same `--backend-source` option with `e2e` for the full matrix. On an
+already running disposable instance, `make e2e-classroom` uses `BASE_URL` and
+`POTAMPAD_E2E_ADMIN_TOKEN`. It checks operation completion, accepted POST plus
+failed status reads, lost POST responses, late sorting responses, reviewer
+metadata conflicts and draft recovery.
 
 When a backend revision with HTTP polling presence and server-side authorship
 is publicly downloadable, update `backend_sha` in `scripts/ci-backend.sh`.

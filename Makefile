@@ -2,7 +2,7 @@ SHELL := /bin/sh
 .DEFAULT_GOAL := help
 NPM ?= npm
 PYTHON ?= python3
-e2e_targets := e2e-smoke e2e-collaboration e2e-execution e2e-http e2e-public e2e
+e2e_targets := e2e-smoke e2e-collaboration e2e-execution e2e-http e2e-public e2e-classroom e2e
 ifneq ($(filter $(e2e_targets) e2e-capacity,$(MAKECMDGOALS)),)
 .NOTPARALLEL:
 endif
@@ -26,6 +26,7 @@ help:
 		'e2e-execution     Execution over WS and SSE' \
 		'e2e-http          Polling presence and execution over HTTP' \
 		'e2e-public        Smoke, collaboration and execution (admin token required)' \
+		'e2e-classroom     Room Groups actions, lists, metadata and recovery (admin token required)' \
 		'e2e               Full matrix including HTTP, authorship and rename (admin token required)' \
 		'e2e-capacity      Capacity on separate instances with limits 1 and 2' \
 		'build         Build the production bundle' \
@@ -68,14 +69,15 @@ e2e-collaboration: scenarios = $(e2e_collaboration)
 e2e-execution: scenarios = $(e2e_execution)
 e2e-http: scenarios = $(e2e_http)
 e2e-public: scenarios = $(e2e_public)
-e2e: scenarios = $(e2e_public) $(e2e_http) $(e2e_authors) rename
+e2e-classroom: scenarios = room_groups_ui group_reliability
+e2e: scenarios = $(e2e_public) $(e2e_http) $(e2e_authors) rename room_groups_ui group_reliability
 
 $(e2e_targets):
 	@test -n "$$BASE_URL" || { printf '%s\n' 'Set BASE_URL for a disposable instance. Tests create and delete rooms.' >&2; exit 1; }; \
 	unset e2e_admin_token MAKEFLAGS MAKEOVERRIDES MFLAGS; \
 	e2e_admin_token=$${POTAMPAD_E2E_ADMIN_TOKEN:-}; unset POTAMPAD_E2E_ADMIN_TOKEN; \
-	case '$(scenarios)' in *river:*) \
-		test -n "$$e2e_admin_token" || { printf '%s\n' 'Set POTAMPAD_E2E_ADMIN_TOKEN for River administration.' >&2; exit 1; } ;; \
+	case '$(scenarios)' in *river:*|*room_groups_ui*|*group_reliability*) \
+		test -n "$$e2e_admin_token" || { printf '%s\n' 'Set POTAMPAD_E2E_ADMIN_TOKEN for administration scenarios.' >&2; exit 1; } ;; \
 	esac; \
 	export PYTHONDONTWRITEBYTECODE=1; failed=0; \
 	for scenario in $(scenarios); do \
@@ -83,6 +85,7 @@ $(e2e_targets):
 		printf '%s\n' "$$scenario"; \
 		case "$$scenario" in \
 		river:*) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" POTAMPAD_E2E_TRANSPORT="$${scenario#*:}" $(PYTHON) tests/e2e/river.py || status=$$? ;; \
+		room_groups_ui|group_reliability) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" $(PYTHON) "tests/e2e/$$scenario.py" || status=$$? ;; \
 		execution:*|authors:*) TRANSPORT="$${scenario#*:}" $(PYTHON) "tests/e2e/$${scenario%:*}.py" || status=$$? ;; \
 		*) $(PYTHON) "tests/e2e/$$scenario.py" || status=$$? ;; \
 		esac; \

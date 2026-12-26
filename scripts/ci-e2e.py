@@ -7,11 +7,13 @@ from http.client import HTTPConnection, HTTPException
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import tarfile
 import time
 
 
@@ -57,7 +59,7 @@ def wait_ready(server, vite, server_log, vite_log, base_url, port):
                 raise RuntimeError(f"{name} exited during startup (exit {status})")
         # Each marker is emitted after that process has bound its own port.
         if (b"HTTP listening" in server_log.read_bytes()
-                and f"{base_url}/".encode() in vite_log.read_bytes()):
+                and f"http://{HOST}:{port}/".encode() in vite_log.read_bytes()):
             conn = HTTPConnection(HOST, port, timeout=1)
             try:
                 conn.request("GET", "/healthz")
@@ -80,7 +82,7 @@ def reserve_ports(vite_port, backend_port):
 
 def stand(workdir, args):
     vite_port, backend_port = reserve_ports(args.vite_port, args.backend_port)
-    base_url = f"http://{HOST}:{vite_port}"
+    base_url = f"http://localhost:{vite_port}"
     token = secrets.token_hex(32)
     (workdir / "admin-token").write_text(token + "\n")
     (workdir / "config.toml").write_text(f"""
@@ -107,13 +109,36 @@ token_file = "admin-token"
     print(f"Chromium stand: {base_url} (SQLite)", flush=True)
     server = workdir / "potampad"
     try:
-        for name, command, timeout, cwd, command_env in (
-            ("backend-source", ["sh", "scripts/ci-backend.sh", workdir], 90, FRONTEND, env),
-            ("backend-build", ["go", "build", "-mod=readonly", "-o", server, "./cmd/potampad"],
+        if args.backend_source:
+            source = args.backend_source.resolve()
+            if subprocess.check_output(['git', '-C', source, 'status', '--porcelain', '--untracked-files=no']).strip():
+                raise RuntimeError('Local backend source must have clean tracked files')
+            archive = workdir / 'backend.tar'
+            subprocess.run(['git', '-C', source, 'archive', '--format=tar',
+                            '--output='+str(archive), 'HEAD'], check=True)
+            (workdir / 'backend').mkdir()
+            with tarfile.open(archive) as files:
+                files.extractall(workdir / 'backend', filter='data')
+            print('Local backend snapshot: '+subprocess.check_output(
+                ['git', '-C', source, 'rev-parse', 'HEAD'], text=True).strip(), flush=True)
+        elif run(["sh", "scripts/ci-backend.sh", workdir], workdir / 'backend-source.log',
+                 90, token, cwd=FRONTEND, env=env):
+            return 1
+        if args.backend_source:
+            # Current management pins runtime manifests in the backend registry.
+            # Embed the same generated assets that this Vite instance will serve.
+            if run(['npm', 'run', 'build'], workdir / 'frontend-build.log',
+                   300, token, cwd=FRONTEND, env=env):
+                return 1
+            shutil.copytree(FRONTEND / 'dist', workdir / 'backend/internal/webui/dist', dirs_exist_ok=True)
+        steps = [
+            ("backend-build", ["go", "build", "-mod=readonly", *(['-tags=potampad_web'] if args.backend_source else []), "-o", server, "./cmd/potampad"],
              300, workdir / "backend", env),
             ("migration", [server, "migrate", "up", "--config", "config.toml"], 30, workdir, {}),
-            ("frontend-runtime", ["node", "scripts/build-runtime.mjs"], 180, FRONTEND, env),
-        ):
+        ]
+        if not args.backend_source:
+            steps.append(("frontend-runtime", ["node", "scripts/build-runtime.mjs"], 180, FRONTEND, env))
+        for name, command, timeout, cwd, command_env in steps:
             status = run(command, workdir / f"{name}.log", timeout, token, cwd=cwd, env=command_env)
             if status:
                 return status
@@ -145,7 +170,9 @@ def interrupted(signum, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", nargs="?", choices=("e2e-public", "e2e"), default="e2e-public")
+    parser.add_argument("target", nargs="?", choices=("e2e-smoke", "e2e-public", "e2e-classroom", "e2e"), default="e2e-public")
+    parser.add_argument("--backend-source", type=Path,
+                        help="clean local backend Git checkout; use its committed snapshot instead of downloading the public pin")
     parser.add_argument("--vite-port", type=int, default=0)
     parser.add_argument("--backend-port", type=int, default=0)
     args = parser.parse_args()

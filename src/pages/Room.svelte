@@ -1162,6 +1162,9 @@
           {role}
           canReview={!!room?.rights.can_review}
           onSaved={() => showNotice('Saved')}
+          onEditing={() => {
+            if (noticeStatus === 'Saved') noticeStatus = '';
+          }}
           onAccessLost={() => {
             if (noticeStatus === 'Saved') noticeStatus = '';
           }}

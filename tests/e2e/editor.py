@@ -105,6 +105,8 @@ def check_editor_keys(page):
     expect(lines.first).to_have_js_property("textContent", "replacement")
     page.keyboard.press("Escape")
     page.keyboard.press("Tab")
+    expect(page.get_by_role("link", name="PotamPad source on GitHub (opens in a new tab)")).to_be_focused()
+    page.keyboard.press("Tab")
     expect(page.get_by_label("Syntax language")).to_be_focused()
 
     editor.focus()

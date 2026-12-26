@@ -13,12 +13,14 @@
     role,
     canReview,
     onSaved,
+    onEditing,
     onAccessLost,
   }: {
     alias: string;
     role: Session['role'];
     canReview: boolean;
     onSaved?: () => void;
+    onEditing?: () => void;
     onAccessLost?: () => void;
   } = $props();
   let workspace: ReviewerWorkspace | undefined;
@@ -124,6 +126,7 @@
       return;
     workspace?.edit({});
     editing = field;
+    onEditing?.();
     await tick();
     editorContainer?.querySelector<HTMLElement>('input,textarea')?.focus();
   }
@@ -185,6 +188,14 @@
       return;
     if (!event.relatedTarget) return; // Window focus loss does not implicitly save.
     void save(false);
+  }
+  async function toggleInformation(event: MouseEvent) {
+    if (!details?.open || (!editing && !pendingSave)) return;
+    event.preventDefault();
+    const attempt = ++dismissGeneration;
+    await save(false);
+    if (attempt === dismissGeneration && !editing && details)
+      details.open = false;
   }
 </script>
 
@@ -285,6 +296,7 @@
   >
     <summary
       bind:this={anchor}
+      onclick={(event) => void toggleInformation(event)}
       aria-label="Task information"
       title="Private task information">ⓘ</summary
     >

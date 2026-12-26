@@ -236,6 +236,10 @@
 >
 
 <style>
+  form > label {
+    display: block;
+    margin-bottom: 12px;
+  }
   .relative-date {
     position: relative;
   }

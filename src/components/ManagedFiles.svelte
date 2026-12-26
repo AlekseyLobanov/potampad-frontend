@@ -102,8 +102,8 @@
 <section aria-label={scope === 'groups' ? 'Common files' : 'Personal files'}>
   <h3>{scope === 'groups' ? 'Common files' : 'Personal files'}</h3>
   <p>
-    Limits:50 MiB original/10 MiB stored per file,32 effective files and100 MiB
-    original total per room. Common/personal names must be distinct. Files
+    Limits: 50 MiB original/10 MiB stored per file, 32 effective files and 100
+    MiB original total per room. Common/personal names must be distinct. Files
     freeze after admission or closure.
   </p>
   {#each items as item (item.name)}<p>

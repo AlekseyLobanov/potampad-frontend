@@ -1,0 +1,322 @@
+"""Accepted actions, delayed room lists and reviewer drafts on a disposable DB.
+
+Run with BASE_URL and POTAMPAD_E2E_ADMIN_TOKEN. No production instance: this
+suite creates synthetic groups, extends time limits and closes rooms.
+"""
+import argparse
+import os
+import re
+import time
+from uuid import uuid4
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.environ['BASE_URL'].rstrip('/')
+HEADERS = {'Origin': BASE, 'X-PotamPad-CSRF': '1'}
+
+
+def button(page, name):
+    return page.get_by_role('button', name=name, exact=True)
+
+
+def create(context, kind, body):
+    response = context.request.post(BASE+'/api/v1/manage/'+kind,
+        headers={**HEADERS, 'Idempotency-Key': str(uuid4())}, data=body)
+    assert response.status == 201
+    return response.json()
+
+
+def fixture(browser):
+    context = browser.new_context(viewport={'width': 1280, 'height': 800})
+    assert context.request.post(BASE+'/api/v1/admin/session', headers=HEADERS,
+        data={'token': os.environ['POTAMPAD_E2E_ADMIN_TOKEN']}).status == 200
+    group = create(context, 'groups', {'title': 'Reliability '+uuid4().hex[:8]})
+    room = create(context, 'rooms', {'title': 'Target room', 'group_id': group['id'],
+        'time_limit_ms': 600000})
+    page = context.new_page()
+    page.goto(BASE+'/admin')
+    button(page, 'Room Groups').click()
+    button(page, group['title']).click()
+    expect(page.locator('#admin-groups tbody tr')).to_have_count(1)
+    return context, page, group, room
+
+
+def completed(actions):
+    expect(actions.get_by_role('status')).to_contain_text('completed', timeout=15000)
+
+
+def limit(context, room):
+    response = context.request.get(BASE+'/api/v1/manage/rooms/'+room['id'])
+    assert response.status == 200
+    return response.json()['time_limit_ms']
+
+
+def wait_held(page, held):
+    deadline = time.monotonic()+5
+    while not held:
+        assert time.monotonic() < deadline, 'delayed request was not intercepted'
+        page.wait_for_timeout(10)
+
+
+def accepted_read_failure(browser):
+    for previous_success in (False, True):
+        context, page, _, room = fixture(browser)
+        try:
+            actions = page.get_by_role('region', name='Group actions')
+            apply = button(actions, 'Apply group action')
+            page.locator('#group-action').select_option('extend')
+            actions.get_by_label('Additional minutes').fill('10')
+            posts = []
+            def posted(response):
+                if response.request.method == 'POST' and response.url.endswith('/actions'):
+                    posts.append(response.json()['operation_id'])
+            page.on('response', posted)
+            if previous_success:
+                apply.click(); completed(actions)
+                assert limit(context, room) == 1200000
+            old_count = len(posts)
+            page.route('**/manage/operations/**', lambda route: route.fulfill(status=503, json={}))
+            apply.click()
+            expect(actions.get_by_role('alert')).to_be_visible()
+            expect(apply).to_be_disabled()
+            expect(actions.get_by_role('status')).to_contain_text('accepted', ignore_case=True)
+            expect(actions.get_by_text('Applied', exact=False)).to_have_count(0)
+            expect(button(actions, 'Refresh operation')).to_be_enabled()
+            for width in (320, 390, 1280):
+                page.set_viewport_size({'width': width, 'height': 800})
+                actions.scroll_into_view_if_needed()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+                assert actions.evaluate('(element) => element.scrollWidth <= element.clientWidth+1')
+                if os.environ.get('SCREENSHOT_DIR'):
+                    page.screenshot(path=os.path.join(os.environ['SCREENSHOT_DIR'],
+                        f'accepted-{previous_success}-{width}.png'))
+            # Enter must use the same pending guard as a click.
+            actions.get_by_label('Additional minutes').press('Enter')
+            assert len(posts) == old_count+1
+            page.unroute('**/manage/operations/**')
+            button(actions, 'Refresh operation').click(); completed(actions)
+            assert limit(context, room) == (1800000 if previous_success else 1200000)
+            assert len(posts) == old_count+1
+            expect(apply).to_be_enabled()
+            apply.click(); completed(actions)
+            assert limit(context, room) == (2400000 if previous_success else 1800000)
+            assert len(set(posts)) == old_count+2
+        finally:
+            context.close()
+
+
+def lost_post_response(browser):
+    context, page, _, room = fixture(browser)
+    try:
+        actions = page.get_by_role('region', name='Group actions')
+        page.locator('#group-action').select_option('extend')
+        actions.get_by_label('Additional minutes').fill('10')
+        ids, keys = [], []
+        def lose(route):
+            keys.append(route.request.headers['idempotency-key'])
+            response = route.fetch()
+            assert response.status == 202
+            ids.append(response.json()['operation_id'])
+            if len(ids) == 1: route.abort('failed')
+            else: route.fulfill(response=response)
+        page.route('**/manage/groups/*/actions', lose)
+        button(actions, 'Apply group action').click()
+        expect(actions.get_by_role('alert')).to_be_visible()
+        button(actions, 'Apply group action').click(); completed(actions)
+        assert len(ids) == 2 and ids[0] == ids[1] and keys[0] == keys[1]
+        assert limit(context, room) == 1200000
+    finally:
+        context.close()
+
+
+def delayed_rooms(browser):
+    for outcome in ('success', 'failure', 'switch'):
+        context, page, group, room = fixture(browser)
+        try:
+            other = create(context, 'groups', {'title': 'Other '+uuid4().hex[:8]})
+            create(context, 'rooms', {'group_id': other['id'], 'title': 'Other room'})
+            # Load the new group's button before exercising the old group's request.
+            page.reload(); button(page, 'Room Groups').click(); button(page, group['title']).click()
+            search = page.get_by_label('Search room alias', exact=True)
+            search.fill(room['alias'])
+            button(page.locator('#admin-groups .search').last, 'Search').click()
+            expect(page.locator('#admin-groups tbody tr')).to_have_count(1)
+            held = []
+            intercepted = []
+            def hold(route):
+                if 'sort=activity' in route.request.url and not intercepted:
+                    intercepted.append(True)
+                    response = route.fetch()
+                    held.append((route, response))
+                else: route.continue_()
+            pattern = '**/manage/**/rooms?*'
+            page.route(pattern, hold)
+            activity = page.get_by_role('button', name='Activity', exact=False)
+            activity.click(); wait_held(page, held)
+            actions = page.get_by_role('region', name='Group actions')
+            button(actions, 'Apply group action').click(); completed(actions)
+            if outcome == 'switch':
+                button(page, other['title']).click()
+                expect(page.locator('#admin-groups tbody tr')).to_contain_text('Other room')
+            scroll = page.locator('.admin-layout')
+            before = scroll.evaluate('(element) => element.scrollTop')
+            page.evaluate('window.__focusBefore = document.activeElement')
+            route, response = held.pop()
+            if outcome == 'failure': route.fulfill(status=503, json={})
+            else: route.fulfill(response=response)
+            page.evaluate('() => new Promise(requestAnimationFrame)')
+            rows = page.locator('#admin-groups tbody tr')
+            if outcome == 'switch':
+                expect(rows).to_contain_text('Other room')
+                expect(page.get_by_role('heading', name='Rooms in '+other['title'])).to_be_visible()
+            else:
+                expect(rows).to_contain_text('closed')
+                expect(button(rows, 'End Room')).to_have_count(0)
+                expect(search).to_have_value(room['alias'])
+                assert context.request.get(BASE+'/api/v1/manage/groups/'+group['id']+'/summary').json()['statuses']['closed'] == 1
+            assert page.evaluate('document.activeElement === window.__focusBefore')
+            assert abs(scroll.evaluate('(element) => element.scrollTop')-before) < 3
+            page.unroute(pattern, hold)
+        finally:
+            context.close()
+
+
+def metadata_dismissal(browser):
+    context, admin, _, room = fixture(browser)
+    try:
+        response = context.request.post(BASE+'/api/v1/manage/rooms/'+room['id']+'/reviewer-links', headers=HEADERS)
+        assert response.status == 201
+        url = response.json()['reviewer_url']
+        reviewer = browser.new_context(viewport={'width': 390, 'height': 800})
+        try:
+            page = reviewer.new_page(); page.goto(BASE+url if url.startswith('/') else url)
+            button(page, 'Enter live room').click()
+            page.get_by_label('Display name', exact=True).fill('Reviewer')
+            button(page, 'Join room').click()
+            info = page.get_by_label('Task information', exact=True)
+            card = page.locator('.metadata-popover')
+            saved = page.locator('.room-feedback').get_by_text('Saved', exact=True)
+            patches = []
+            page.on('request', lambda request: patches.append(request)
+                if request.method == 'PATCH' and request.url.endswith('/metadata') else None)
+            for status, field, previous in ((503, 'Notes', 'Title'), (409, 'Title', 'Notes')):
+                info.click(); button(card, 'Edit '+previous.lower()).click()
+                card.get_by_label(previous, exact=True).fill('Saved '+uuid4().hex[:8])
+                button(card, 'Save changes').click(); expect(saved).to_be_visible()
+                button(card, 'Edit '+field.lower()).click()
+                expect(card.get_by_label(field, exact=True)).to_be_visible()
+                # Permit the toast's exit animation, never its two-second expiry.
+                expect(saved).to_have_count(0, timeout=750)
+                draft = 'Retained '+uuid4().hex[:8]
+                card.get_by_label(field, exact=True).fill(draft)
+                def fail(route):
+                    if route.request.method == 'PATCH':
+                        route.fulfill(status=status, json={'error': {'code': 'version_conflict' if status == 409 else 'unavailable'}})
+                    else: route.continue_()
+                page.route('**/metadata', fail)
+                count = len(patches)
+                info.click()
+                expect(card).to_be_visible()
+                expect(card.get_by_label(field, exact=True)).to_have_value(draft)
+                retry = button(card, 'Retry my draft' if status == 409 else 'Retry')
+                expect(retry).to_be_visible()
+                expect(saved).to_have_count(0)
+                assert len(patches) == count+1
+                if os.environ.get('SCREENSHOT_DIR'):
+                    page.screenshot(path=os.path.join(os.environ['SCREENSHOT_DIR'],
+                        f'metadata-{status}.png'))
+                page.unroute('**/metadata', fail)
+                retry.click(); expect(saved).to_be_visible()
+                expect(button(card, 'Edit '+field.lower())).to_contain_text(draft)
+                # Cancel remains a non-writing action, including focusout.
+                button(card, 'Edit '+field.lower()).click()
+                card.get_by_label(field, exact=True).fill('Discarded')
+                count = len(patches)
+                button(card, 'Cancel changes').click()
+                expect(button(card, 'Edit '+field.lower())).to_contain_text(draft)
+                assert len(patches) == count
+                info.click(); expect(card).to_be_hidden()
+
+            # Clearing stale Saved must not erase a separate clipboard notice.
+            page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})")
+            button(page, 'Room actions').click(); button(page, 'Copy link').click()
+            copied = page.locator('.room-feedback').get_by_text('Participant link copied', exact=True)
+            expect(copied).to_be_visible()
+            info.click(); button(card, 'Edit title').click()
+            expect(card.get_by_label('Title', exact=True)).to_be_visible()
+            expect(copied).to_be_visible()
+            button(card, 'Cancel changes').click()
+
+            # A field switch while a real PATCH response is held waits for it.
+            held = []
+            def hold_patch(route):
+                if route.request.method == 'PATCH':
+                    held.append((route, route.fetch()))
+                else: route.continue_()
+            page.route('**/metadata', hold_patch)
+            button(card, 'Edit title').click()
+            changed = 'Delayed '+uuid4().hex[:8]
+            card.get_by_label('Title', exact=True).fill(changed)
+            count = len(patches)
+            button(card, 'Edit notes').click(); wait_held(page, held)
+            route, response = held.pop(); route.fulfill(response=response)
+            expect(card.get_by_label('Notes', exact=True)).to_be_focused()
+            expect(button(card, 'Edit title')).to_contain_text(changed)
+            expect(saved).to_have_count(0, timeout=750)
+            assert len(patches) == count+1
+            page.unroute('**/metadata', hold_patch)
+            card.get_by_label('Notes', exact=True).fill('Saved with checkmark')
+            button(card, 'Save changes').click(); expect(saved).to_be_visible()
+            assert len(patches) == count+2
+        finally:
+            reviewer.close()
+    finally:
+        context.close()
+
+
+def layouts(browser):
+    context, page, _, _ = fixture(browser)
+    try:
+        summary = page.locator('#admin-groups .admin-note').filter(has_text=re.compile(r'^1 room'))
+        expect(summary).to_contain_text(re.compile(r'^1 room(?:\s|$)'))
+        button(page, 'Manage room').click()
+        dialog = page.get_by_role('dialog', name='Manage room', exact=True)
+        dialog.get_by_label('Change window', exact=True).check()
+        for width in (320, 390, 1280):
+            page.set_viewport_size({'width': width, 'height': 800})
+            window_label = dialog.get_by_label('Change window', exact=True).evaluate(
+                '(element) => element.closest("label").getBoundingClientRect().bottom')
+            begin_label = dialog.get_by_label('Window begins', exact=True).evaluate(
+                '(element) => element.closest("label").getBoundingClientRect().top')
+            assert begin_label-window_label >= 8
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+            if os.environ.get('SCREENSHOT_DIR'):
+                page.screenshot(path=os.path.join(os.environ['SCREENSHOT_DIR'], f'window-{width}.png'))
+        button(dialog, 'Close').click()
+        actions = page.get_by_role('region', name='Group actions')
+        button(actions, 'Apply group action').click(); completed(actions)
+        expect(summary).to_contain_text('Closed: 1')
+        expect(summary).to_contain_text('Ended by administrator: 1')
+        for width in (320, 390, 1280):
+            page.set_viewport_size({'width': width, 'height': 800})
+            summary.scroll_into_view_if_needed()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth+1')
+            if os.environ.get('SCREENSHOT_DIR'):
+                page.screenshot(path=os.path.join(os.environ['SCREENSHOT_DIR'], f'summary-{width}.png'))
+    finally:
+        context.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--case', choices=('all', 'actions', 'refresh', 'metadata', 'layout'), default='all')
+    selected = parser.parse_args().case
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response),
+                              ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts)):
+                if selected in ('all', name):
+                    run(browser)
+                    print(run.__name__+' PASS', flush=True)
+        finally:
+            browser.close()

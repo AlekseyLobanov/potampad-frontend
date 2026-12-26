@@ -5,6 +5,7 @@ Room Groups and managed reviewer links. This test creates synthetic rooms.
 """
 
 import os
+import time
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -17,6 +18,13 @@ HEADERS = {'Origin': BASE, 'X-PotamPad-CSRF': '1'}
 
 def button(page, name):
     return page.get_by_role('button', name=name, exact=True)
+
+
+def wait_held(page, held):
+    deadline = time.monotonic() + 5
+    while not held:
+        assert time.monotonic() < deadline, 'delayed request was not intercepted'
+        page.wait_for_timeout(10)
 
 
 def create(context, resource, data):
@@ -50,7 +58,7 @@ def assert_sort_keeps_position(page):
     activity.click()
     expect(activity).to_be_focused()
     expect(rows).to_have_count(50)
-    assert held
+    wait_held(page, held)
     assert abs(scroll.evaluate('(element) => element.scrollTop') - before) < 3
     held.pop().continue_()
     expect(page.locator('#admin-groups th[aria-sort=ascending]')).to_contain_text('Activity')
@@ -59,6 +67,7 @@ def assert_sort_keeps_position(page):
 
     activity.click()
     expect(rows).to_have_count(50)
+    wait_held(page, held)
     held.pop().fulfill(status=503, json={})
     expect(page.get_by_text('The request could not be completed. Try again.', exact=True)).to_be_visible()
     expect(page.locator('#admin-groups th[aria-sort=ascending]')).to_contain_text('Activity')
@@ -151,10 +160,9 @@ def assert_reviewer_card(browser, url):
     toast = page.locator('.room-feedback').get_by_text('Saved', exact=True)
     expect(toast).to_be_visible()
     assert len(patches) == 1
-    expect(toast).to_have_count(0, timeout=3500)
-
     info.click()
     button(card, 'Edit notes').click()
+    expect(toast).to_have_count(0, timeout=750)
     card.get_by_label('Notes', exact=True).fill('Keep this draft')
 
     def fail_patch(route):
@@ -216,5 +224,6 @@ with sync_playwright() as pw:
     with page.expect_response(lambda response: response.url.endswith('/actions') and response.request.method == 'POST') as accepted:
         button(actions, 'Apply group action').click()
     assert accepted.value.ok
+    expect(actions.get_by_role('status')).to_contain_text('completed', timeout=15000)
     browser.close()
     print('Room Group sort, invite, group action and reviewer card regressions passed')

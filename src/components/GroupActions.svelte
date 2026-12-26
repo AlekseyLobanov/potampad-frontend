@@ -27,11 +27,13 @@
     busy = $state(false),
     polling = $state(false),
     error = $state(''),
+    operationId = $state<string>(),
     operation = $state<Operation>(),
     cursor = $state<string>(),
     pages = $state<Operation['items']>([]);
   const pending = $derived(
-    !!operation && !['completed', 'failed'].includes(operation.state),
+    !!operationId &&
+      (!operation || !['completed', 'failed'].includes(operation.state)),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -49,6 +51,7 @@
   async function poll(op: string, more = false) {
     if (polling) return;
     polling = true;
+    error = '';
     const stamp = ++generation;
     try {
       if (more) await monitor.more(op);
@@ -95,6 +98,10 @@
       busy = true;
       const accepted = await attempt.submit(input);
       if (lifetime.signal.aborted) return;
+      operationId = accepted.operation_id;
+      operation = undefined;
+      pages = [];
+      cursor = undefined;
       attempt.reset();
       monitor.reset();
       clearTimeout(timer);
@@ -147,13 +154,17 @@
       >Apply group action</button
     >
   </form>
-  {#if operation}<p role="status">
-      {operation.state}: {operation.counters.total} rooms, {operation.counters
-        .pending} pending, {operation.counters.succeeded} succeeded, {operation
-        .counters.skipped} skipped, {operation.counters.conflict} conflicts, {operation
-        .counters.stopped} stopped.
-    </p>
-    <p>Each poll shows current results; pages may observe later progress.</p>
+  {#if operationId}{#if operation}<p role="status">
+        {operation.state}: {operation.counters.total} rooms, {operation.counters
+          .pending} pending, {operation.counters.succeeded} succeeded, {operation
+          .counters.skipped} skipped, {operation.counters.conflict} conflicts, {operation
+          .counters.stopped} stopped.
+      </p>
+      <p>Each poll shows current results; pages may observe later progress.</p>
+    {:else}<p role="status">
+        Operation accepted. Refresh its status to read the outcome before
+        starting another action.
+      </p>{/if}
     {#each pages as item (item.room_id)}<p>
         <code>{item.room_id}</code>: {item.status}
         {item.code
@@ -176,13 +187,13 @@
         disabled={polling}
         onclick={() => {
           clearTimeout(timer);
-          void poll(operation!.operation_id, true);
+          void poll(operationId!, true);
         }}>More outcomes</button
       >{/if}<button
       disabled={polling}
       onclick={() => {
         clearTimeout(timer);
-        void poll(operation!.operation_id);
+        void poll(operationId!);
       }}>Refresh operation</button
     >{/if}{#if error}<p role="alert">{error}</p>{/if}
 </section>
