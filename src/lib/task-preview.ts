@@ -108,6 +108,10 @@ export class LocalTaskRun {
               }),
             },
           );
+          if (response.status === 409)
+            throw new Error(
+              'Task or files changed. Reset to load the latest task.',
+            );
           if ([401, 403, 404, 410].includes(response.status))
             throw new ApiError(
               response.status,
@@ -132,7 +136,7 @@ export class LocalTaskRun {
       signal.throwIfAborted();
       this.prepared = prepared;
       if (runtime.language === 'python')
-        await prepared.mount(await cache.load(signal), signal);
+        await prepared.mount(await cache.load(preparation), preparation);
       signal.throwIfAborted();
       await readTaskPreview(this.alias, this.grant, signal).then((latest) => {
         if (JSON.stringify(latest) !== JSON.stringify(current))
