@@ -32,6 +32,8 @@
   let createError = $state('');
   let loading = $state(true);
   let creating = $state(false);
+  let verifying = $state(false);
+  let createOperation: AbortController | undefined;
   const lifetime = new AbortController();
   const canCreate = $derived(
     caps?.room_operations_available === true &&
@@ -93,23 +95,37 @@
       return;
     }
     creating = true;
+    const operation = new AbortController();
+    createOperation = operation;
+    const cancel = () => operation.abort();
+    lifetime.signal.addEventListener('abort', cancel, { once: true });
     createError = '';
     try {
       const room = await createRoom(
         roomAlias,
         displayName.trim(),
-        lifetime.signal,
+        operation.signal,
+        (value) => {
+          if (!lifetime.signal.aborted) verifying = value;
+        },
       );
       if (!lifetime.signal.aborted) {
         rememberDisplayName(room.session.display_name);
         onCreated(room);
       }
     } catch (error) {
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || operation.signal.aborted) return;
       if (error instanceof ApiError && error.code === 'alias_taken')
         createError = roomAlias
           ? 'This room alias is already in use. Choose another alias.'
           : 'A room alias could not be generated. Try again.';
+      else if (
+        error instanceof ApiError &&
+        (error.code === 'proof_expired' || error.code === 'invalid_proof')
+      )
+        createError = error.message;
+      else if (error instanceof ApiError && error.status === 429)
+        createError = `Please try again in ${Math.max(1, Math.ceil((error.retryAfterMs ?? 1000) / 1000))} seconds.`;
       else if (error instanceof ApiError && error.status === 403) {
         createError = 'Public room creation is disabled.';
         caps = { ...caps, public_creation_enabled: false };
@@ -117,6 +133,9 @@
         createError = error.message;
       else createError = 'The room could not be created.';
     } finally {
+      lifetime.signal.removeEventListener('abort', cancel);
+      createOperation = undefined;
+      verifying = false;
       creating = false;
     }
   }
@@ -191,9 +210,13 @@
           </p>
         {/if}
         <button class="wide" type="submit" disabled={!canSubmit}
-          >{creating ? 'Creating…' : 'Create room'}
+          >{verifying ? 'Verifying…' : creating ? 'Creating…' : 'Create room'}
           <span aria-hidden="true">→</span></button
         >
+        {#if verifying}<button
+            type="button"
+            onclick={() => createOperation?.abort()}>Cancel verification</button
+          >{/if}
       </form>
       {#if createError}
         <p class="error" role="alert">{createError}</p>

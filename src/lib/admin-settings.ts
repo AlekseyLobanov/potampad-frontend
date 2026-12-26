@@ -30,7 +30,123 @@ export function readPreload(settings: Settings): PreloadPolicy {
   };
 }
 
+export const requestScopes = [
+  { key: 'create', label: 'Create rooms' },
+  { key: 'join', label: 'Join rooms' },
+  { key: 'reviewer', label: 'Reviewer access' },
+  { key: 'reviewer_link', label: 'Reviewer links' },
+  { key: 'admin_login', label: 'Admin login' },
+  { key: 'api_auth', label: 'API authentication' },
+  { key: 'telemetry', label: 'Telemetry' },
+  { key: 'execution', label: 'Start execution' },
+  { key: 'execution_terminal', label: 'Execution completion' },
+  { key: 'challenge', label: 'Request verification' },
+  { key: 'verify', label: 'Submit verification' },
+];
+
+export const settingsSections = [
+  {
+    key: 'access',
+    label: 'Creation and access',
+    groups: ['creation', 'reviewer'],
+    advanced: [],
+  },
+  {
+    key: 'rooms',
+    label: 'Rooms',
+    groups: ['room_defaults'],
+    advanced: ['room_defaults.sync', 'room_defaults.presence'],
+  },
+  {
+    key: 'execution',
+    label: 'Code execution',
+    groups: ['code_execution'],
+    advanced: [],
+  },
+  {
+    key: 'history',
+    label: 'History and analytics',
+    groups: ['tracking', 'room_defaults.history'],
+    advanced: ['room_defaults.analytics'],
+  },
+  {
+    key: 'protection',
+    label: 'Protection',
+    groups: ['protection.pow'],
+    advanced: ['protection', 'protection.limits'],
+  },
+];
+
+export function settingsSection(group: string) {
+  return settingsSections.find((section) =>
+    [...section.groups, ...section.advanced].includes(group),
+  )!;
+}
+
+export interface SettingIssue {
+  field: string;
+  message: string;
+  hint: string;
+}
+
+export function settingIssues(details: unknown): SettingIssue[] {
+  if (
+    !details ||
+    typeof details !== 'object' ||
+    !('issues' in details) ||
+    !Array.isArray(details.issues)
+  )
+    return [];
+  return details.issues.filter(
+    (issue): issue is SettingIssue =>
+      issue &&
+      typeof issue === 'object' &&
+      typeof issue.field === 'string' &&
+      typeof issue.message === 'string' &&
+      typeof issue.hint === 'string',
+  );
+}
+
 export const settingsGroups = [
+  {
+    key: 'protection',
+    label: 'Server protection',
+    fields: [
+      ['tracker_capacity', 'Tracked identities / issued verifications'],
+      ['coarse_multiplier', 'Early IP budget multiplier'],
+      ['idle_ttl', 'Idle identity retention (ms)'],
+    ],
+  },
+  {
+    key: 'protection.pow',
+    label: 'Verification',
+    fields: [
+      ['create_enabled', 'Require verification to create rooms'],
+      ['export_enabled', 'Require verification to export history'],
+      ['create_cost', 'Creation work factor'],
+      ['export_cost', 'Export work factor'],
+      ['ttl', 'Verification lifetime (ms)'],
+      ['max_concurrent', 'Concurrent server verifications'],
+    ],
+  },
+  {
+    key: 'protection.limits',
+    label: 'Request budgets',
+    fields: requestScopes.flatMap(
+      ({ key, label }) =>
+        [
+          [`${key}.per_minute`, `${label}: requests per minute`],
+          [`${key}.burst`, `${label}: burst requests`],
+        ] as const,
+    ),
+  },
+  {
+    key: 'tracking',
+    label: 'Participant context',
+    fields: [
+      ['context_tracking_enabled', 'Track tab visibility and connection loss'],
+    ],
+  },
   {
     key: 'code_execution',
     label: 'Code execution',
@@ -77,6 +193,7 @@ export const settingsGroups = [
     key: 'room_defaults.history',
     label: 'History',
     fields: [
+      ['refresh_interval', 'History and timeline refresh interval (ms)'],
       ['snapshot_every_revisions', 'Snapshot interval (revisions)'],
       ['group_pause', 'History group pause X (ms)'],
       ['group_max_age', 'History group maximum Y (ms)'],
@@ -111,7 +228,11 @@ export const settingsGroups = [
 ] satisfies SettingsGroup[];
 
 export const settingFields = settingsGroups.flatMap(({ key: group, fields }) =>
-  fields.map(([name, label]) => ({ group, key: `${group}.${name}`, label })),
+  fields.map(([name, label]) => ({
+    group,
+    key: group === 'tracking' ? name : `${group}.${name}`,
+    label,
+  })),
 );
 
 export function sameSetting(left: SettingValue, right: SettingValue): boolean {
@@ -149,5 +270,18 @@ export function savedSettings(settings: Settings, includeEqual = false) {
       settings.sources[key] === 'admin' &&
       (includeEqual ||
         !sameSetting(settings.values[key], settings.base_values[key])),
+  );
+}
+
+export function invalidSettingNumber(
+  key: string,
+  value: SettingValue | null,
+): boolean {
+  return (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) ||
+      (!key.endsWith('_ratio') &&
+        !key.endsWith('.per_minute') &&
+        !Number.isSafeInteger(value)))
   );
 }

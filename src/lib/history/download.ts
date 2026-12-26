@@ -1,4 +1,5 @@
 import { request, roomEndpoint } from '../api';
+import type { VerificationProgress } from '../protection';
 import { languageFilename } from '../editor/languages';
 import { normalizeAlias, roomPath } from '../route';
 
@@ -47,11 +48,14 @@ interface Archive extends Record<string, unknown> {
 export async function exportHistory(
   alias: string,
   signal?: AbortSignal,
+  progress?: VerificationProgress,
 ): Promise<void> {
   signal?.throwIfAborted();
+  const { proofHeaders } = await import('../protection');
+  const headers = await proofHeaders('export', alias, signal, progress);
   const archive = await request<Archive>(
     `${roomEndpoint(alias)}/history/export`,
-    { signal },
+    { signal, headers },
   );
   signal?.throwIfAborted();
   if (

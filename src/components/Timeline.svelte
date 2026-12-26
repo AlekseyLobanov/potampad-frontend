@@ -5,6 +5,7 @@
     formatInterviewElapsed,
     timelineContextTracks,
     timelineBounds,
+    timelineAxisTicks,
     timelineTooltipPosition,
     type InterviewClock,
     type TimelineData,
@@ -31,6 +32,7 @@
     showSeek,
     clock,
     addNote,
+    live = false,
   }: {
     data?: TimelineData;
     runs?: readonly HistoryRun[];
@@ -43,6 +45,7 @@
     showSeek: boolean;
     clock?: InterviewClock;
     addNote?: () => void;
+    live?: boolean;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -58,11 +61,23 @@
     above: boolean;
   }>();
   let timer: ReturnType<typeof setTimeout>;
+  let clockTick = $state(0);
+  // Current room status must not extend an earlier, pinned review cut.
+  const closedAt = $derived(
+    data && clock && data.through_event_seq >= clock.status.through_event_seq
+      ? (clock.status.closed_at ?? undefined)
+      : undefined,
+  );
   const bounds = $derived(
     timelineBounds(
       data?.range_start_at ?? null,
       data?.range_end_at ?? null,
       notes,
+      intervals,
+      live && clock
+        ? Date.parse(clock.status.closed_at ?? clock.status.server_now)
+        : undefined,
+      closedAt,
     ),
   );
   const first = $derived(bounds.first);
@@ -93,7 +108,7 @@
     minute: '2-digit',
     second: '2-digit',
   });
-  let clockTick = $state(0);
+  let graphWidth = $state(0);
   onMount(() => {
     const interval = setInterval(() => (clockTick = performance.now()), 250);
     return () => clearInterval(interval);
@@ -152,6 +167,7 @@
     }
     return result;
   });
+  const axisTicks = $derived(timelineAxisTicks(ticks, first, last, graphWidth));
   const sizePath = $derived(
     data?.size
       .map((point, index) => {
@@ -244,7 +260,9 @@
             <dt>Named bar</dt>
             <dd>Participant context</dd>
             <dt>Dashed outline</dt>
-            <dd>Room connection lost</dd>
+            <dd>
+              Room connection lost; overrides browser context for the same tab
+            </dd>
           </dl>
         </div>
       {/if}
@@ -284,7 +302,11 @@
     >
   </div>
   {#if data && Number.isFinite(first)}
-    <div class="graph" style:--context-rows={contextTracks.length}>
+    <div
+      class="graph"
+      bind:clientWidth={graphWidth}
+      style:--context-rows={contextTracks.length}
+    >
       <svg
         viewBox="0 0 100 44"
         preserveAspectRatio="none"
@@ -356,7 +378,7 @@
       >
         {#each contextTracks as [key, track] (key)}
           <div class="context-row">
-            {#each track as { interval, start, end } (interval.id)}
+            {#each track as { interval, start, end } (`${interval.id}:${start}`)}
               {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)}`}
               <button
                 type="button"
@@ -414,7 +436,7 @@
     {/if}
     <div class="axis">
       <time>{time.format(first)}</time>
-      {#each ticks.filter((tick) => tick.bold).slice(0, 9) as tick (tick.at)}
+      {#each axisTicks as tick (tick.at)}
         <time class="internal" style:left={`${x(tick.at)}%`}
           >{time.format(tick.at)}</time
         >
@@ -702,9 +724,6 @@
   @media (max-width: 550px) {
     .marker-scroll {
       max-height: 38px;
-    }
-    .internal {
-      display: none;
     }
   }
 </style>

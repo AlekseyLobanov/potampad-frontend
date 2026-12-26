@@ -1211,6 +1211,7 @@
           <Timeline
             data={reviewTimeline}
             clock={reviewClock}
+            live={review.kind === 'live' && room.room.status === 'open'}
             addNote={role === 'reviewer' &&
             room.room.status === 'open' &&
             review.kind === 'live'
@@ -1511,6 +1512,7 @@
       {#if room.rights.can_review && reviewOpen}
         <ReviewPanel
           {alias}
+          refreshIntervalMS={room.settings.history!.refresh_interval_ms}
           {reviewReset}
           {atFinal}
           {noteFocus}

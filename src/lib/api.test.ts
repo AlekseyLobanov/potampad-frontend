@@ -46,3 +46,31 @@ it.each([
   expect(failure).toMatchObject({ status: 429, code: 'rate_limited' });
   expect((failure as ApiError).retryAfterMs).toBe(retryAfterMs);
 });
+
+it('preserves structured validation issues for forms', async () => {
+  const issues = [
+    {
+      field: 'protection.pow.create_enabled',
+      message: 'A secret is required.',
+      hint: 'Configure secret_file and restart.',
+    },
+  ];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            code: 'invalid_request',
+            message: 'Review settings.',
+            details: { issues },
+          },
+        },
+        { status: 400 },
+      ),
+    ),
+  );
+  await expect(request('/admin/settings')).rejects.toMatchObject({
+    details: { issues },
+  });
+});

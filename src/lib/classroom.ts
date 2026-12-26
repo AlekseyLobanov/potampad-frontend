@@ -74,6 +74,7 @@ function publicPolicy(settings: RoomPolicy): RoomPolicy {
   };
   if (settings.history)
     policy.history = pick(settings.history, [
+      'refresh_interval_ms',
       'snapshot_every_revisions',
       'group_pause_ms',
       'group_max_age_ms',

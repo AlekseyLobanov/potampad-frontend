@@ -143,3 +143,193 @@ it('gives each participant and signal a track and clips intervals to the chart',
   ]);
   expect(timelineContextTracks([interval], NaN, last)).toEqual([]);
 });
+
+it('includes context before the first edit and after the last edit without requiring another edit', () => {
+  const interval: ContextInterval = {
+    id: 'loss',
+    participant_id: 'p',
+    display_name: 'Candidate',
+    kind: 'room_connection_lost',
+    source: 'server',
+    observed_at: '2026-12-22T13:02:00Z',
+    started_at: '2026-12-22T13:02:00Z',
+    ended_at: null,
+    finished: false,
+    review_seq: 1,
+  };
+  const live = timelineBounds(
+    '2026-12-22T13:00:00Z',
+    '2026-12-22T13:01:00Z',
+    [],
+    [interval],
+    Date.parse('2026-12-22T13:03:00Z'),
+  );
+  expect(live.last).toBe(Date.parse('2026-12-22T13:03:00Z'));
+  expect(timelineContextTracks([interval], live.first, live.last)).toHaveLength(
+    1,
+  );
+  const historical = timelineBounds(null, null, [], [interval]);
+  expect(historical).toEqual({
+    first: Date.parse(interval.started_at!),
+    last: Date.parse(interval.started_at!),
+  });
+  const ended = {
+    ...interval,
+    finished: true,
+    ended_at: '2026-12-22T13:02:30Z',
+  };
+  expect(
+    timelineBounds(null, null, [], [ended], Date.parse('2026-12-22T14:00:00Z'))
+      .last,
+  ).toBe(Date.parse(ended.ended_at));
+});
+
+it('distributes readable axis labels across the complete 174-minute range', async () => {
+  const { timelineAxisTicks } = await import('./timeline');
+  const first = Date.parse('2026-12-22T11:16:00Z');
+  const last = first + 174 * 60_000;
+  const ticks = Array.from({ length: 34 }, (_, i) => ({
+    at: first + (i + 1) * 300_000,
+    bold: (i + 1) % 2 === 0,
+  }));
+  const labels = timelineAxisTicks(ticks, first, last, 1200);
+  expect(labels.at(-1)!.at).toBeGreaterThan(first + 150 * 60_000);
+  for (const width of [320, 600, 1200]) {
+    const positions = [
+      first,
+      ...timelineAxisTicks(ticks, first, last, width).map((t) => t.at),
+      last,
+    ];
+    expect(
+      positions.every(
+        (at, i) =>
+          i === 0 ||
+          ((at - positions[i - 1]) / (last - first)) * width * 0.96 >= 60,
+      ),
+    ).toBe(true);
+  }
+});
+
+const contextFixture: ContextInterval = {
+  id: 'blur',
+  participant_id: 'p',
+  display_name: 'Candidate',
+  kind: 'window_unfocused',
+  source: 'browser',
+  observed_at: '2026-01-01T13:57:12Z',
+  started_at: '2026-01-01T13:57:12Z',
+  ended_at: null,
+  finished: false,
+  review_seq: 1,
+};
+
+it('keeps ongoing context widths at the recorded End Room boundary', () => {
+  const closedAt = '2026-01-01T13:58:02Z';
+  const first = '2026-01-01T13:55:43Z';
+  const lastEdit = '2026-01-01T13:56:40Z';
+  const closed = { ...contextFixture, finished: true, ended_at: closedAt };
+  const before = timelineBounds(
+    first,
+    lastEdit,
+    [],
+    [contextFixture],
+    Date.parse(closedAt),
+  );
+  const after = timelineBounds(
+    first,
+    lastEdit,
+    [],
+    [closed],
+    undefined,
+    closedAt,
+  );
+  expect(after).toEqual(before);
+  expect(
+    timelineContextTracks([closed], after.first, after.last)[0][1][0].end,
+  ).toBe(Date.parse(closedAt));
+  const ended = { ...closed, ended_at: '2026-01-01T13:57:20Z' };
+  expect(
+    timelineContextTracks([ended], after.first, after.last)[0][1][0].end,
+  ).toBe(Date.parse(ended.ended_at));
+});
+
+it('shows connection loss instead of overlapping browser context and resumes context after recovery', () => {
+  const first = Date.parse(contextFixture.started_at!);
+  const last = first + 60_000;
+  const loss = {
+    ...contextFixture,
+    id: 'loss',
+    kind: 'room_connection_lost' as const,
+    source: 'server' as const,
+    started_at: new Date(first + 1000).toISOString(),
+    ended_at: new Date(first + 40_000).toISOString(),
+    finished: true,
+  };
+  const tracks = timelineContextTracks(
+    [
+      contextFixture,
+      loss,
+      { ...contextFixture, id: 'hidden', kind: 'page_hidden' },
+      { ...contextFixture, id: 'other', participant_id: 'other' },
+    ],
+    first,
+    last,
+  );
+  const ranges = (key: string) =>
+    tracks
+      .find(([k]) => k === key)![1]
+      .map(({ start, end }) => [start - first, end - first]);
+  expect(ranges('p:window_unfocused')).toEqual([
+    [0, 1000],
+    [40_000, 60_000],
+  ]);
+  expect(ranges('p:page_hidden')).toEqual([
+    [0, 1000],
+    [40_000, 60_000],
+  ]);
+  expect(ranges('p:room_connection_lost')).toEqual([[1000, 40_000]]);
+  expect(ranges('other:window_unfocused')).toEqual([[0, 60_000]]);
+  expect(contextFixture.ended_at).toBeNull();
+  const ongoing = { ...loss, ended_at: null, finished: false };
+  const covered = {
+    ...contextFixture,
+    started_at: new Date(first + 2000).toISOString(),
+  };
+  expect(
+    timelineContextTracks([covered, ongoing], first, last).map(([key]) => key),
+  ).toEqual(['p:room_connection_lost']);
+});
+
+it('does not hide a new connected tab behind a previous tab’s connection loss', () => {
+  const first = Date.parse(contextFixture.started_at!);
+  const last = first + 60_000;
+  const old = { ...contextFixture, client_id: 'old' };
+  const rejoined = { ...contextFixture, id: 'rejoined', client_id: 'new' };
+  const loss = {
+    ...old,
+    id: 'loss',
+    kind: 'room_connection_lost' as const,
+    source: 'server' as const,
+  };
+  const tracks = timelineContextTracks([old, rejoined, loss], first, last);
+  expect(
+    tracks
+      .find(([key]) => key === 'p:window_unfocused')![1]
+      .map(({ interval }) => interval.id),
+  ).toEqual(['rejoined']);
+});
+
+it('does not extend an earlier uncertain browser finish to room closure', () => {
+  const closedAt = '2026-01-01T14:00:00Z';
+  const finished = { ...contextFixture, finished: true };
+  const bounds = timelineBounds(
+    null,
+    null,
+    [],
+    [finished],
+    undefined,
+    closedAt,
+  );
+  const tracks = timelineContextTracks([finished], bounds.first, bounds.last);
+  expect(tracks[0][1][0].end).toBe(Date.parse(finished.started_at!));
+});
