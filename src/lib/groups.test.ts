@@ -189,6 +189,20 @@ describe('group management available contracts', () => {
     expect(fetch.mock.calls[1][0]).toBe('/api/v1/manage/rooms/room%2Fid/close');
     expect(fetch.mock.calls[1][1].method).toBe('POST');
   });
+  it('passes the sort mode to each managed room page', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(Response.json({ items: [], next_cursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const signal = new AbortController().signal;
+    await managedRooms('', 'page', signal, 'group-id', {
+      sort: 'activity',
+      direction: 'desc',
+    });
+    expect(fetch.mock.calls[0][0]).toBe(
+      '/api/v1/manage/groups/group-id/rooms?limit=50&cursor=page&sort=activity&direction=desc',
+    );
+  });
   it('drops reviewer addresses on close or disposal and rejects late results', () => {
     const address = new ReviewerAddress();
     const old = address.begin();

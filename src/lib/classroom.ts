@@ -382,10 +382,20 @@ export interface Admission {
   revoked_at: string | null;
 }
 
+export type ManagedRoomSortField = 'title' | 'status' | 'activity';
+export interface ManagedRoomSort {
+  sort: ManagedRoomSortField;
+  direction: 'asc' | 'desc';
+}
 const managedRoom = (id: string) => `/manage/rooms/${encodeURIComponent(id)}`;
 const managedGroup = (id: string) => `/manage/groups/${encodeURIComponent(id)}`;
-const pageQuery = (cursor?: string) =>
-  cursor ? `?${new URLSearchParams({ cursor })}` : '';
+const pageQuery = (cursor?: string, sort?: ManagedRoomSort) => {
+  const params = new URLSearchParams({
+    ...(cursor ? { cursor } : {}),
+    ...sort,
+  });
+  return params.size ? `?${params}` : '';
+};
 
 export function createGroup(
   input: GroupInput,
@@ -426,8 +436,11 @@ export function groupRooms(
   id: string,
   signal: AbortSignal,
   cursor?: string,
+  sort?: ManagedRoomSort,
 ): Promise<ClassroomPage<ManagedRoom>> {
-  return request(`${managedGroup(id)}/rooms${pageQuery(cursor)}`, { signal });
+  return request(`${managedGroup(id)}/rooms${pageQuery(cursor, sort)}`, {
+    signal,
+  });
 }
 export function groupSummary(
   id: string,
@@ -450,8 +463,9 @@ export function createManagedRoom(
 export function listManagedRooms(
   signal: AbortSignal,
   cursor?: string,
+  sort?: ManagedRoomSort,
 ): Promise<ClassroomPage<ManagedRoom>> {
-  return request(`/manage/rooms${pageQuery(cursor)}`, { signal });
+  return request(`/manage/rooms${pageQuery(cursor, sort)}`, { signal });
 }
 export function getManagedRoom(
   id: string,

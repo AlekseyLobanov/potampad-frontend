@@ -1,5 +1,10 @@
 import { request } from './api';
-import type { ClassroomPage, ManagedRoom, ManagedRoomInput } from './classroom';
+import type {
+  ClassroomPage,
+  ManagedRoom,
+  ManagedRoomInput,
+  ManagedRoomSort,
+} from './classroom';
 
 export interface CreationPolicy {
   languages: string[];
@@ -260,11 +265,13 @@ export function managedRooms(
   cursor: string | undefined,
   signal: AbortSignal,
   group?: string,
+  sort?: ManagedRoomSort,
 ): Promise<ClassroomPage<ManagedRoom>> {
   const params = new URLSearchParams({
     limit: '50',
     ...(query ? { alias: query } : {}),
     ...(cursor ? { cursor } : {}),
+    ...sort,
   });
   return request(
     `/manage/${group ? `groups/${encodeURIComponent(group)}/rooms` : 'rooms'}?${params}`,

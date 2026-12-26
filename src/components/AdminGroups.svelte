@@ -23,6 +23,8 @@
     issueManagedReviewerLink,
     type ClassroomGroup,
     type ManagedRoom,
+    type ManagedRoomSort,
+    type ManagedRoomSortField,
     type GroupInput,
   } from '../lib/classroom';
   import {
@@ -45,6 +47,7 @@
   const groupPages = new ManagementPages<ClassroomGroup>((_, cursor, signal) =>
     managedGroups(cursor, signal),
   );
+  let sort = $state.raw<ManagedRoomSort>();
   let roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
     managedRooms(query, cursor, signal),
   );
@@ -211,13 +214,28 @@
     expiryDraft = group?.expires_at ?? '';
     void refreshSummary();
     roomSearch = '';
+    resetRoomPages();
+  }
+  function resetRoomPages() {
+    roomPages.dispose();
+    const group = expanded?.id;
+    const mode = sort;
     roomPages = new ManagementPages<ManagedRoom>((query, cursor, signal) =>
-      managedRooms(query, cursor, signal, group?.id),
+      managedRooms(query, cursor, signal, group, mode),
     );
     rooms = roomPages.page;
     loadingRooms = false;
     void loadRooms();
   }
+  function changeSort(field: ManagedRoomSortField) {
+    sort = {
+      sort: field,
+      direction:
+        sort?.sort === field && sort.direction === 'asc' ? 'desc' : 'asc',
+    };
+    resetRoomPages();
+  }
+
   async function submitGroup(event: SubmitEvent) {
     event.preventDefault();
     if (busy) return;
@@ -386,6 +404,29 @@
   }
 </script>
 
+{#snippet sortHeading(field: ManagedRoomSortField, label: string)}
+  {@const direction = sort?.sort === field ? sort.direction : undefined}
+  <th
+    scope="col"
+    aria-sort={direction === 'asc'
+      ? 'ascending'
+      : direction === 'desc'
+        ? 'descending'
+        : undefined}
+  >
+    <button
+      class="sort-heading"
+      type="button"
+      disabled={busy}
+      onclick={() => changeSort(field)}
+    >
+      {label}
+      <span aria-hidden="true"
+        >{direction === 'asc' ? '↑' : direction === 'desc' ? '↓' : '↕'}</span
+      >
+    </button>
+  </th>
+{/snippet}
 <section class="admin-card" aria-label="Classroom groups">
   <div class="admin-card-head">
     <h2>Groups</h2>
@@ -519,8 +560,13 @@
     <table>
       <thead
         ><tr
-          ><th>Title / alias</th><th>Status</th><th>Seats</th><th>Deadline</th
-          ><th>Activity</th><th>Actions</th></tr
+          >{@render sortHeading('title', 'Title / alias')}{@render sortHeading(
+            'status',
+            'Status',
+          )}<th>Seats</th><th>Deadline</th>{@render sortHeading(
+            'activity',
+            'Activity',
+          )}<th>Actions</th></tr
         ></thead
       ><tbody>
         {#each rooms.items as room (room.id)}<tr
@@ -681,6 +727,15 @@
   >{/if}
 
 <style>
+  .sort-heading {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+
   .admin-card {
     margin-bottom: 20px;
   }
