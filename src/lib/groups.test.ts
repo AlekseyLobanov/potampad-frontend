@@ -221,6 +221,21 @@ describe('group management available contracts', () => {
       relativeTime('2027-01-15T06:00:00Z', Date.parse('2027-01-15T07:00:00Z')),
     ).toBe('1 hour ago');
   });
+  it('rejects a missing DST hour and preserves seconds in local time', async () => {
+    const { localDateInput } = await import('./groups');
+    vi.stubEnv('TZ', 'America/New_York');
+    try {
+      expect(() => utcInput('2027-03-14T02:30:00')).toThrow(
+        'This local time does not exist',
+      );
+      expect(localDateInput('2027-03-14T07:30:12Z')).toBe(
+        '2027-03-14T03:30:12',
+      );
+      expect(utcInput('2027-03-14T03:30:12')).toBe('2027-03-14T07:30:12.000Z');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it('passes the sort mode to each managed room page', async () => {
     const fetch = vi
       .fn()

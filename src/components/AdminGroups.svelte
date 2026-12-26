@@ -95,6 +95,7 @@
   let closing = $state<ManagedRoom>(),
     created = $state<ManagedRoom>(),
     copied = $state(''),
+    copiedRoom = $state<string>(),
     pendingCopyRoom = $state<string>();
   let now = $state(Date.now());
   const visibleGroups = $derived(
@@ -218,6 +219,7 @@
     address.clear();
     pendingCopyRoom = undefined;
     copied = '';
+    copiedRoom = undefined;
     void refreshSummary();
     roomSearch = '';
     resetRoomPages();
@@ -331,11 +333,14 @@
   }
   async function participant(room: ManagedRoom) {
     copied = '';
+    copiedRoom = undefined;
+    error = '';
     try {
       await navigator.clipboard.writeText(
         new URL(room.room_url, location.origin).href,
       );
       copied = 'Participant link copied.';
+      copiedRoom = room.id;
     } catch {
       error = 'Could not copy the participant link. Try again.';
     }
@@ -345,6 +350,7 @@
     busy = true;
     error = '';
     copied = '';
+    copiedRoom = undefined;
     const group = expanded?.id;
     try {
       if (pendingCopyRoom !== room.id || !address.value) {
@@ -362,6 +368,7 @@
       if (group !== expanded?.id || lifetime.signal.aborted || signingOut)
         return;
       copied = 'Reviewer link copied.';
+      copiedRoom = room.id;
       address.clear();
       pendingCopyRoom = undefined;
     } catch (failure) {
@@ -479,7 +486,8 @@
     /></label
   >
   <p class="admin-note">
-    {groups.items.length} groups loaded.{#if groups.next_cursor}
+    {groups.items.length}
+    {groups.items.length === 1 ? 'group' : 'groups'} loaded.{#if groups.next_cursor}
       Load more to search additional groups.{/if}
   </p>
   {#each visibleGroups as group (group.id)}
@@ -543,7 +551,10 @@
           onclick={() =>
             navigator.clipboard
               .writeText(expanded!.id)
-              .then(() => (copied = 'Group ID copied.'))
+              .then(() => {
+                copiedRoom = undefined;
+                copied = 'Group ID copied.';
+              })
               .catch(() => (error = 'Could not copy group ID.'))}
           >Copy ID</button
         >
@@ -672,19 +683,21 @@
                   aria-label={pendingCopyRoom === room.id && address.value
                     ? 'Retry copy reviewer link'
                     : 'Copy reviewer link'}
-                  title="Copy reviewer link"
+                  title={pendingCopyRoom === room.id && address.value
+                    ? 'Retry copy reviewer link'
+                    : 'Copy reviewer link'}
                   onclick={() => void reviewer(room)}
-                  ><svg
-                    class="icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    aria-hidden="true"
-                    ><circle cx="8" cy="8" r="4" /><path
-                      d="m11 11 9 9m-4-4 3-3m-1 5 3-3"
-                    /></svg
-                  ></button
+                  >{#if pendingCopyRoom === room.id && address.value}Retry{:else}<svg
+                      class="icon"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      aria-hidden="true"
+                      ><circle cx="8" cy="8" r="4" /><path
+                        d="m11 11 9 9m-4-4 3-3m-1 5 3-3"
+                      /></svg
+                    >{/if}</button
                 >{#if room.status !== 'closed'}<button
                     type="button"
                     class="danger"
@@ -693,6 +706,9 @@
                       closing = room;
                       error = '';
                     }}>End Room</button
+                  >{/if}
+                {#if copiedRoom === room.id && copied}<small role="status"
+                    >{copied}</small
                   >{/if}
               </div></td
             ></tr
@@ -711,7 +727,7 @@
       onclick={() => void loadRooms(true)}>Load more rooms</button
     >{/if}
 </section>
-{#if copied}<p role="status">{copied}</p>{/if}
+{#if copied && !copiedRoom}<p role="status">{copied}</p>{/if}
 {#if error}<p role="alert" class="danger">{error}</p>{/if}
 {#if tools}{#key tools}<ManagedRoomTools
       id={tools}
