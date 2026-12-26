@@ -721,6 +721,7 @@
     />{/key}{/if}
 {#if createRoom && policy}<RoomPolicyDialog
     group={expanded?.id}
+    groupTitle={expanded?.title}
     {policy}
     {profiles}
     {onExpired}

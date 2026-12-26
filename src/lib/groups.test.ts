@@ -117,6 +117,24 @@ describe('group management available contracts', () => {
       }),
     ).toEqual(['python-ml']);
   });
+  it('preserves all three code drafts in one Python creation payload', () => {
+    expect(
+      roomInput(
+        {
+          ...draft,
+          content: 'main()',
+          prelude: 'setup()',
+          postlude: 'check()',
+        },
+        policy,
+      ),
+    ).toMatchObject({
+      language: 'python',
+      content: 'main()',
+      prelude: 'setup()',
+      postlude: 'check()',
+    });
+  });
   it('retains the same idempotency key and payload on retry, creates a new key after editing', async () => {
     const operation = vi
       .fn()
