@@ -8,6 +8,8 @@
     quota,
     canReset = false,
     busy = false,
+    loading = false,
+    admissionError,
     nextCursor,
     onMore,
     onReset,
@@ -17,6 +19,8 @@
     quota?: ReviewerExamState;
     canReset?: boolean;
     busy?: boolean;
+    loading?: boolean;
+    admissionError?: string;
     nextCursor?: string | null;
     onMore?: () => void;
     onReset?: (id: string) => void;
@@ -41,48 +45,51 @@
       Admissions include offline participants and revoked seats. Online presence
       is shown separately.
     </p>
-    <ol>
-      {#each admissions as admission (admission.participant_id)}
-        <li>
-          <strong>{admission.display_name}</strong>
-          <small
-            >{admission.revoked_at ? 'Revoked' : 'Admitted'} · {admission.admitted_at}</small
-          >
-          {#if canReset && !admission.revoked_at}
-            {#if resetting === admission.participant_id}
-              <div role="alert">
-                <p>
-                  Reset admission for {admission.display_name}? All their
-                  sessions will be revoked and the seat freed. Their history and
-                  authorship are preserved. The room timer continues; rejoining
-                  gives no new start or extra time.
-                </p>
+    {#if admissions.length}<ol>
+        {#each admissions as admission (admission.participant_id)}
+          <li>
+            <strong>{admission.display_name}</strong>
+            <small
+              >{admission.revoked_at ? 'Revoked' : 'Admitted'} · {admission.admitted_at}</small
+            >
+            {#if canReset && !admission.revoked_at}
+              {#if resetting === admission.participant_id}
+                <div role="alert">
+                  <p>
+                    Reset admission for {admission.display_name}? All their
+                    sessions will be revoked and the seat freed. Their history
+                    and authorship are preserved. The room timer continues;
+                    rejoining gives no new start or extra time.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onclick={() => {
+                      onReset?.(admission.participant_id);
+                      resetting = undefined;
+                    }}>Confirm reset admission</button
+                  >
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onclick={() => (resetting = undefined)}>Cancel reset</button
+                  >
+                </div>
+              {:else}
                 <button
                   type="button"
                   disabled={busy}
-                  onclick={() => {
-                    onReset?.(admission.participant_id);
-                    resetting = undefined;
-                  }}>Confirm reset admission</button
+                  onclick={() => (resetting = admission.participant_id)}
+                  >Reset admission for {admission.display_name}</button
                 >
-                <button
-                  type="button"
-                  disabled={busy}
-                  onclick={() => (resetting = undefined)}>Cancel reset</button
-                >
-              </div>
-            {:else}
-              <button
-                type="button"
-                disabled={busy}
-                onclick={() => (resetting = admission.participant_id)}
-                >Reset admission for {admission.display_name}</button
-              >
+              {/if}
             {/if}
-          {/if}
-        </li>
-      {:else}<li>No admissions loaded.</li>{/each}
-    </ol>
+          </li>
+        {/each}
+      </ol>{:else}<p role="status">
+        {admissionError ||
+          (loading ? 'Loading admissions…' : 'No admissions yet.')}
+      </p>{/if}
     {#if nextCursor}<button type="button" disabled={busy} onclick={onMore}
         >Load more admissions</button
       >{/if}

@@ -682,8 +682,8 @@ describe('reviewer-metadata', () => {
               );
             }
             saved = {
-              title: body.title,
-              notes: body.notes,
+              title: body.title ?? saved.title,
+              notes: body.notes ?? saved.notes,
               version: saved.version + 1,
             };
           }
@@ -733,7 +733,7 @@ describe('reviewer-metadata', () => {
       {
         path: `/api/v1/rooms/${alias}/metadata`,
         method: 'PATCH',
-        body: { expected_version: 1, title: 'Task', notes: 'After closure' },
+        body: { expected_version: 1, notes: 'After closure' },
       },
     ]);
   });
@@ -770,7 +770,7 @@ describe('reviewer-metadata', () => {
     expect(state.state.metadata?.version).toBe(4);
     expect(
       calls.filter((call) => call.method === 'PATCH').at(-1)?.body,
-    ).toEqual({ expected_version: 3, title: 'Task', notes: 'My draft' });
+    ).toEqual({ expected_version: 3, notes: 'My draft' });
   });
   it('paginates lifetime admissions using a bounded page and opaque cursor', async () => {
     const calls = wire(false, true),
@@ -785,6 +785,27 @@ describe('reviewer-metadata', () => {
     expect(calls.at(-1)?.path).toBe(
       `/api/v1/rooms/${alias}/admissions?limit=50&cursor=opaque%2Bcursor`,
     );
+  });
+  it('retains the loaded admission pages during refresh', async () => {
+    wire(false, true);
+    const state = (await workspace())!;
+    await state.refresh();
+    await state.loadMore();
+    await state.refreshAdmissions();
+    expect(state.state.admissions.map((row) => row.participant_id)).toEqual([
+      'author-1',
+      'author-2',
+    ]);
+  });
+  it('cancels a draft without sending PATCH', async () => {
+    const calls = wire();
+    const state = (await workspace())!;
+    await state.refresh();
+    state.edit({ title: 'Discard' });
+    state.cancel();
+    await state.save();
+    expect(state.state.draft?.title).toBe('Task');
+    expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(0);
   });
   it('reset frees seat and preserves history author and revoked record; repeated reset is safe', async () => {
     const calls = wire(),
@@ -805,7 +826,7 @@ describe('reviewer-metadata', () => {
       ),
     ).toBe(false);
   });
-  it('keeps refresh busy until all private reads settle when one endpoint fails', async () => {
+  it('keeps refresh loading until all private reads settle when one endpoint fails', async () => {
     wire();
     let finish!: (response: Response) => void;
     vi.stubGlobal(
@@ -826,13 +847,14 @@ describe('reviewer-metadata', () => {
       settled = true;
     });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const wasBusy = state.state.busy;
+    const wasLoading = state.state.loading;
     const wasSettled = settled;
     finish(Response.json({ items: [admission], next_cursor: null }));
     await pending;
-    expect(wasBusy).toBe(true);
+    expect(wasLoading).toBe(true);
     expect(wasSettled).toBe(false);
     expect(state.state.busy).toBe(false);
+    expect(state.state.loading).toBe(false);
     expect(state.state.error).toBe('Unavailable');
   });
   it('aborted context discards late private responses', async () => {

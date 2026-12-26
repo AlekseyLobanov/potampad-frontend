@@ -641,6 +641,7 @@ export interface ReviewerWorkspaceState {
   admissions: Admission[];
   nextCursor: string | null;
   busy: boolean;
+  loading?: boolean;
   conflict: boolean;
   error: string;
 }
@@ -655,7 +656,12 @@ export function createReviewerWorkspace(
 ) {
   if (!canReview || !['reviewer', 'delegated_reviewer'].includes(role)) return;
   const canWrite = role === 'reviewer';
-  let dirty = false;
+  let editVersion: number | undefined;
+  const dirtyFields = new Set<'title' | 'notes'>();
+  let reading = false,
+    blocked = false;
+  let admissionGeneration = 0;
+  let quotaGeneration = 0;
   let state: ReviewerWorkspaceState = {
     admissions: [],
     nextCursor: null,
@@ -679,26 +685,50 @@ export function createReviewerWorkspace(
     { once: true },
   );
   function update(patch: Partial<ReviewerWorkspaceState>) {
-    if (!signal.aborted) {
+    if (!signal.aborted && !blocked) {
       state = { ...state, ...patch };
       changed(state);
     }
   }
   async function operation(action: () => Promise<void>) {
-    if (signal.aborted || state.busy) return;
+    if (signal.aborted || blocked || state.busy) return;
     update({ busy: true, error: '' });
     try {
       await action();
     } catch (error) {
-      if (!signal.aborted)
-        update({
-          error:
-            error instanceof ApiError
-              ? error.message
-              : 'Reviewer information is unavailable. Try again.',
-        });
+      failure(error);
     } finally {
       update({ busy: false });
+    }
+  }
+  function failure(error: unknown) {
+    if (signal.aborted) return;
+    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+      blocked = true;
+      state = { ...empty(), error: 'Reviewer access is no longer available.' };
+      dirtyFields.clear();
+      editVersion = undefined;
+      changed(state);
+      return;
+    }
+    update({
+      error:
+        error instanceof ApiError
+          ? error.message
+          : 'Reviewer information is unavailable. Try again.',
+    });
+  }
+  async function read(action: () => Promise<void>) {
+    if (reading || blocked || signal.aborted || state.busy) return;
+    reading = true;
+    update({ loading: true });
+    try {
+      await action();
+    } catch (error) {
+      failure(error);
+    } finally {
+      reading = false;
+      update({ loading: false });
     }
   }
   async function completeReads(reads: Promise<void>[]) {
@@ -707,9 +737,19 @@ export function createReviewerWorkspace(
     if (failure?.status === 'rejected') throw failure.reason;
   }
   async function admissions(cursor?: string) {
-    const page = await listAdmissions(alias, signal, cursor);
-    if (signal.aborted) return;
-    const rows = cursor ? [...state.admissions, ...page.items] : page.items;
+    const generation = ++admissionGeneration;
+    let page = await listAdmissions(alias, signal, cursor);
+    let rows = cursor ? [...state.admissions, ...page.items] : [...page.items];
+    while (
+      !cursor &&
+      rows.length < state.admissions.length &&
+      page.next_cursor &&
+      !signal.aborted
+    ) {
+      page = await listAdmissions(alias, signal, page.next_cursor);
+      rows.push(...page.items);
+    }
+    if (signal.aborted || generation !== admissionGeneration) return;
     update({
       admissions: [
         ...new Map(rows.map((row) => [row.participant_id, row])).values(),
@@ -718,41 +758,62 @@ export function createReviewerWorkspace(
     });
   }
   async function quota() {
+    const generation = ++quotaGeneration;
     const value = await getReviewerExamState(alias, signal);
-    update({ quota: value });
+    if (generation === quotaGeneration) update({ quota: value });
   }
   async function latestMetadata(force = false) {
     const value = await getRoomMetadata(alias, signal);
-    if (force || !dirty)
+    if (state.metadata && value.version < state.metadata.version) return;
+    if (force || editVersion === undefined)
       update({
         metadata: value,
-        ...(!dirty
+        ...(editVersion === undefined
           ? { draft: { title: value.title, notes: value.notes } }
           : {}),
       });
   }
+  function cancel() {
+    dirtyFields.clear();
+    editVersion = undefined;
+    update({
+      draft: state.metadata
+        ? { title: state.metadata.title, notes: state.metadata.notes }
+        : undefined,
+      conflict: false,
+      error: '',
+    });
+  }
   async function write() {
-    if (!canWrite || !state.metadata || !state.draft) return;
-    const draft = { ...state.draft };
+    if (
+      !canWrite ||
+      !state.metadata ||
+      !state.draft ||
+      editVersion === undefined
+    )
+      return;
+    if (!dirtyFields.size) {
+      cancel();
+      return;
+    }
+    const patch: MetadataPatch = { expected_version: editVersion };
+    for (const field of dirtyFields) patch[field] = state.draft[field];
     try {
-      const value = await patchRoomMetadata(
-        alias,
-        { expected_version: state.metadata.version, ...draft },
-        signal,
-      );
-      if (signal.aborted) return;
-      dirty = false;
+      const value = await patchRoomMetadata(alias, patch, signal);
+      if (signal.aborted || blocked) return;
+      dirtyFields.clear();
+      editVersion = undefined;
       update({
         metadata: value,
         draft: { title: value.title, notes: value.notes },
         conflict: false,
+        error: '',
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         update({
           conflict: true,
-          error:
-            'Metadata changed elsewhere. Your draft is preserved. Refresh the version, then explicitly retry to apply your draft.',
+          error: 'Metadata changed elsewhere. Your draft is preserved.',
         });
         await latestMetadata(true);
       } else throw error;
@@ -764,24 +825,40 @@ export function createReviewerWorkspace(
     },
     canWrite,
     refresh: () =>
-      operation(async () => {
+      read(async () => {
         await completeReads([latestMetadata(), admissions(), quota()]);
       }),
-    refreshQuota: () => operation(quota),
+    refreshQuota: () => read(quota),
     refreshAdmissions: () =>
-      operation(async () => {
+      read(async () => {
         await completeReads([admissions(), quota()]);
       }),
     edit(patch: Partial<Pick<RoomMetadata, 'title' | 'notes'>>) {
-      if (!canWrite || state.busy || !state.draft || signal.aborted) return;
-      dirty = true;
+      if (
+        !canWrite ||
+        blocked ||
+        state.busy ||
+        !state.draft ||
+        !state.metadata ||
+        signal.aborted
+      )
+        return;
+      editVersion ??= state.metadata.version;
+      for (const field of ['title', 'notes'] as const) {
+        if (patch[field] !== undefined) {
+          if (patch[field] === state.metadata[field]) dirtyFields.delete(field);
+          else dirtyFields.add(field);
+        }
+      }
       update({ draft: { ...state.draft, ...patch } });
     },
+    cancel,
     save: () => (!state.conflict ? operation(write) : Promise.resolve()),
     retry: () =>
       canWrite && state.conflict
         ? operation(async () => {
             await latestMetadata(true);
+            editVersion = state.metadata?.version;
             await write();
           })
         : Promise.resolve(),
