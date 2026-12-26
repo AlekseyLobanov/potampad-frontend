@@ -198,6 +198,7 @@ with sync_playwright() as pw:
     expect(page.locator('th[aria-sort=ascending]')).to_contain_text('Last activity')
     expect(normal_sort).to_be_focused()
     button(page, 'Room Groups').click()
+    expect(page.locator('#admin-groups .group').first).to_be_visible()
     expect(button(page, 'Create group')).to_be_enabled()
     target = button(page, title)
     for _ in range(10):
