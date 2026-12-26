@@ -638,11 +638,14 @@ export interface ReviewerWorkspaceState {
   metadata?: RoomMetadata;
   draft?: Pick<RoomMetadata, 'title' | 'notes'>;
   quota?: ReviewerExamState;
+  blocks?: { prelude: string; postlude: string };
+  accessLost: boolean;
   admissions: Admission[];
   nextCursor: string | null;
   busy: boolean;
   loading?: boolean;
   conflict: boolean;
+  conflictVersion?: number;
   error: string;
 }
 
@@ -651,11 +654,14 @@ export function createReviewerWorkspace(
   alias: string,
   role: Session['role'],
   canReview: boolean,
-  signal: AbortSignal,
+  lifetime: AbortSignal,
   changed: (state: ReviewerWorkspaceState) => void,
 ) {
   if (!canReview || !['reviewer', 'delegated_reviewer'].includes(role)) return;
   const canWrite = role === 'reviewer';
+  const controller = new AbortController();
+  const signal = AbortSignal.any([lifetime, controller.signal]);
+  let refreshError = false;
   let editVersion: number | undefined;
   const dirtyFields = new Set<'title' | 'notes'>();
   let reading = false,
@@ -667,6 +673,7 @@ export function createReviewerWorkspace(
     nextCursor: null,
     busy: false,
     conflict: false,
+    accessLost: false,
     error: '',
   };
   const empty = () => ({
@@ -674,11 +681,14 @@ export function createReviewerWorkspace(
     nextCursor: null,
     busy: false,
     conflict: false,
+    accessLost: false,
     error: '',
   });
-  signal.addEventListener(
+  lifetime.addEventListener(
     'abort',
     () => {
+      dirtyFields.clear();
+      editVersion = undefined;
       state = empty();
       changed(state);
     },
@@ -692,6 +702,7 @@ export function createReviewerWorkspace(
   }
   async function operation(action: () => Promise<void>) {
     if (signal.aborted || blocked || state.busy) return;
+    refreshError = false;
     update({ busy: true, error: '' });
     try {
       await action();
@@ -701,11 +712,21 @@ export function createReviewerWorkspace(
       update({ busy: false });
     }
   }
+  function terminal(error: unknown) {
+    return (
+      error instanceof ApiError && [401, 403, 404, 410].includes(error.status)
+    );
+  }
   function failure(error: unknown) {
-    if (signal.aborted) return;
-    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+    if (signal.aborted || blocked) return;
+    if (terminal(error)) {
       blocked = true;
-      state = { ...empty(), error: 'Reviewer access is no longer available.' };
+      state = {
+        ...empty(),
+        accessLost: true,
+        error: 'Reviewer access is no longer available.',
+      };
+      controller.abort();
       dirtyFields.clear();
       editVersion = undefined;
       changed(state);
@@ -724,17 +745,38 @@ export function createReviewerWorkspace(
     update({ loading: true });
     try {
       await action();
+      if (refreshError) {
+        refreshError = false;
+        update({ error: '' });
+      }
     } catch (error) {
-      failure(error);
+      if (terminal(error)) failure(error);
+      else if (
+        !state.busy &&
+        !state.conflict &&
+        (!state.error || refreshError)
+      ) {
+        refreshError = true;
+        failure(error);
+      }
     } finally {
       reading = false;
       update({ loading: false });
     }
   }
   async function completeReads(reads: Promise<void>[]) {
-    const results = await Promise.allSettled(reads);
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure?.status === 'rejected') throw failure.reason;
+    const results = await Promise.allSettled(
+      reads.map(async (read) => {
+        try {
+          await read;
+        } catch (error) {
+          if (terminal(error)) failure(error);
+          throw error;
+        }
+      }),
+    );
+    const rejected = results.find((result) => result.status === 'rejected');
+    if (rejected?.status === 'rejected') throw rejected.reason;
   }
   async function admissions(cursor?: string) {
     const generation = ++admissionGeneration;
@@ -762,12 +804,21 @@ export function createReviewerWorkspace(
     const value = await getReviewerExamState(alias, signal);
     if (generation === quotaGeneration) update({ quota: value });
   }
+  async function blocks() {
+    if (!canWrite) return;
+    const value = await request<{ prelude: string; postlude: string }>(
+      `${roomEndpoint(alias)}/task-blocks`,
+      { signal },
+    );
+    update({ blocks: value });
+  }
   async function latestMetadata(force = false) {
     const value = await getRoomMetadata(alias, signal);
     if (state.metadata && value.version < state.metadata.version) return;
     if (force || editVersion === undefined)
       update({
         metadata: value,
+        ...(force ? { conflictVersion: value.version } : {}),
         ...(editVersion === undefined
           ? { draft: { title: value.title, notes: value.notes } }
           : {}),
@@ -776,11 +827,18 @@ export function createReviewerWorkspace(
   function cancel() {
     dirtyFields.clear();
     editVersion = undefined;
+    const metadata =
+      state.conflict && state.conflictVersion === undefined
+        ? undefined
+        : state.metadata;
+    refreshError = false;
     update({
-      draft: state.metadata
-        ? { title: state.metadata.title, notes: state.metadata.notes }
+      metadata,
+      draft: metadata
+        ? { title: metadata.title, notes: metadata.notes }
         : undefined,
       conflict: false,
+      conflictVersion: undefined,
       error: '',
     });
   }
@@ -807,12 +865,14 @@ export function createReviewerWorkspace(
         metadata: value,
         draft: { title: value.title, notes: value.notes },
         conflict: false,
+        conflictVersion: undefined,
         error: '',
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         update({
           conflict: true,
+          conflictVersion: undefined,
           error: 'Metadata changed elsewhere. Your draft is preserved.',
         });
         await latestMetadata(true);
@@ -826,7 +886,12 @@ export function createReviewerWorkspace(
     canWrite,
     refresh: () =>
       read(async () => {
-        await completeReads([latestMetadata(), admissions(), quota()]);
+        await completeReads([
+          latestMetadata(),
+          admissions(),
+          quota(),
+          blocks(),
+        ]);
       }),
     refreshQuota: () => read(quota),
     refreshAdmissions: () =>
@@ -854,11 +919,17 @@ export function createReviewerWorkspace(
     },
     cancel,
     save: () => (!state.conflict ? operation(write) : Promise.resolve()),
-    retry: () =>
+    retry: (confirmedVersion = state.conflictVersion) =>
       canWrite && state.conflict
         ? operation(async () => {
-            await latestMetadata(true);
-            editVersion = state.metadata?.version;
+            if (
+              confirmedVersion === undefined ||
+              confirmedVersion !== state.conflictVersion
+            ) {
+              await latestMetadata(true);
+              return;
+            }
+            editVersion = confirmedVersion;
             await write();
           })
         : Promise.resolve(),

@@ -11,26 +11,26 @@
   let {
     alias,
     grant,
-    initial,
     onExit,
     onEnter,
     onDenied,
   }: {
     alias: string;
     grant: string;
-    initial: TaskPreview;
     onExit: () => void;
     onEnter: () => void;
     onDenied: () => void;
   } = $props();
-  let snapshot = $state.raw<TaskPreview | undefined>(untrack(() => initial));
-  let code = $state(untrack(() => initial.document.text));
+  let snapshot = $state.raw<TaskPreview>();
+  let code = $state('');
+  let checking = $state(true);
   let running = $state(false);
   let error = $state('');
   let result = $state.raw<RunResult>();
   const life = new AbortController();
   const runner = untrack(() => new LocalTaskRun(alias, grant));
   let generation = 0;
+  let checkGeneration = 0;
   let invalid = $state(false);
 
   function denied() {
@@ -40,6 +40,7 @@
     result = undefined;
     snapshot = undefined;
     invalid = true;
+    life.abort();
     onDenied();
   }
   function stop() {
@@ -48,14 +49,22 @@
     running = false;
   }
   async function check(reset = false) {
+    if (invalid || life.signal.aborted || (!reset && !snapshot)) return;
+    const attempt = ++checkGeneration;
+    if (reset) {
+      stop();
+      snapshot = undefined;
+      code = '';
+      result = undefined;
+      error = '';
+      checking = true;
+    }
     try {
       const latest = await readTaskPreview(alias, grant, life.signal);
-      if (life.signal.aborted || invalid) return;
+      if (life.signal.aborted || invalid || attempt !== checkGeneration) return;
       if (reset) {
-        stop();
         snapshot = latest;
         code = latest.document.text;
-        result = undefined;
         error = '';
       } else if (JSON.stringify(latest) !== JSON.stringify(snapshot)) {
         stop();
@@ -64,7 +73,10 @@
     } catch (e) {
       if (life.signal.aborted) return;
       if (previewDenied(e)) denied();
-      else error = 'Could not check task access. Try again.';
+      else if (attempt === checkGeneration)
+        error = 'Could not check task access. Try again.';
+    } finally {
+      if (attempt === checkGeneration) checking = false;
     }
   }
   async function run() {
@@ -85,6 +97,7 @@
     }
   }
   onMount(() => {
+    void check(true);
     const interval = window.setInterval(() => void check(), 15_000);
     const visible = () => {
       if (document.visibilityState === 'visible') void check();
@@ -98,6 +111,7 @@
       runner.dispose();
       code = '';
       result = undefined;
+      snapshot = undefined;
     };
   });
 </script>
@@ -107,8 +121,13 @@
     <h1>Test task</h1>
     <p>Local test · changes are discarded</p>
   </header>
-  {#if invalid || !snapshot}
+  {#if invalid}
     <p role="alert">Task access is no longer available.</p>
+    <button onclick={onExit}>Leave test</button>
+  {:else if !snapshot}
+    {#if checking}<p role="status">Checking task access…</p>
+    {:else}<p role="alert">{error}</p>
+      <button onclick={() => void check(true)}>Retry</button>{/if}
     <button onclick={onExit}>Leave test</button>
   {:else}
     <div class="controls">

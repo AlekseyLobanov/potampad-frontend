@@ -691,6 +691,8 @@ describe('reviewer-metadata', () => {
         }
         if (path.endsWith('/exam-state'))
           return Response.json({ ...exam, active_seats: revoked ? 0 : 1 });
+        if (path.endsWith('/task-blocks'))
+          return Response.json({ prelude: 'private setup', postlude: '' });
         if (method === 'DELETE') {
           revoked = true;
           return new Response(null, { status: 204 });
@@ -772,6 +774,179 @@ describe('reviewer-metadata', () => {
       calls.filter((call) => call.method === 'PATCH').at(-1)?.body,
     ).toEqual({ expected_version: 3, notes: 'My draft' });
   });
+  it('requires a new confirmation after a second concurrent conflict', async () => {
+    wire();
+    let saved = metadata;
+    const patches: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit) => {
+        if (path.endsWith('/metadata')) {
+          if (init.method === 'PATCH') {
+            const patch = JSON.parse(String(init.body));
+            patches.push(patch);
+            if (patch.expected_version !== saved.version)
+              return Response.json({}, { status: 409 });
+            saved = {
+              ...saved,
+              title: patch.title ?? saved.title,
+              notes: patch.notes ?? saved.notes,
+              version: saved.version + 1,
+            };
+          }
+          return Response.json(saved);
+        }
+        if (path.endsWith('/exam-state')) return Response.json(exam);
+        if (path.endsWith('/task-blocks'))
+          return Response.json({ prelude: 'private', postlude: '' });
+        return Response.json({ items: [admission], next_cursor: null });
+      }),
+    );
+    const state = (await workspace())!;
+    await state.refresh();
+    state.edit({ title: 'mine' });
+    saved = { ...saved, title: 'theirs2', version: 2 };
+    await state.save();
+    expect(state.state.metadata?.title).toBe('theirs2');
+    saved = { ...saved, title: 'theirs3', notes: 'other field', version: 3 };
+    await state.retry();
+    expect(saved).toEqual({
+      title: 'theirs3',
+      notes: 'other field',
+      version: 3,
+    });
+    expect(state.state.draft?.title).toBe('mine');
+    expect(state.state.metadata?.title).toBe('theirs3');
+    expect(state.state.conflict).toBe(true);
+    await state.retry();
+    expect(saved).toEqual({ title: 'mine', notes: 'other field', version: 4 });
+    expect(patches.map((patch) => patch.expected_version)).toEqual([1, 2, 3]);
+  });
+  it('does not confirm a stale version when conflict refresh fails', async () => {
+    wire();
+    let saved = metadata;
+    let failGet = false;
+    let patches = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit) => {
+        if (path.endsWith('/metadata')) {
+          if (init.method === 'PATCH') {
+            patches++;
+            const patch = JSON.parse(String(init.body));
+            if (patch.expected_version !== saved.version)
+              return Response.json({}, { status: 409 });
+            saved = {
+              ...saved,
+              title: patch.title,
+              version: saved.version + 1,
+            };
+          } else if (failGet) return Response.json({}, { status: 503 });
+          return Response.json(saved);
+        }
+        if (path.endsWith('/exam-state')) return Response.json(exam);
+        if (path.endsWith('/task-blocks'))
+          return Response.json({ prelude: '', postlude: '' });
+        return Response.json({ items: [], next_cursor: null });
+      }),
+    );
+    const state = (await workspace())!;
+    await state.refresh();
+    state.edit({ title: 'mine' });
+    saved = { ...saved, title: 'theirs', version: 2 };
+    failGet = true;
+    await state.save();
+    expect(state.state.conflictVersion).toBeUndefined();
+    expect(state.state.draft?.title).toBe('mine');
+    failGet = false;
+    await state.retry();
+    expect(patches).toBe(1);
+    expect(state.state.conflictVersion).toBe(2);
+    expect(state.state.metadata?.title).toBe('theirs');
+    await state.retry(2);
+    expect(saved.title).toBe('mine');
+    expect(patches).toBe(2);
+  });
+  it.each([401, 403, 404, 410])(
+    'clears all private data when task blocks return %i even if metadata succeeds',
+    async (status) => {
+      wire();
+      const state = (await workspace())!;
+      await state.refresh();
+      expect(state.state.blocks?.prelude).toBe('private setup');
+      const previous = fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (path: string, init: RequestInit) => {
+          if (path.endsWith('/task-blocks'))
+            return Response.json({}, { status });
+          return previous(path, init);
+        }),
+      );
+      await state.refresh();
+      expect(state.state).toMatchObject({
+        accessLost: true,
+        admissions: [],
+        busy: false,
+      });
+      expect(state.state.metadata).toBeUndefined();
+      expect(state.state.blocks).toBeUndefined();
+      expect(state.state.quota).toBeUndefined();
+    },
+  );
+  it('clears private state immediately on a protected read denial despite a stalled read and late success', async () => {
+    wire();
+    const state = (await workspace())!;
+    await state.refresh();
+    state.edit({ title: 'private draft' });
+    let finish!: (response: Response) => void;
+    let readSignal!: AbortSignal;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (path: string, init: RequestInit) => {
+        if (path.endsWith('/metadata')) {
+          readSignal = init.signal!;
+          return new Promise<Response>((done) => (finish = done));
+        }
+        if (path.endsWith('/admissions?limit=50'))
+          return Response.json({}, { status: 401 });
+        if (path.endsWith('/exam-state'))
+          return Response.json({}, { status: 503 });
+        return Response.json({ prelude: 'late private', postlude: '' });
+      }),
+    );
+    const pending = state.refresh();
+    await vi.waitFor(() =>
+      expect(state.state).toMatchObject({
+        accessLost: true,
+        admissions: [],
+        busy: false,
+      }),
+    );
+    expect(readSignal.aborted).toBe(true);
+    expect(state.state.metadata).toBeUndefined();
+    expect(state.state.draft).toBeUndefined();
+    expect(state.state.quota).toBeUndefined();
+    expect(state.state.blocks).toBeUndefined();
+    finish(Response.json({ ...metadata, title: 'late private' }));
+    await pending;
+    expect(state.state.metadata).toBeUndefined();
+  });
+  it('clears a transient refresh error after successful protected reads', async () => {
+    wire();
+    const state = (await workspace())!;
+    await state.refresh();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({}, { status: 503 })),
+    );
+    await state.refresh();
+    expect(state.state.error).toContain('503');
+    wire();
+    await state.refresh();
+    expect(state.state.error).toBe('');
+    expect(state.state.metadata).toEqual(metadata);
+  });
   it('paginates lifetime admissions using a bounded page and opaque cursor', async () => {
     const calls = wire(false, true),
       state = (await workspace())!;
@@ -833,6 +1008,8 @@ describe('reviewer-metadata', () => {
       'fetch',
       vi.fn(async (path: string) => {
         if (path.endsWith('/metadata')) return Response.json(metadata);
+        if (path.endsWith('/task-blocks'))
+          return Response.json({ prelude: '', postlude: '' });
         if (path.endsWith('/exam-state'))
           return Response.json(
             { error: { code: 'unavailable', message: 'Unavailable' } },

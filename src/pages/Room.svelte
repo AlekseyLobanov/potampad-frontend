@@ -7,7 +7,7 @@
   import Participants from '../components/Participants.svelte';
   import ReviewerMetadata from '../components/ReviewerMetadata.svelte';
   import TaskPreviewPanel from '../components/TaskPreview.svelte';
-  import { readTaskPreview, type TaskPreview } from '../lib/task-preview';
+  import { reviewerEntryChoice } from '../lib/task-preview';
   import Timeline from '../components/Timeline.svelte';
   import type { ReviewStatus, TimelineData } from '../lib/history/timeline';
   import { isFinalReview } from '../lib/history/review-state';
@@ -76,7 +76,7 @@
 
   let {
     alias,
-    initialReviewerSecret,
+    initialReviewerSecret = $bindable(),
     onHome,
   }: {
     alias: string;
@@ -264,7 +264,7 @@
   );
   let error = $state('');
   let entry = $state<{ secret?: string }>();
-  let previewOffer = $state.raw<{ grant: string; snapshot: TaskPreview }>();
+  let previewGrant = $state<string>();
   let testingTask = $state(false);
   let entryName = $state(savedDisplayName());
   let savingAdmission = $state(false);
@@ -543,42 +543,63 @@
     });
   }
 
+  function clearPreview() {
+    previewGrant = undefined;
+    testingTask = false;
+  }
+  async function enterReviewer(secret: string) {
+    if (room) {
+      try {
+        await upgrade(secret, lifetime.signal);
+      } catch (failure) {
+        if (!lifetime.signal.aborted)
+          roomFeedback =
+            failure instanceof Error ? failure.message : roomError(failure);
+      }
+    } else await open(secret);
+  }
   async function offerReviewer(secret: string | undefined) {
     if (secret === undefined) return open(undefined);
+    clearPreview();
+    const { signal } = lifetime;
     try {
-      const snapshot = await readTaskPreview(alias, secret, lifetime.signal);
-      if (!lifetime.signal.aborted) previewOffer = { grant: secret, snapshot };
+      const choice = await reviewerEntryChoice(alias, secret, !!room, signal);
+      if (signal.aborted) return;
+      if (choice === 'offer') previewGrant = secret;
+      else await enterReviewer(secret);
     } catch (failure) {
-      if (lifetime.signal.aborted) return;
-      // Ordinary rooms and ended tasks retain the existing reviewer flow.
-      if (failure instanceof ApiError && [404, 410].includes(failure.status))
-        return open(secret);
-      error = roomError(failure);
+      if (signal.aborted) return;
+      if (room) roomFeedback = roomError(failure);
+      else error = roomError(failure);
     }
   }
   function enterPreviewRoom() {
-    const grant = previewOffer?.grant;
-    previewOffer = undefined;
-    testingTask = false;
-    pendingEntry = open(grant);
+    const grant = previewGrant;
+    clearPreview();
+    if (grant !== undefined) pendingEntry = enterReviewer(grant);
   }
   function leavePreview() {
-    previewOffer = undefined;
-    testingTask = false;
-    onHome();
+    clearPreview();
+    if (!room) onHome();
+  }
+  function previewAccessLost() {
+    clearPreview();
+    if (room) roomFeedback = 'Task access is no longer available.';
+    else error = 'Task access is no longer available.';
   }
   onMount(() => {
     const { signal } = lifetime;
     const fragment = takeReviewerFragment(alias);
-    pendingEntry = offerReviewer(initialReviewerSecret ?? fragment);
+    const secret = initialReviewerSecret ?? fragment;
+    initialReviewerSecret = undefined;
+    pendingEntry = offerReviewer(secret);
     function onHashChange() {
       const secret = takeReviewerFragment(alias);
       if (secret === undefined) return;
       pendingEntry = pendingEntry
         .then(async () => {
           if (signal.aborted) return;
-          if (room) await upgrade(secret, signal);
-          else await offerReviewer(secret);
+          await offerReviewer(secret);
         })
         .catch((failure) => {
           if (!signal.aborted) roomFeedback = failure.message;
@@ -1044,6 +1065,34 @@
     }
   }
 </script>
+
+{#snippet reviewerChoice(grant: string)}
+  {#if testingTask}
+    {#key grant}
+      <TaskPreviewPanel
+        {alias}
+        {grant}
+        onExit={leavePreview}
+        onEnter={enterPreviewRoom}
+        onDenied={previewAccessLost}
+      />
+    {/key}
+  {:else}
+    <main class="route-message">
+      <section class="entry room-entry">
+        <h1>Review {alias}</h1>
+        <p>Test the original task locally, or enter the live room.</p>
+        <button class="primary wide" onclick={() => (testingTask = true)}
+          >Test task</button
+        >
+        <button class="wide" onclick={enterPreviewRoom}>Enter live room</button>
+        <button class="wide" onclick={leavePreview}
+          >{room ? 'Return to room' : 'Back to home'}</button
+        >
+      </section>
+    </main>
+  {/if}
+{/snippet}
 
 <Shell label={alias} {onHome} showSource={!room}>
   {#snippet afterLabel()}
@@ -1603,37 +1652,8 @@
         />
       {/if}
     </main>
-  {:else if previewOffer}
-    {#if testingTask}
-      {#key previewOffer}
-        <TaskPreviewPanel
-          {alias}
-          grant={previewOffer.grant}
-          initial={previewOffer.snapshot}
-          onExit={leavePreview}
-          onEnter={enterPreviewRoom}
-          onDenied={() => {
-            previewOffer = undefined;
-            testingTask = false;
-            error = 'Task access is no longer available.';
-          }}
-        />
-      {/key}
-    {:else}
-      <main class="route-message">
-        <section class="entry room-entry">
-          <h1>Review {alias}</h1>
-          <p>Test the original task locally, or enter the live room.</p>
-          <button class="primary wide" onclick={() => (testingTask = true)}
-            >Test task</button
-          >
-          <button class="wide" onclick={enterPreviewRoom}
-            >Enter live room</button
-          >
-          <button class="wide" onclick={leavePreview}>Back to home</button>
-        </section>
-      </main>
-    {/if}
+  {:else if previewGrant !== undefined}
+    {@render reviewerChoice(previewGrant)}
   {:else if entry}
     <main class="route-message">
       <section class="entry room-entry">
@@ -1675,6 +1695,11 @@
       {#if error}<button type="button" onclick={onHome}>Back to home</button
         >{/if}
     </main>
+  {/if}
+  {#if room && previewGrant !== undefined}
+    <Dialog title="Reviewer access" onClose={leavePreview} wide>
+      {@render reviewerChoice(previewGrant)}
+    </Dialog>
   {/if}
   {#if share}
     <Dialog title={share.title} onClose={() => (share = undefined)}>

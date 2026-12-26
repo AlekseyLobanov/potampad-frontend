@@ -1,4 +1,5 @@
 import { ApiError, jsonBody, request, roomEndpoint } from './api';
+import { getAvailability } from './classroom';
 import type { RoomDocument, RoomPolicy } from './contracts';
 import type { RoomFileInfo } from './execution/datasets';
 import { DatasetCache } from './execution/datasets';
@@ -27,11 +28,34 @@ export function readTaskPreview(
   });
 }
 
-export function getReviewerTaskBlocks(alias: string, signal: AbortSignal) {
-  return request<{ prelude: string; postlude: string }>(
-    `${roomEndpoint(alias)}/task-blocks`,
-    { signal },
-  );
+/** Decide entry without retaining the private task snapshot or opening a session. */
+export async function reviewerEntryChoice(
+  alias: string,
+  grant: string,
+  existingRoom: boolean,
+  signal: AbortSignal,
+): Promise<'offer' | 'live'> {
+  try {
+    await readTaskPreview(alias, grant, signal);
+    signal.throwIfAborted();
+    return 'offer';
+  } catch (failure) {
+    signal.throwIfAborted();
+    if (failure instanceof ApiError && [404, 410].includes(failure.status)) {
+      const availability = await getAvailability(alias, signal);
+      signal.throwIfAborted();
+      // A deleted group returns no availability. Only the initial opening of an
+      // ended managed room falls back to entry without an explicit choice.
+      if (
+        (failure.status === 404 && availability.protocol_version !== 3) ||
+        (!existingRoom &&
+          failure.status === 410 &&
+          availability.state === 'closed')
+      )
+        return 'live';
+    }
+    throw failure;
+  }
 }
 
 export function previewDenied(error: unknown) {

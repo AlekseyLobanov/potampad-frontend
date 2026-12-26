@@ -85,7 +85,7 @@
     <Room
       bind:this={roomView}
       alias={route.alias}
-      initialReviewerSecret={reviewerSecret}
+      bind:initialReviewerSecret={reviewerSecret}
       onHome={() => navigate('/')}
     />
   {/key}

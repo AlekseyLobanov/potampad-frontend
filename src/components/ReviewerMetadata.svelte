@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import Participants from './Participants.svelte';
-  import { getReviewerTaskBlocks } from '../lib/task-preview';
   import {
     createReviewerWorkspace,
     type ReviewerWorkspace,
@@ -16,14 +15,16 @@
   }: { alias: string; role: Session['role']; canReview: boolean } = $props();
   let workspace: ReviewerWorkspace | undefined;
   let view = $state.raw<ReviewerWorkspaceState>();
-  let blocks = $state.raw<{ prelude: string; postlude: string }>();
   let editing = $state<'title' | 'notes'>();
   let editorContainer = $state<HTMLDivElement>();
   let titleButton = $state<HTMLButtonElement>();
   let notesButton = $state<HTMLButtonElement>();
   let details = $state<HTMLDetailsElement>();
   let saving = false;
-  let privateAccessLost = false;
+  let beginGeneration = 0;
+  let anchor = $state<HTMLElement>();
+  let panelLeft = $state(8);
+  let panelTop = $state(8);
   let pendingSave: Promise<void> | undefined;
   let saved = $state(false);
   const canWrite = $derived(role === 'reviewer' && canReview);
@@ -31,14 +32,16 @@
 
   function refresh() {
     void workspace?.refresh();
-    if (canWrite && !privateAccessLost)
-      void getReviewerTaskBlocks(alias, lifetime.signal)
-        .then((result) => {
-          if (!lifetime.signal.aborted && !privateAccessLost) blocks = result;
-        })
-        .catch(() => {
-          blocks = undefined;
-        });
+  }
+  function positionPanel() {
+    if (!details?.open || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(390, window.innerWidth - 16);
+    panelLeft = Math.max(
+      8,
+      Math.min(rect.right - width, window.innerWidth - width - 8),
+    );
+    panelTop = Math.max(8, Math.min(rect.bottom, window.innerHeight - 80));
   }
   onMount(() => {
     workspace = createReviewerWorkspace(
@@ -48,17 +51,19 @@
       lifetime.signal,
       (value) => {
         view = value;
-        if (
-          !value.metadata &&
-          value.error === 'Reviewer access is no longer available.'
-        ) {
-          privateAccessLost = true;
-          blocks = undefined;
+        if (value.accessLost) {
           editing = undefined;
+          saved = false;
         }
+        void tick().then(positionPanel);
       },
     );
     refresh();
+    const observer = new ResizeObserver(positionPanel);
+    if (anchor) observer.observe(anchor);
+    if (details?.parentElement?.parentElement)
+      observer.observe(details.parentElement.parentElement);
+    window.addEventListener('resize', positionPanel);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
     }, 15000);
@@ -78,22 +83,31 @@
     document.addEventListener('pointerdown', outside, true);
     return () => {
       window.clearInterval(timer);
+      observer.disconnect();
+      window.removeEventListener('resize', positionPanel);
       document.removeEventListener('visibilitychange', visible);
       document.removeEventListener('pointerdown', outside, true);
       lifetime.abort();
       workspace = undefined;
-      blocks = undefined;
     };
   });
   export function refreshAdmissions() {
     refresh();
   }
   async function begin(field: 'title' | 'notes') {
-    if (!canWrite || !view?.draft || view.busy || editing === field) return;
-    if (editing) {
-      await save(false);
-      if (editing) return;
-    }
+    if (!canWrite || !view?.draft || view.accessLost || editing === field)
+      return;
+    const attempt = ++beginGeneration;
+    if (pendingSave) await pendingSave;
+    else if (editing) await save(false);
+    if (
+      attempt !== beginGeneration ||
+      editing ||
+      view?.busy ||
+      view?.accessLost ||
+      !view?.draft
+    )
+      return;
     saved = false;
     workspace?.edit({});
     editing = field;
@@ -113,7 +127,7 @@
     saving = true;
     pendingSave = (async () => {
       await workspace?.save();
-      if (!view?.error && !view?.conflict) {
+      if (!view?.error && !view?.conflict && !view?.accessLost) {
         editing = undefined;
         saved = true;
         if (focus) focusField(field);
@@ -129,6 +143,7 @@
     const field = editing;
     workspace?.cancel();
     editing = undefined;
+    if (!view?.metadata) refresh();
     focusField(field);
   }
   async function retry() {
@@ -139,9 +154,9 @@
     }
     saving = true;
     const field = editing;
-    await workspace?.retry();
+    await workspace?.retry(view.conflictVersion);
     saving = false;
-    if (!view?.error && !view?.conflict) {
+    if (!view?.error && !view?.conflict && !view?.accessLost) {
       editing = undefined;
       saved = true;
       focusField(field);
@@ -218,11 +233,22 @@
       >
     </div>
     {#if view?.conflict}
-      <p role="status">
-        Current saved {field}: {view.metadata?.[field] || 'Empty'}
-      </p>
-      <button type="button" onclick={cancel}>Use saved value</button>
-      <button type="button" onclick={() => void retry()}>Retry my draft</button>
+      {#if view.conflictVersion !== undefined}
+        <p role="status">
+          Current saved {field}: {view.metadata?.[field] || 'Empty'}
+        </p>
+        <button type="button" disabled={view.busy} onclick={cancel}
+          >Use saved value</button
+        >
+        <button type="button" disabled={view.busy} onclick={() => void retry()}
+          >Retry my draft</button
+        >
+      {:else}
+        <p role="alert">Current saved value is unavailable. {view.error}</p>
+        <button type="button" disabled={view.busy} onclick={() => void retry()}
+          >Load current value</button
+        >
+      {/if}
     {:else if view?.error}
       <p role="alert">{view.error}</p>
       <button type="button" onclick={() => void retry()}>Retry</button>
@@ -236,15 +262,30 @@
   <details
     bind:this={details}
     ontoggle={() => {
-      if (details?.open) refresh();
+      if (details?.open) {
+        positionPanel();
+        refresh();
+      }
     }}
   >
-    <summary aria-label="Task information" title="Private task information"
-      >ⓘ</summary
+    <summary
+      bind:this={anchor}
+      aria-label="Task information"
+      title="Private task information">ⓘ</summary
     >
-    <div class="metadata-popover">
+    <div
+      class="metadata-popover"
+      style:left={`${panelLeft}px`}
+      style:top={`${panelTop}px`}
+      style:max-height={`calc(100vh - ${panelTop + 8}px)`}
+    >
       <h2>Private task information</h2>
       {#if view?.metadata}
+        {#if view.conflict && view.conflictVersion === undefined}<p
+            role="status"
+          >
+            Last loaded values may be outdated.
+          </p>{/if}
         <section>
           <small>Title</small>
           {#if editing === 'title'}
@@ -293,26 +334,26 @@
       {#if view?.error && !editing && view.metadata}<p role="alert">
           {view.error}
         </p>{/if}
-      {#if blocks?.prelude}<details>
+      {#if view?.blocks?.prelude}<details>
           <summary>Prelude (private)</summary>
-          <pre>{blocks.prelude}</pre>
+          <pre>{view.blocks.prelude}</pre>
         </details>{/if}
-      {#if blocks?.postlude}<details>
+      {#if view?.blocks?.postlude}<details>
           <summary>Postlude (private)</summary>
-          <pre>{blocks.postlude}</pre>
+          <pre>{view.blocks.postlude}</pre>
         </details>{/if}
-      <Participants
-        entries={[]}
-        admissions={view?.admissions ?? []}
-        quota={view?.quota}
-        canReset={canWrite}
-        busy={view?.busy ?? true}
-        loading={!view?.quota && !!view?.loading}
-        admissionError={!view?.quota ? view?.error : undefined}
-        nextCursor={view?.nextCursor}
-        onMore={() => void workspace?.loadMore()}
-        onReset={(id) => void workspace?.revoke(id)}
-      />
+      {#if !view?.accessLost}<Participants
+          entries={[]}
+          admissions={view?.admissions ?? []}
+          quota={view?.quota}
+          canReset={canWrite}
+          busy={view?.busy ?? true}
+          loading={!view?.quota && !!view?.loading}
+          admissionError={!view?.quota ? view?.error : undefined}
+          nextCursor={view?.nextCursor}
+          onMore={() => void workspace?.loadMore()}
+          onReset={(id) => void workspace?.revoke(id)}
+        />{/if}
     </div>
   </details>
 </div>
@@ -340,12 +381,10 @@
     padding: 5px;
   }
   .metadata-popover {
-    position: absolute;
+    position: fixed;
     z-index: 20;
-    right: 0;
-    top: 100%;
-    width: min(390px, 85vw);
-    max-height: 75vh;
+    width: min(390px, calc(100vw - 16px));
+    overflow-wrap: anywhere;
     overflow-y: auto;
     padding: 16px;
     background: var(--panel);
@@ -365,6 +404,7 @@
     border: 1px solid transparent;
     text-align: left;
     width: 100%;
+    white-space: normal;
     padding: 6px 4px;
     justify-content: space-between;
     align-items: start;

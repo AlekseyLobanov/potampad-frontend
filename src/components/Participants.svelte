@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { participantColor, type PresenceEntry } from '../lib/editor/presence';
   import type { Admission } from '../lib/classroom';
   import type { ReviewerExamState } from '../lib/contracts';
@@ -26,6 +27,21 @@
     onReset?: (id: string) => void;
   } = $props();
   let resetting = $state<string>();
+  let confirmation = $state<HTMLDivElement>();
+  let cancelButton = $state<HTMLButtonElement>();
+  let resetRow: HTMLLIElement | null = null;
+  async function askReset(id: string, button: HTMLButtonElement) {
+    resetRow = button.closest('li');
+    resetting = id;
+    await tick();
+    confirmation?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    cancelButton?.focus();
+  }
+  async function cancelReset() {
+    resetting = undefined;
+    await tick();
+    resetRow?.querySelector('button')?.focus();
+  }
   const participants = $derived([
     ...new Map(entries.map((entry) => [entry.participant_id, entry])).values(),
   ]);
@@ -54,33 +70,39 @@
             >
             {#if canReset && !admission.revoked_at}
               {#if resetting === admission.participant_id}
-                <div role="alert">
+                <div role="alert" bind:this={confirmation}>
                   <p>
                     Reset admission for {admission.display_name}? All their
                     sessions will be revoked and the seat freed. Their history
                     and authorship are preserved. The room timer continues;
                     rejoining gives no new start or extra time.
                   </p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onclick={() => {
-                      onReset?.(admission.participant_id);
-                      resetting = undefined;
-                    }}>Confirm reset admission</button
-                  >
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onclick={() => (resetting = undefined)}>Cancel reset</button
-                  >
+                  <div class="reset-actions">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onclick={() => {
+                        onReset?.(admission.participant_id);
+                        resetting = undefined;
+                      }}>Confirm reset admission</button
+                    >
+                    <button
+                      type="button"
+                      bind:this={cancelButton}
+                      disabled={busy}
+                      onclick={() => void cancelReset()}>Cancel reset</button
+                    >
+                  </div>
                 </div>
               {:else}
                 <button
                   type="button"
                   disabled={busy}
-                  onclick={() => (resetting = admission.participant_id)}
-                  >Reset admission for {admission.display_name}</button
+                  onclick={(event) =>
+                    void askReset(
+                      admission.participant_id,
+                      event.currentTarget,
+                    )}>Reset admission for {admission.display_name}</button
                 >
               {/if}
             {/if}
@@ -113,6 +135,11 @@
 {/if}
 
 <style>
+  .reset-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
   .admissions h3 {
     font-size: 14px;
   }
