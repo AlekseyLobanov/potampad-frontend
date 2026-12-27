@@ -13,6 +13,17 @@ function fixture(items = [info], content = bytes) {
   };
   return { source, cache: new DatasetCache(source) };
 }
+it('preserves dataset hashing and rejects same-size tampering on HTTP', async () => {
+  vi.stubGlobal('crypto', {});
+  const { cache } = fixture();
+  expect(await cache.load(signal())).toMatchObject([
+    { name: info.name, sha256 },
+  ]);
+  const invalid = fixture([info], new TextEncoder().encode('tampered').buffer);
+  await expect(invalid.cache.load(signal())).rejects.toThrow(
+    'Dataset preparation is unavailable.',
+  );
+});
 it('mount-clean: fetches only after admission and retains originals across Worker mutation', async () => {
   const { cache, source } = fixture();
   expect(source.files).not.toHaveBeenCalled();

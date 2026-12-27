@@ -56,17 +56,37 @@ with sync_playwright() as pw:
     save = admin.get_by_role('button',name=re.compile(r'^Save (changes|settings)'))
     nav.get_by_role('button',name='Protection',exact=True).click()
     verification = admin.get_by_label('Require verification to create rooms',exact=True)
-    verification.check()
-    with admin.expect_response(lambda response: response.url.endswith('/admin/settings') and response.request.method == 'PATCH') as rejected:
-        save.click()
-    assert rejected.value.status == 400
-    expect(admin.get_by_role('alert')).to_contain_text('secret_file')
-    expect(verification).to_have_attribute('aria-invalid','true')
-    expect(verification).to_be_checked()
-    expect(verification).to_be_focused()
-    if os.environ.get('SCREENSHOT_DIR'):
-        admin.screenshot(path=os.environ['SCREENSHOT_DIR']+'/verification-error.png',full_page=True)
-    verification.uncheck()
+    if admin.evaluate('isSecureContext'):
+        verification.check()
+        with admin.expect_response(lambda response: response.url.endswith('/admin/settings') and response.request.method == 'PATCH') as rejected:
+            save.click()
+        assert rejected.value.status == 400
+        expect(admin.get_by_role('alert')).to_contain_text('secret_file')
+        expect(verification).to_have_attribute('aria-invalid','true')
+        expect(verification).to_be_checked()
+        expect(verification).to_be_focused()
+        if os.environ.get('SCREENSHOT_DIR'):
+            admin.screenshot(path=os.environ['SCREENSHOT_DIR']+'/verification-error.png',full_page=True)
+        verification.uncheck()
+    else:
+        export_verification = admin.get_by_label('Require verification to export history', exact=True)
+        for control in (verification, export_verification):
+            expect(control).to_be_disabled()
+            expect(control).not_to_be_checked()
+        expect(admin.get_by_text('Proof-of-work verification requires HTTPS', exact=False)).to_have_count(2)
+        headers = {'Origin': BASE, 'X-PotamPad-CSRF': '1'}
+        current = admin.request.get(BASE + '/api/v1/admin/settings').json()
+        rejected = admin.request.patch(BASE + '/api/v1/admin/settings', headers=headers, data={
+            'expected_version': current['version'],
+            'overrides': {'protection.pow.create_enabled': True, 'protection.pow.export_enabled': True},
+        })
+        assert rejected.status == 400
+        issues = rejected.json()['error']['details']['issues']
+        assert {issue['field'] for issue in issues} == {'protection.pow.create_enabled', 'protection.pow.export_enabled'}
+        assert all('HTTPS' in issue['message'] for issue in issues)
+        assert admin.request.get(BASE + '/api/v1/admin/settings').json()['version'] == current['version']
+        if os.environ.get('SCREENSHOT_DIR'):
+            admin.screenshot(path=os.environ['SCREENSHOT_DIR']+'/verification-unavailable-http.png',full_page=True)
     admin.get_by_text('Additional settings',exact=False).first.click()
     burst = admin.get_by_label('Admin login: burst requests',exact=True)
     burst.fill('0')

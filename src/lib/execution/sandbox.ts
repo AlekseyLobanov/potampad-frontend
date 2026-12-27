@@ -3,7 +3,9 @@ import { assets } from './assets';
 import type { ProgressSink, RuntimeKey } from './model';
 import { captureOutput, type OutputStream } from './output';
 import { startTimer } from './timer';
-import { datasetName, sha256, type Dataset } from './datasets';
+import { datasetName, type Dataset } from './datasets';
+import { sha256 } from './hash';
+import { randomBrowserUUID } from '../browser-profile';
 
 export type ExecutionLanguage = 'go' | 'python';
 export type RunResult = {
@@ -45,11 +47,11 @@ export async function prepare(
   signal.throwIfAborted();
   onProgress({ phase: 'initializing', received: 0, expected: null });
   const channel = new MessageChannel();
-  const id = crypto.randomUUID();
+  const id = randomBrowserUUID();
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.hidden = true;
-  frame.srcdoc = frameSource(location.origin, crypto.randomUUID());
+  frame.srcdoc = frameSource(location.origin, randomBrowserUUID());
   const { port1 } = channel;
   let phase:
     | 'connecting'

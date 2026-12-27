@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 async function fixture(profile = 'python-ml') {
   vi.resetModules();
   const { assets } = await import('./assets');
@@ -89,6 +92,24 @@ it('rejects corrupt approved wheel bytes before returning any Worker payload', a
   await expect(
     f.assets(f.key, new AbortController().signal, () => undefined),
   ).rejects.toThrow('Runtime digest mismatch');
+});
+it('checks same-size corruption using the HTTP SHA-256 fallback', async () => {
+  vi.stubGlobal('crypto', {});
+  const f = await fixture('python-numpy');
+  const signal = new AbortController().signal;
+  const read = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (path) => {
+    const response = await read(path);
+    if (String(path).endsWith('.whl')) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      bytes[0] ^= 1;
+      return new Response(bytes);
+    }
+    return response;
+  });
+  await expect(f.assets(f.key, signal, () => undefined)).rejects.toThrow(
+    'Runtime digest mismatch',
+  );
 });
 it('unknown digest HTTP 404 fails without index substitution or retry', async () => {
   vi.resetModules();

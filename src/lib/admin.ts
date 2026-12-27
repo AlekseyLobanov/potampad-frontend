@@ -29,6 +29,7 @@ export type BaseSource = 'default' | 'environment' | 'toml';
 export interface Settings {
   active_version?: number;
   activation_pending?: boolean;
+  proof_of_work_unavailable?: string;
   version: number;
   values: Record<string, SettingValue>;
   sources: Record<string, BaseSource | 'admin'>;

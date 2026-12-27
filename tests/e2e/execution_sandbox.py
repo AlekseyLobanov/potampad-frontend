@@ -115,6 +115,8 @@ except (OSError, ImportError, NotImplementedError):
             created = page.request.post(f"{base}/api/v1/rooms", data={"alias": alias, "language": language, "display_name": "Alex"}, headers=headers)
             assert created.status == 201, created.status
             page.goto(f"{base}/r/{alias}")
+            if os.environ.get("POTAMPAD_E2E_REQUIRE_INSECURE_ORIGIN") == "1":
+                assert page.evaluate("location.protocol === 'http:' && !isSecureContext && !crypto.subtle && !crypto.randomUUID")
             expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
             page.get_by_role("button", name="Room actions").click()
             execution = page.get_by_role("switch", name="Code execution")

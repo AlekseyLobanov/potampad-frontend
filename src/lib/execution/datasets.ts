@@ -1,3 +1,4 @@
+import { sha256 } from './hash';
 export type Dataset = { name: string; bytes: ArrayBuffer; sha256: string };
 export type RoomFileInfo = {
   name: string;
@@ -11,12 +12,6 @@ export type DatasetSource = {
 };
 export const datasetName = (name: unknown): name is string =>
   typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name);
-export async function sha256(bytes: ArrayBuffer) {
-  return Array.from(
-    new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-    (b) => b.toString(16).padStart(2, '0'),
-  ).join('');
-}
 const invalid = () => new Error('Dataset preparation is unavailable.');
 // Owned by one admitted execution controller. Never persisted or shared with public caches.
 export class DatasetCache {
