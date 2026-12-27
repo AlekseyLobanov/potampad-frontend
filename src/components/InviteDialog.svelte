@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from '../lib/clipboard';
   import { onMount } from 'svelte';
   import Dialog from './Dialog.svelte';
   import { participantURL, reviewerURL } from '../lib/links';
@@ -54,7 +55,7 @@
 
   async function copy(label: string, value: string) {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       status = `${label} copied.`;
     } catch {
       status = `Copy the ${label.toLowerCase()} from the field.`;

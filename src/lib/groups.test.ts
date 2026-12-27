@@ -32,6 +32,21 @@ const draft = {
   postlude: '',
 };
 describe('group management available contracts', () => {
+  it('generates idempotency keys in an insecure browser context', async () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: globalThis.crypto.getRandomValues.bind(
+        globalThis.crypto,
+      ),
+    });
+    const attempt = new CreationAttempt<{ title: string }, string>(
+      async (_input, key) => key,
+    );
+    const result = await attempt.submit({ title: 'LAN group' });
+    expect(await attempt.submit({ title: 'LAN group' })).toBe(result);
+    expect(result).toMatch(
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+    );
+  });
   it('converts nonzero UTC offsets and local input and rejects invalid calendar dates', () => {
     expect(utcInput('2027-01-15T10:00:00+03:00')).toBe(
       '2027-01-15T07:00:00.000Z',

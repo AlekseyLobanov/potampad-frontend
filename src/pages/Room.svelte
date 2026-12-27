@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from '../lib/clipboard';
   import { onMount, tick } from 'svelte';
   import { fade } from 'svelte/transition';
   import Dialog from '../components/Dialog.svelte';
@@ -687,7 +688,7 @@
 
   async function copy(title: string, value: string, multiline = false) {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       if (!lifetime.signal.aborted) showNotice(`${title} copied`);
     } catch {
       if (!lifetime.signal.aborted) share = { title, value, multiline };

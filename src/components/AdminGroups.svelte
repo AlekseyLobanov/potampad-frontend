@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { copyText } from '../lib/clipboard';
+  import { randomBrowserUUID } from '../lib/browser-profile';
   import { onMount } from 'svelte';
   import GroupActions from './GroupActions.svelte';
   import { newGroupActionState, type GroupActionState } from '../lib/groups';
@@ -398,9 +400,7 @@
     clearCopied();
     error = '';
     try {
-      await navigator.clipboard.writeText(
-        new URL(room.room_url, location.origin).href,
-      );
+      await copyText(new URL(room.room_url, location.origin).href);
       showCopied('Participant link copied.');
     } catch {
       error = 'Could not copy the participant link. Try again.';
@@ -422,9 +422,7 @@
         if (address.value) pendingCopyRoom = room.id;
       }
       if (!address.value) return;
-      await navigator.clipboard.writeText(
-        new URL(address.value, location.origin).href,
-      );
+      await copyText(new URL(address.value, location.origin).href);
       if (group !== expanded?.id || lifetime.signal.aborted || signingOut)
         return;
       showCopied('Reviewer link copied.');
@@ -479,7 +477,7 @@
     busy = true;
     error = '';
     try {
-      deletionKey ||= crypto.randomUUID();
+      deletionKey ||= randomBrowserUUID();
       await deleteGroup(
         expanded.id,
         deletionConfirm,
@@ -611,8 +609,7 @@
         <button
           type="button"
           onclick={() =>
-            navigator.clipboard
-              .writeText(expanded!.id)
+            copyText(expanded!.id)
               .then(() => {
                 showCopied('Group ID copied.');
               })
