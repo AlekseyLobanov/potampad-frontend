@@ -6,6 +6,7 @@ import {
   getMetricsHistory,
   histogramQuantile,
   localDateTime,
+  legendMetricValue,
   metricGroups,
   panelData,
   parseRange,
@@ -80,6 +81,16 @@ describe('metrics range and request contracts', () => {
       credentials: 'same-origin',
       cache: 'no-store',
     });
+  });
+  it('uses the last available legend value only without a selected point', () => {
+    const values = [10, 0, null, NaN];
+    expect(legendMetricValue(values, null, null)).toBe(0);
+    expect(legendMetricValue(values, undefined, null)).toBe(0);
+    expect(legendMetricValue(values, 0, 10)).toBe(10);
+    expect(legendMetricValue(values, 2, null)).toBeNull();
+    expect(legendMetricValue([null, NaN], null, null)).toBeNull();
+    expect(legendMetricValue([], null, null)).toBeNull();
+    expect(legendMetricValue([10, 12], null, null)).toBe(12);
   });
   it('formats available and missing values and raw gauges', () => {
     expect(formatMetric(null, 'bytes')).toBe('N/A');

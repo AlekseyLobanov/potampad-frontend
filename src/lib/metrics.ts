@@ -144,6 +144,20 @@ export function formatMetric(
   return `${decimal(value)}${unit === 'rate' ? '/s' : ''}`;
 }
 
+// Use the latest finite value only while the chart cursor has no selected point.
+export function legendMetricValue(
+  values: ArrayLike<number | null | undefined>,
+  cursorIndex: number | null | undefined,
+  selectedValue: number | null | undefined,
+): number | null {
+  if (cursorIndex != null) return selectedValue ?? null;
+  for (let index = values.length - 1; index >= 0; index--) {
+    const value = values[index];
+    if (value != null && Number.isFinite(value)) return value;
+  }
+  return null;
+}
+
 export function currentValue(
   status: MetricsStatus | undefined,
   name: string,

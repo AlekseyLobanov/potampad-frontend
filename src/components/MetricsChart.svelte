@@ -4,6 +4,7 @@
   import 'uplot/dist/uPlot.min.css';
   import {
     formatMetric,
+    legendMetricValue,
     type ChartPanel,
     type PlotData,
     type TimeRange,
@@ -94,8 +95,12 @@
       series: [
         {
           label: 'Time',
-          value: (_, value) =>
-            value == null ? '—' : new Date(value * 1000).toLocaleString(),
+          value: (chart, value) =>
+            chart.cursor.idx == null
+              ? 'Latest available'
+              : value == null
+                ? '—'
+                : new Date(value * 1000).toLocaleString(),
         },
         ...data.series.map(
           (series, index): uPlot.Series => ({
@@ -104,10 +109,16 @@
             width: 1.5,
             points: { show: false },
             spanGaps: false,
-            value: (_, value) =>
-              panel.unit === 'bits/s' && value != null
+            value: (chart, rawValue, seriesIdx) => {
+              const value = legendMetricValue(
+                chart.data[seriesIdx],
+                chart.cursor.idx,
+                rawValue,
+              );
+              return panel.unit === 'bits/s' && value != null
                 ? `${formatMetric(value, panel.unit)} (${formatMetric(value / 8, 'bytes/s')})`
-                : formatMetric(value, panel.unit),
+                : formatMetric(value, panel.unit);
+            },
           }),
         ),
       ],
