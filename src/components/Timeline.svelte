@@ -250,7 +250,11 @@
           <strong>Timeline legend</strong>
           <dl>
             <dt>Edit activity</dt>
-            <dd>Characters added and removed</dd>
+            <dd>
+              Total characters edited per interval<br />
+              <span class="edit-added">＋ Added</span> ·
+              <span class="edit-deleted">− Removed</span>
+            </dd>
             <dt>Code size</dt>
             <dd>Total characters in each revision</dd>
             <dt><span aria-hidden="true">▶ </span>Run</dt>
@@ -344,17 +348,31 @@
             {@const left = x(Date.parse(bucket.started_at))}
             {@const right = x(Date.parse(bucket.ended_at))}
             {#if value}
-              <rect
-                x={left}
-                y={y(value)}
-                width={Math.max(0.5, right - left - 0.3)}
-                height={40 - y(value)}
-                fill="var(--accent)"
-              >
+              {@const width = Math.max(0.5, right - left - 0.3)}
+              <g>
                 <title
-                  >{tooltipTime.format(new Date(bucket.started_at))} · {value} characters</title
+                  >{tooltipTime.format(new Date(bucket.started_at))} · Total: {value}
+                  · Added: {bucket.added} · Removed: {bucket.deleted}</title
                 >
-              </rect>
+                {#if bucket.added}
+                  <rect
+                    class="edit-added"
+                    x={left}
+                    y={y(bucket.added)}
+                    {width}
+                    height={40 - y(bucket.added)}
+                  />
+                {/if}
+                {#if bucket.deleted}
+                  <rect
+                    class="edit-deleted"
+                    x={left}
+                    y={y(value)}
+                    {width}
+                    height={y(bucket.added) - y(value)}
+                  />
+                {/if}
+              </g>
             {/if}
           {/each}
         {/if}
@@ -593,6 +611,14 @@
   .legend-popup dd {
     color: var(--muted);
     margin: 0;
+  }
+  .edit-added {
+    color: var(--live);
+    fill: var(--live);
+  }
+  .edit-deleted {
+    color: var(--danger);
+    fill: var(--danger);
   }
   .timeline-tooltip {
     --tip-max: min(270px, calc(100vw - 16px));

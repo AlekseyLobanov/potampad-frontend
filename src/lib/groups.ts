@@ -1,3 +1,4 @@
+import { randomBrowserUUID } from './browser-profile';
 import { request } from './api';
 import type {
   ClassroomPage,
@@ -224,7 +225,7 @@ export class CreationAttempt<I, O> {
     const body = JSON.stringify(input);
     if (body !== this.body || !this.key) {
       this.body = body;
-      this.key = crypto.randomUUID();
+      this.key = randomBrowserUUID();
     }
     return this.operation(JSON.parse(this.body) as I, this.key, this.signal);
   }

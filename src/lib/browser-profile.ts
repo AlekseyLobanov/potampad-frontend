@@ -3,9 +3,8 @@ const idKey = 'potampad.browser-client-id';
 const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 let temporaryID: string | undefined;
 
-function newBrowserID(): string | undefined {
+export function randomBrowserUUID(): string {
   const crypto = globalThis.crypto;
-  if (!crypto) return undefined;
   if (crypto.randomUUID) return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 15) | 64;
@@ -20,6 +19,10 @@ function newBrowserID(): string | undefined {
     hex.slice(16, 20),
     hex.slice(20),
   ].join('-');
+}
+
+function newBrowserID(): string | undefined {
+  return globalThis.crypto ? randomBrowserUUID() : undefined;
 }
 
 export function browserClientID(): string | undefined {

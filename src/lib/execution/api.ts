@@ -1,3 +1,4 @@
+import { randomBrowserUUID } from '../browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from '../api';
 import { datasetName, type RoomFileInfo } from './datasets';
 import type { RunResult } from './sandbox';
@@ -27,7 +28,7 @@ export function executionAPI(alias: string, clientID: string) {
       method,
       signal,
       ...jsonBody({
-        request_id: crypto.randomUUID(),
+        request_id: randomBrowserUUID(),
         client_id: clientID,
         ...payload,
       }),

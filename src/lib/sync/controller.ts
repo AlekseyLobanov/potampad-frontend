@@ -1,3 +1,4 @@
+import { randomBrowserUUID } from '../browser-profile';
 import { getSyncedVersion, sendableUpdates } from '@codemirror/collab';
 import type { EditorState, Text, Transaction } from '@codemirror/state';
 import { ApiError } from '../api';
@@ -477,7 +478,7 @@ export class SyncController {
     }
     const updates: WireEdit[] = [];
     const batch = this.batchEnvelope(
-      batchID?.() ?? crypto.randomUUID(),
+      batchID?.() ?? randomBrowserUUID(),
       getSyncedVersion(state),
       updates,
       pending

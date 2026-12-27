@@ -242,6 +242,10 @@
         {@const dirty = draft[key] !== undefined}
         {@const reset = draft[key] === null}
         {@const value = reset ? baseline : (draft[key] ?? current)}
+        {@const verificationUnavailable =
+          key.startsWith('protection.pow.') && key.endsWith('_enabled')
+            ? settings.proof_of_work_unavailable
+            : undefined}
         <div
           class="setting"
           class:dirty
@@ -266,8 +270,11 @@
                   aria-invalid={fieldIssues(key).length ? true : undefined}
                   aria-describedby={fieldIssues(key).length
                     ? `${key}-errors`
-                    : undefined}
+                    : verificationUnavailable
+                      ? `${key}-unavailable`
+                      : undefined}
                   type="checkbox"
+                  disabled={!!verificationUnavailable}
                   checked={value === true}
                   onchange={(event) => edit(key, event.currentTarget.checked)}
                 />
@@ -383,6 +390,13 @@
               Applies to new rooms. Records ordinary participants’ tab
               visibility, window focus and connection loss; reviewer activity is
               excluded.
+            </p>{/if}
+          {#if verificationUnavailable}<p
+              class="help"
+              id={`${key}-unavailable`}
+            >
+              {verificationUnavailable} Leave verification disabled or configure
+              HTTPS.
             </p>{/if}
           {@render fieldErrors(key)}
           {#if dirty || stored}

@@ -1,3 +1,4 @@
+import { httpStreamingSHA256, sha256 } from './hash';
 import type { ProgressSink, RuntimeKey } from './model';
 import approved from '../../../runtime/python/artifacts.json';
 import profiles from '../../../runtime/python/profiles.json';
@@ -11,12 +12,6 @@ type Asset = { file: string; sha256: string; bytes: number };
 const hex = /^[a-f0-9]{64}$/;
 const filename = /^[\w.-]+-[a-f0-9]{16}\.[\w]+$/;
 const invalid = () => new Error('Invalid runtime manifest');
-async function hash(bytes: ArrayBuffer) {
-  return Array.from(
-    new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-    (b) => b.toString(16).padStart(2, '0'),
-  ).join('');
-}
 async function response(path: string, signal: AbortSignal) {
   const result = await fetch('/runtime/' + path, { signal, redirect: 'error' });
   if (!result.ok)
@@ -80,7 +75,7 @@ export async function assets(
     if (
       !hex.test(digest) ||
       digest !==
-        (await hash(new TextEncoder().encode(JSON.stringify(body)).buffer)) ||
+        (await sha256(new TextEncoder().encode(JSON.stringify(body)).buffer)) ||
       (key.digest && key.digest !== digest)
     )
       throw new Error('Runtime digest mismatch');
@@ -138,7 +133,7 @@ export async function assets(
     if (
       !hex.test(go.digest) ||
       go.digest !==
-        (await hash(
+        (await sha256(
           new TextEncoder().encode(JSON.stringify({ assets: go.assets }))
             .buffer,
         )) ||
@@ -167,8 +162,11 @@ export async function assets(
     const reader = result.body?.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
+    let hasher: Awaited<ReturnType<typeof httpStreamingSHA256>>;
     try {
       if (reader) {
+        hasher = await httpStreamingSHA256();
+        signal.throwIfAborted();
         for (;;) {
           const { done, value } = await reader.read();
           signal.throwIfAborted();
@@ -178,6 +176,7 @@ export async function assets(
           received += value.byteLength;
           onProgress({ phase: 'downloading', received, expected });
           if (size > entry.bytes) throw new Error('Runtime digest mismatch');
+          hasher?.update(value);
         }
       } else {
         const bytes = new Uint8Array(await result.arrayBuffer());
@@ -198,7 +197,10 @@ export async function assets(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    if (size !== entry.bytes || (await hash(bytes.buffer)) !== entry.sha256)
+    if (
+      size !== entry.bytes ||
+      (hasher ? hasher.digest() : await sha256(bytes.buffer)) !== entry.sha256
+    )
       throw new Error('Runtime digest mismatch');
     signal.throwIfAborted();
     resourceBytes.set(identity, bytes.buffer);

@@ -116,6 +116,17 @@ def create_and_read_invite(page):
     assert reviewer_url.startswith(participant_url + '#reviewer=')
     assert parse_qs(urlparse(reviewer_url).fragment)['reviewer'][0]
 
+    if not page.evaluate('isSecureContext'):
+        copy = button(dialog, 'Copy reviewer link')
+        copy.evaluate("element => element.addEventListener('click', () => document.activeElement.blur(), {capture: true, once: true})")
+        copy.click()
+        expect(dialog.get_by_text('Reviewer link copied.', exact=True)).to_be_visible()
+        dialog.evaluate("element => { const field = document.createElement('input'); field.id = 'clipboard-check'; element.append(field); field.focus(); }")
+        check = dialog.locator('#clipboard-check')
+        check.press('Control+V')
+        expect(check).to_have_value(reviewer_url)
+        check.evaluate('element => element.remove()')
+
     page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new Error('test')}}})")
     button(dialog, 'Copy reviewer link').click()
     expect(dialog.get_by_text('Copy the reviewer link from the field.')).to_be_visible()

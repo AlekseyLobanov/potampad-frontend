@@ -1,3 +1,4 @@
+import { randomBrowserUUID } from '../browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from '../api';
 import type { PresenceEntry, PresenceUpdate } from '../editor/presence';
 import type { DurableEvent, Push, Receipt, SyncPage } from './consumer';
@@ -393,7 +394,7 @@ export function browserTransport(
         socket.send(
           JSON.stringify({
             type: 'presence.update',
-            request_id: crypto.randomUUID(),
+            request_id: randomBrowserUUID(),
             payload: update,
           }),
         );
