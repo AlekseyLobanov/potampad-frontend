@@ -327,8 +327,12 @@ def test_live_note(browser, base):
 
 
 def test_paged_playback(browser, base):
-    reviewer, participant, _, _, _ = open_room(browser, base)
+    reviewer, participant, endpoint, _, _ = open_room(browser, base, controlled_clock=True)
     try:
+        policy = reviewer.request.get(endpoint + "/settings")
+        assert policy.status == 200
+        poll_interval = policy.json()["history"]["refresh_interval_ms"]
+        assert poll_interval > 0
         editor = participant.get_by_label("Code editor")
         reviewer.get_by_label("Code editor").press_sequentially("_")
         expect(editor).to_have_text("_")
@@ -353,6 +357,10 @@ def test_paged_playback(browser, base):
             return {key: row.dataset.historyKey, offset: row.getBoundingClientRect().top - top};
         }""")
         editor.press_sequentially("y")
+        # Observe the real server-applied echo before one configured client poll.
+        # Server time, policy, assertion timeouts and scroll checks stay intact.
+        expect(reviewer.get_by_label("Code editor")).to_have_text("_" + "x" * 105 + "y")
+        reviewer.clock.fast_forward(poll_interval)
         expect(history.get_by_role("button", name="Revision 107 · Sam", exact=False)).to_be_visible()
         reviewer.wait_for_function("""anchor => {
             const scroller = document.querySelector('.review-content');
