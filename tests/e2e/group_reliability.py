@@ -13,6 +13,9 @@ from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ['BASE_URL'].rstrip('/')
 HEADERS = {'Origin': BASE, 'X-PotamPad-CSRF': '1'}
+# Reuse only the administrative credential in this disposable suite. Room
+# cookies and local storage stay isolated; explicit logout still revokes it.
+_admin_cookies = []
 
 
 def button(page, name):
@@ -27,9 +30,18 @@ def create(context, kind, body):
 
 
 def fixture(browser):
+    global _admin_cookies
     context = browser.new_context(viewport={'width': 1280, 'height': 800})
-    assert context.request.post(BASE+'/api/v1/admin/session', headers=HEADERS,
-        data={'token': os.environ['POTAMPAD_E2E_ADMIN_TOKEN']}).status == 200
+    if _admin_cookies:
+        context.add_cookies(_admin_cookies)
+    session = context.request.get(BASE+'/api/v1/admin/session')
+    assert session.status in (200, 401)
+    if session.status == 401:
+        assert context.request.post(BASE+'/api/v1/admin/session', headers=HEADERS,
+            data={'token': os.environ['POTAMPAD_E2E_ADMIN_TOKEN']}).status == 200
+    _admin_cookies = [cookie for cookie in context.cookies()
+        if cookie['name'] == 'potampad_admin']
+    assert len(_admin_cookies) == 1
     group = create(context, 'groups', {'title': 'Reliability '+uuid4().hex[:8]})
     room = create(context, 'rooms', {'title': 'Target room', 'group_id': group['id'],
         'time_limit_ms': 600000})
@@ -179,6 +191,55 @@ def retained_operation(browser):
                 expect(actions.get_by_label('Additional minutes')).to_have_value('5')
                 expect(button(actions,'Apply group action')).to_be_enabled()
                 assert limit(context,other_room)==600000
+        finally:
+            context.close()
+
+
+def late_accepted_response(browser):
+    for logout in (False, True):
+        context, page, a, room = fixture(browser)
+        try:
+            b = create(context, 'groups', {'title': 'Late reply '+uuid4().hex[:8]})
+            button(page,'Rooms').click(); button(page,'Room Groups').click(); button(page,a['title']).click()
+            actions = page.get_by_role('region',name='Group actions')
+            page.locator('#group-action').select_option('extend')
+            actions.get_by_label('Additional minutes').fill('10')
+            held = []
+            errors = []
+            posts = []
+            page.on('pageerror',lambda error:errors.append(str(error)))
+            page.on('request',lambda request:posts.append(1) if request.method=='POST' and request.url.endswith('/actions') else None)
+            def accept(route):held.append((route,route.fetch()))
+            page.route('**/manage/groups/'+a['id']+'/actions',accept)
+            page.route('**/manage/operations/**',lambda route:route.fulfill(status=503,json={}))
+            button(actions,'Apply group action').click(); wait_held(page,held)
+            route,response = held.pop(); assert response.status==202
+            if logout:
+                button(page,'Sign out').click()
+                # The server already accepted the operation. Settle the held
+                # browser route after logout cancels its request.
+                route.abort('aborted')
+                page.get_by_label('Administration token').fill(os.environ['POTAMPAD_E2E_ADMIN_TOKEN'])
+                button(page,'Sign in').click(); button(page,'Room Groups').click(); button(page,a['title']).click()
+                expect(button(actions,'Refresh operation')).to_have_count(0)
+                expect(button(actions,'Apply group action')).to_be_enabled()
+            else:
+                button(page,b['title']).click()
+                with page.expect_response(lambda r:r.request.method=='POST' and r.url.endswith('/actions')):
+                    route.fulfill(response=response)
+                page.wait_for_timeout(200)
+                expect(button(actions,'Refresh operation')).to_have_count(0)
+                expect(button(actions,'Apply group action')).to_be_enabled()
+                button(page,a['title']).click()
+                expect(button(actions,'Refresh operation')).to_be_visible()
+                expect(button(actions,'Apply group action')).to_be_disabled()
+                page.unroute('**/manage/operations/**')
+                button(actions,'Refresh operation').click(); completed(actions)
+            deadline=time.monotonic()+15
+            while limit(context,room)!=1200000:
+                assert time.monotonic()<deadline
+                page.wait_for_timeout(10)
+            assert posts==[1] and not errors
         finally:
             context.close()
 
@@ -448,12 +509,12 @@ def reviewer_identity(browser):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=('all', 'actions', 'retention', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
+    parser.add_argument('--case', choices=('all', 'actions', 'retention', 'late', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
     selected = parser.parse_args().case
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
-            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response), ('retention', retained_operation),
+            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response), ('retention', retained_operation), ('late', late_accepted_response),
                               ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts), ('copy', copy_feedback), ('identity', reviewer_identity)):
                 if selected in ('all', name):
                     run(browser)

@@ -28,18 +28,22 @@
     actionSignal: AbortSignal;
     signingOut?: boolean;
   } = $props();
+  // Keyed components may be destroyed while a POST still completes. Keep its
+  // identity and record independent of the parent's later selection/logout.
+  const stateForGroup = untrack(() => actionState);
+  const groupId = untrack(() => id);
   const lifetime = new AbortController();
   const monitor = new OperationPages();
   let polling = $state(false);
   let observedOperation: string | undefined;
   $effect(() => {
-    const op = actionState.operationId;
+    const op = stateForGroup.operationId;
     if (op && op !== observedOperation) untrack(() => void poll(op));
   });
   const pending = $derived(
-    !!actionState.operationId &&
-      (!actionState.operation ||
-        !['completed', 'failed'].includes(actionState.operation.state)),
+    !!stateForGroup.operationId &&
+      (!stateForGroup.operation ||
+        !['completed', 'failed'].includes(stateForGroup.operation.state)),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -52,13 +56,13 @@
   function fail(failure: unknown) {
     if (lifetime.signal.aborted) return;
     if (failure instanceof ApiError && failure.status === 401) onExpired();
-    actionState.error = managementError(failure);
+    stateForGroup.error = managementError(failure);
   }
   async function poll(op: string, more = false) {
     if (polling) return;
     observedOperation = op;
     polling = true;
-    actionState.error = '';
+    stateForGroup.error = '';
     const stamp = ++generation;
     try {
       if (more) await monitor.more(op);
@@ -66,9 +70,9 @@
       if (lifetime.signal.aborted || stamp !== generation || !monitor.value)
         return;
       const value = monitor.value;
-      actionState.operation = value;
-      actionState.pages = value.items;
-      actionState.cursor = value.next_cursor ?? undefined;
+      stateForGroup.operation = value;
+      stateForGroup.pages = value.items;
+      stateForGroup.cursor = value.next_cursor ?? undefined;
       if (!['completed', 'failed'].includes(value.state))
         timer = setTimeout(() => void poll(op), 1500);
       else onChanged();
@@ -80,19 +84,19 @@
   }
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (actionState.busy || polling || pending || signingOut) return;
-    actionState.error = '';
+    if (stateForGroup.busy || polling || pending || signingOut) return;
+    stateForGroup.error = '';
     try {
       let input: GroupAction;
-      if (actionState.action === 'close') input = { action: 'close' };
-      else if (actionState.action === 'extend') {
-        const delta = Number(actionState.minutes) * 60000;
+      if (stateForGroup.action === 'close') input = { action: 'close' };
+      else if (stateForGroup.action === 'extend') {
+        const delta = Number(stateForGroup.minutes) * 60000;
         if (!Number.isSafeInteger(delta) || delta <= 0 || delta > 31536000000)
           throw new Error('Choose a positive extension of at most365 days.');
         input = { action: 'extend', delta_ms: delta };
       } else {
-        const begin_at = utcInput(actionState.begin),
-          end_at = utcInput(actionState.end);
+        const begin_at = utcInput(stateForGroup.begin),
+          end_at = utcInput(stateForGroup.end);
         if (
           (begin_at === null) !== (end_at === null) ||
           (begin_at && end_at && !utcBefore(begin_at, end_at))
@@ -102,20 +106,20 @@
           );
         input = { action: 'window', begin_at, end_at };
       }
-      actionState.busy = true;
-      actionState.attempt ??= new CreationAttempt<
+      stateForGroup.busy = true;
+      stateForGroup.attempt ??= new CreationAttempt<
         GroupAction,
         { operation_id: string }
       >(
-        (body, key, signal) => startAction(id, body, key, signal),
+        (body, key, signal) => startAction(groupId, body, key, signal),
         actionSignal,
       );
-      const accepted = await actionState.attempt.submit(input);
-      actionState.operationId = accepted.operation_id;
-      actionState.operation = undefined;
-      actionState.pages = [];
-      actionState.cursor = undefined;
-      actionState.attempt.reset();
+      const accepted = await stateForGroup.attempt.submit(input);
+      stateForGroup.operationId = accepted.operation_id;
+      stateForGroup.operation = undefined;
+      stateForGroup.pages = [];
+      stateForGroup.cursor = undefined;
+      stateForGroup.attempt.reset();
       if (lifetime.signal.aborted) return;
       monitor.reset();
       clearTimeout(timer);
@@ -123,7 +127,7 @@
     } catch (failure) {
       fail(failure);
     } finally {
-      actionState.busy = false;
+      stateForGroup.busy = false;
     }
   }
 </script>
@@ -138,54 +142,56 @@
     <label for="group-action">Action</label><select
       id="group-action"
       class="field"
-      bind:value={actionState.action}
+      bind:value={stateForGroup.action}
       ><option value="close">End rooms</option><option value="extend"
         >Extend time limits</option
       ><option value="window">Change window</option></select
-    >{#if actionState.action === 'extend'}<label
+    >{#if stateForGroup.action === 'extend'}<label
         >Additional minutes<input
           class="field"
-          bind:value={actionState.minutes}
+          bind:value={stateForGroup.minutes}
         /></label
       >
       <p>
         No-limit rooms are skipped. Existing windows still cap deadlines.
-      </p>{:else if actionState.action === 'window'}<label
+      </p>{:else if stateForGroup.action === 'window'}<label
         >Window begins<input
           class="field"
           type="datetime-local"
           step="1"
-          bind:value={actionState.begin}
+          bind:value={stateForGroup.begin}
         /></label
       ><label
         >Window ends<input
           class="field"
           type="datetime-local"
           step="1"
-          bind:value={actionState.end}
+          bind:value={stateForGroup.end}
         /></label
       >
       <p>
         Use local time. A started room's beginning cannot change.
       </p>{/if}<button
       type="submit"
-      disabled={actionState.busy || polling || pending || signingOut}
+      disabled={stateForGroup.busy || polling || pending || signingOut}
       >Apply group action</button
     >
   </form>
-  {#if actionState.operationId}{#if actionState.operation}<p role="status">
-        {actionState.operation.state}: {actionState.operation.counters.total} rooms,
-        {actionState.operation.counters.pending} pending, {actionState.operation
-          .counters.succeeded} succeeded, {actionState.operation.counters
-          .skipped} skipped, {actionState.operation.counters.conflict} conflicts,
-        {actionState.operation.counters.stopped} stopped.
+  {#if stateForGroup.operationId}{#if stateForGroup.operation}<p role="status">
+        {stateForGroup.operation.state}: {stateForGroup.operation.counters
+          .total} rooms,
+        {stateForGroup.operation.counters.pending} pending, {stateForGroup
+          .operation.counters.succeeded} succeeded, {stateForGroup.operation
+          .counters.skipped} skipped, {stateForGroup.operation.counters
+          .conflict} conflicts,
+        {stateForGroup.operation.counters.stopped} stopped.
       </p>
       <p>Each poll shows current results; pages may observe later progress.</p>
     {:else}<p role="status">
         Operation accepted. Refresh its status to read the outcome before
         starting another action.
       </p>{/if}
-    {#each actionState.pages as item (item.room_id)}<p>
+    {#each stateForGroup.pages as item (item.room_id)}<p>
         <code>{item.room_id}</code>: {item.status}
         {item.code
           ? ((
@@ -203,19 +209,21 @@
               } as Record<string, string>
             )[item.code] ?? 'Could not apply')
           : ''} · version {item.version ?? '—'}
-      </p>{/each}{#if actionState.cursor}<button
+      </p>{/each}{#if stateForGroup.cursor}<button
         disabled={polling}
         onclick={() => {
           clearTimeout(timer);
-          void poll(actionState.operationId!, true);
+          void poll(stateForGroup.operationId!, true);
         }}>More outcomes</button
       >{/if}<button
       disabled={polling}
       onclick={() => {
         clearTimeout(timer);
-        void poll(actionState.operationId!);
+        void poll(stateForGroup.operationId!);
       }}>Refresh operation</button
-    >{/if}{#if actionState.error}<p role="alert">{actionState.error}</p>{/if}
+    >{/if}{#if stateForGroup.error}<p role="alert">
+      {stateForGroup.error}
+    </p>{/if}
 </section>
 
 <style>
