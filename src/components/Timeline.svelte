@@ -55,6 +55,7 @@
   let legend = $state(false);
   let tip = $state.raw<{
     anchor: Element;
+    bucketStartedAt?: string;
     text: string;
     x: number;
     y: number;
@@ -193,15 +194,57 @@
     timer = setTimeout(hideLegend, 5000);
   }
 
-  function showTip(event: Event, text: string) {
+  function editDescription(bucket: TimelineData['edits'][number]) {
+    return `${tooltipTime.format(new Date(bucket.started_at))} · Total: ${bucket.added + bucket.deleted} · Added: ${bucket.added} · Removed: ${bucket.deleted}`;
+  }
+
+  function showTip(
+    event: Event,
+    text: string,
+    bucketStartedAt: string | undefined = undefined,
+  ) {
     if (legend) return;
     const anchor = event.currentTarget as Element;
     tip = {
       anchor,
+      bucketStartedAt,
       text,
       ...timelineTooltipPosition(anchor.getBoundingClientRect()),
     };
   }
+
+  $effect(() => {
+    const current = tip;
+    if (!current?.bucketStartedAt) return;
+    const bucket =
+      metric === 'edits'
+        ? data?.edits.find(
+            (item) => item.started_at === current.bucketStartedAt,
+          )
+        : undefined;
+    if (
+      !bucket ||
+      !(bucket.added + bucket.deleted) ||
+      !current.anchor.isConnected ||
+      !Number.isFinite(first + last) ||
+      !graphWidth
+    ) {
+      tip = undefined;
+      return;
+    }
+    const text = editDescription(bucket);
+    const position = timelineTooltipPosition(
+      current.anchor.getBoundingClientRect(),
+    );
+    if (
+      text !== current.text ||
+      position.x !== current.x ||
+      position.y !== current.y ||
+      position.above !== current.above
+    ) {
+      tip = { ...current, text, ...position };
+    }
+  });
 
   function hideTip(event: Event) {
     if (tip?.anchor === event.currentTarget) tip = undefined;
@@ -345,11 +388,12 @@
             {@const right = x(Date.parse(bucket.ended_at))}
             {#if value}
               {@const width = Math.max(0.5, right - left - 0.3)}
-              {@const description = `${tooltipTime.format(new Date(bucket.started_at))} · Total: ${value} · Added: ${bucket.added} · Removed: ${bucket.deleted}`}
+              {@const description = editDescription(bucket)}
               <g
                 role="group"
                 aria-label={description}
-                onpointerenter={(event) => showTip(event, description)}
+                onpointerenter={(event) =>
+                  showTip(event, description, bucket.started_at)}
                 onpointerleave={hideTip}
               >
                 {#if bucket.added}
