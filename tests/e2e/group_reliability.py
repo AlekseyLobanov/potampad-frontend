@@ -8,6 +8,7 @@ import os
 import re
 import time
 from uuid import uuid4
+from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ['BASE_URL'].rstrip('/')
@@ -110,6 +111,74 @@ def accepted_read_failure(browser):
             completed(actions)
             assert limit(context, room) == (2400000 if previous_success else 1800000)
             assert len(set(posts)) == old_count+2
+        finally:
+            context.close()
+
+
+def retained_operation(browser):
+    for navigation in ('collapse', 'other-group', 'section', 'logout'):
+        context, page, group, room = fixture(browser)
+        try:
+            other = create(context, 'groups', {'title': 'Independent '+uuid4().hex[:8]})
+            other_room = create(context, 'rooms', {'title':'Independent room','group_id':other['id'],'time_limit_ms':600000})
+            button(page, 'Rooms').click(); button(page, 'Room Groups').click()
+            button(page, group['title']).click()
+            actions = page.get_by_role('region', name='Group actions')
+            page.locator('#group-action').select_option('extend')
+            actions.get_by_label('Additional minutes').fill('10')
+            posts = []
+            reads = []
+            page.on('response', lambda response: posts.append(response.json()['operation_id'])
+                if response.request.method == 'POST' and response.url.endswith('/actions') else None)
+            page.on('request', lambda request: reads.append(urlsplit(request.url).path.rsplit('/',1)[1])
+                if request.method == 'GET' and '/manage/operations/' in request.url else None)
+            page.route('**/manage/operations/**', lambda route: route.fulfill(status=503, json={}))
+            button(actions, 'Apply group action').click()
+            expect(actions.get_by_role('alert')).to_be_visible()
+            assert len(posts)==1
+            accepted = posts[0]
+            deadline = time.monotonic()+15
+            while limit(context,room) != 1200000:
+                assert time.monotonic()<deadline, 'accepted operation was not applied'
+                page.wait_for_timeout(10)
+            assert limit(context,other_room)==600000
+            if navigation == 'collapse':
+                button(page, group['title']).click(); button(page, group['title']).click()
+            elif navigation == 'other-group':
+                button(page, other['title']).click()
+                expect(button(actions, 'Apply group action')).to_be_enabled()
+                expect(button(actions, 'Refresh operation')).to_have_count(0)
+                page.locator('#group-action').select_option('extend')
+                actions.get_by_label('Additional minutes').fill('5')
+                button(page, group['title']).click()
+            elif navigation == 'section':
+                button(page, 'Rooms').click(); button(page, 'Room Groups').click()
+                button(page, group['title']).click()
+            else:
+                button(page, 'Sign out').click()
+                page.get_by_label('Administration token').fill(os.environ['POTAMPAD_E2E_ADMIN_TOKEN'])
+                button(page, 'Sign in').click(); button(page, 'Room Groups').click()
+                button(page, group['title']).click()
+                expect(button(actions, 'Refresh operation')).to_have_count(0)
+                expect(button(actions, 'Apply group action')).to_be_enabled()
+                assert len(posts)==1 and limit(context,room)==1200000
+                continue
+            expect(button(actions, 'Refresh operation')).to_be_visible()
+            expect(button(actions, 'Apply group action')).to_be_disabled()
+            expect(page.locator('#group-action')).to_have_value('extend')
+            expect(actions.get_by_label('Additional minutes')).to_have_value('10')
+            actions.get_by_label('Additional minutes').press('Enter')
+            assert len(posts)==1 and limit(context,room)==1200000
+            assert reads and set(reads)=={accepted}
+            page.unroute('**/manage/operations/**')
+            button(actions, 'Refresh operation').click(); completed(actions)
+            expect(button(actions, 'Apply group action')).to_be_enabled()
+            assert len(posts)==1 and limit(context,room)==1200000 and set(reads)=={accepted}
+            if navigation == 'other-group':
+                button(page, other['title']).click()
+                expect(actions.get_by_label('Additional minutes')).to_have_value('5')
+                expect(button(actions,'Apply group action')).to_be_enabled()
+                assert limit(context,other_room)==600000
         finally:
             context.close()
 
@@ -379,12 +448,12 @@ def reviewer_identity(browser):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=('all', 'actions', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
+    parser.add_argument('--case', choices=('all', 'actions', 'retention', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
     selected = parser.parse_args().case
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
-            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response),
+            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response), ('retention', retained_operation),
                               ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts), ('copy', copy_feedback), ('identity', reviewer_identity)):
                 if selected in ('all', name):
                     run(browser)

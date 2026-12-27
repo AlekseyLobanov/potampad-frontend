@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import GroupActions from './GroupActions.svelte';
+  import { newGroupActionState, type GroupActionState } from '../lib/groups';
   import ManagedFiles from './ManagedFiles.svelte';
   import ManagedDownload from './ManagedDownload.svelte';
   import ManagedRoomTools from './ManagedRoomTools.svelte';
@@ -45,7 +46,14 @@
   let {
     onExpired,
     signingOut = false,
-  }: { onExpired: () => void; signingOut?: boolean } = $props();
+    actions = $bindable(),
+    actionSignal,
+  }: {
+    onExpired: () => void;
+    signingOut?: boolean;
+    actions: Record<string, GroupActionState>;
+    actionSignal: AbortSignal;
+  } = $props();
   const lifetime = new AbortController();
   const groupPages = new ManagementPages<ClassroomGroup>((_, cursor, signal) =>
     managedGroups(cursor, signal),
@@ -239,6 +247,7 @@
   function expand(group: ClassroomGroup | undefined = undefined) {
     roomPages.dispose();
     expanded = group;
+    if (group && !actions[group.id]) actions[group.id] = newGroupActionState();
     deletionConfirm = '';
     deletionAccepted = false;
     deletionKey = '';
@@ -585,6 +594,9 @@
     >
       <GroupActions
         id={expanded.id}
+        bind:actionState={actions[expanded.id]}
+        {actionSignal}
+        {signingOut}
         {onExpired}
         onChanged={() => void Promise.all([loadRooms(), refreshSummary()])}
       />

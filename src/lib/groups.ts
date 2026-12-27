@@ -12,6 +12,34 @@ export interface CreationPolicy {
   maxParticipants: number;
   maxDocumentBytes: number;
 }
+/** In-memory action state owned by the current administration page session. */
+export interface GroupActionState {
+  action: 'close' | 'extend' | 'window';
+  minutes: string;
+  begin: string;
+  end: string;
+  busy: boolean;
+  error: string;
+  operationId?: string;
+  operation?: import('./group-management').Operation;
+  cursor?: string;
+  pages: import('./group-management').Operation['items'];
+  attempt?: CreationAttempt<
+    import('./group-management').GroupAction,
+    { operation_id: string }
+  >;
+}
+export function newGroupActionState(): GroupActionState {
+  return {
+    action: 'close',
+    minutes: '',
+    begin: '',
+    end: '',
+    busy: false,
+    error: '',
+    pages: [],
+  };
+}
 export interface RoomDraft {
   title: string;
   notes: string;

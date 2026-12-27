@@ -6,6 +6,7 @@
   import AdminTokens from '../components/AdminTokens.svelte';
   import { ApiError, getCapabilities } from '../lib/api';
   import { adminSession, login, logout } from '../lib/admin';
+  import type { GroupActionState } from '../lib/groups';
   import type { CreatedRoom } from '../lib/contracts';
 
   let {
@@ -24,6 +25,13 @@
   let classroomAvailable = $state(false);
   let settingsOpened = $state(false);
   const lifetime = new AbortController();
+  let groupActionLifetime = $state.raw(new AbortController());
+  let groupActions = $state<Record<string, GroupActionState>>({});
+  function clearGroupActions() {
+    groupActionLifetime.abort();
+    groupActionLifetime = new AbortController();
+    groupActions = {};
+  }
 
   onMount(() => {
     void adminSession(lifetime.signal)
@@ -48,7 +56,10 @@
       .finally(() => {
         checking = false;
       });
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+      groupActionLifetime.abort();
+    };
   });
 
   async function authenticate(event: SubmitEvent) {
@@ -82,6 +93,7 @@
   }
 
   function expire() {
+    clearGroupActions();
     authenticated = false;
     classroomAvailable = false;
     section = 'rooms';
@@ -96,6 +108,7 @@
     try {
       await logout(lifetime.signal);
       if (!lifetime.signal.aborted) {
+        clearGroupActions();
         authenticated = false;
         classroomAvailable = false;
         section = 'rooms';
@@ -188,7 +201,12 @@
       />
     </div>
     {#if section === 'groups' && classroomAvailable}<div id="admin-groups">
-        <AdminGroups onExpired={expire} signingOut={submitting} />
+        <AdminGroups
+          onExpired={expire}
+          signingOut={submitting}
+          bind:actions={groupActions}
+          actionSignal={groupActionLifetime.signal}
+        />
       </div>{/if}
     <div id="admin-settings" hidden={section !== 'settings'}>
       {#if settingsOpened}
