@@ -277,25 +277,36 @@ export class OperationPages {
   private cursors: (string | undefined)[] = [undefined];
   private generation = 0;
   private lifetime = new AbortController();
+  private reading = new AbortController();
+  private operationId: string | undefined;
   private busy = false;
   constructor(private read = readOperation) {}
   reset() {
     this.generation++;
+    this.reading.abort();
+    this.reading = new AbortController();
+    this.busy = false;
+    this.operationId = undefined;
     this.cursors = [undefined];
     this.value = undefined;
   }
   async refresh(id: string) {
-    if (this.busy || this.lifetime.signal.aborted) return;
+    if (this.lifetime.signal.aborted) return;
+    if (id !== this.operationId) {
+      this.reset();
+      this.operationId = id;
+    }
+    if (this.busy) return;
     this.busy = true;
     const generation = ++this.generation;
+    const signal = AbortSignal.any([this.lifetime.signal, this.reading.signal]);
     try {
       const pages = await Promise.all(
-        this.cursors.map((cursor) =>
-          this.read(id, cursor, this.lifetime.signal),
-        ),
+        this.cursors.map((cursor) => this.read(id, cursor, signal)),
       );
-      if (this.lifetime.signal.aborted || generation !== this.generation)
-        return;
+      if (signal.aborted || generation !== this.generation) return;
+      if (pages.some((page) => page.operation_id !== id))
+        throw new Error('The operation response did not match the request.');
       this.value = {
         ...pages[0],
         items: [
@@ -308,18 +319,21 @@ export class OperationPages {
         next_cursor: pages.at(-1)!.next_cursor,
       };
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
   async more(id: string) {
+    if (id !== this.operationId) return this.refresh(id);
     const cursor = this.value?.next_cursor;
     if (!cursor || this.busy || this.lifetime.signal.aborted) return;
     this.busy = true;
     const generation = ++this.generation;
+    const signal = AbortSignal.any([this.lifetime.signal, this.reading.signal]);
     try {
-      const page = await this.read(id, cursor, this.lifetime.signal);
-      if (this.lifetime.signal.aborted || generation !== this.generation)
-        return;
+      const page = await this.read(id, cursor, signal);
+      if (signal.aborted || generation !== this.generation) return;
+      if (page.operation_id !== id)
+        throw new Error('The operation response did not match the request.');
       this.cursors.push(cursor);
       this.value = {
         ...page,
@@ -333,12 +347,13 @@ export class OperationPages {
         ],
       };
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
   dispose() {
     this.generation++;
     this.lifetime.abort();
+    this.reading.abort();
   }
 }
 

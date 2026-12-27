@@ -694,12 +694,20 @@
     <input
       type="search"
       class="field"
-      placeholder="Search room alias"
+      placeholder="Room alias"
       aria-label="Search room alias"
       bind:value={roomSearch}
     /><button type="submit" disabled={loadingRooms || busy}>Search</button>
   </form>
-  <div class="table-scroll">
+  <p id="room-table-help" class="table-hint">
+    Swipe or scroll to see room actions.
+  </p>
+  <div
+    class="table-scroll"
+    role="region"
+    aria-label="Rooms table"
+    aria-describedby="room-table-help"
+  >
     <table>
       <thead
         ><tr
@@ -1040,6 +1048,17 @@
   }
   .table-scroll {
     overflow: auto;
+  }
+  .table-hint {
+    display: none;
+    color: var(--muted);
+    font-size: 12px;
+    margin: 0 0 8px;
+  }
+  @media (max-width: 800px) {
+    .table-hint {
+      display: block;
+    }
   }
   table {
     width: 100%;

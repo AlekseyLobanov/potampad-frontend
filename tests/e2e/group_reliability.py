@@ -29,9 +29,9 @@ def create(context, kind, body):
     return response.json()
 
 
-def fixture(browser):
+def fixture(browser, touch=False):
     global _admin_cookies
-    context = browser.new_context(viewport={'width': 1280, 'height': 800})
+    context = browser.new_context(viewport={'width': 1280, 'height': 800}, has_touch=touch)
     if _admin_cookies:
         context.add_cookies(_admin_cookies)
     session = context.request.get(BASE+'/api/v1/admin/session')
@@ -51,6 +51,15 @@ def fixture(browser):
     button(page, group['title']).click()
     expect(page.locator('#admin-groups tbody tr')).to_have_count(1)
     return context, page, group, room
+
+
+def sign_in(page, context):
+    global _admin_cookies
+    page.get_by_label('Administration token').fill(os.environ['POTAMPAD_E2E_ADMIN_TOKEN'])
+    button(page, 'Sign in').click()
+    expect(button(page, 'Room Groups')).to_be_visible()
+    _admin_cookies = [cookie for cookie in context.cookies() if cookie['name'] == 'potampad_admin']
+    assert len(_admin_cookies) == 1
 
 
 def completed(actions):
@@ -92,7 +101,7 @@ def accepted_read_failure(browser):
             old_count = len(posts)
             page.route('**/manage/operations/**', lambda route: route.fulfill(status=503, json={}))
             apply.click()
-            expect(actions.get_by_role('alert')).to_be_visible()
+            expect(actions.get_by_role('alert')).to_have_text("Couldn't load the result. Select Refresh operation.")
             expect(apply).to_be_disabled()
             expect(actions.get_by_role('status')).to_contain_text('accepted', ignore_case=True)
             expect(actions.get_by_text('Applied', exact=False)).to_have_count(0)
@@ -168,8 +177,7 @@ def retained_operation(browser):
                 button(page, group['title']).click()
             else:
                 button(page, 'Sign out').click()
-                page.get_by_label('Administration token').fill(os.environ['POTAMPAD_E2E_ADMIN_TOKEN'])
-                button(page, 'Sign in').click(); button(page, 'Room Groups').click()
+                sign_in(page, context); button(page, 'Room Groups').click()
                 button(page, group['title']).click()
                 expect(button(actions, 'Refresh operation')).to_have_count(0)
                 expect(button(actions, 'Apply group action')).to_be_enabled()
@@ -219,8 +227,7 @@ def late_accepted_response(browser):
                 # The server already accepted the operation. Settle the held
                 # browser route after logout cancels its request.
                 route.abort('aborted')
-                page.get_by_label('Administration token').fill(os.environ['POTAMPAD_E2E_ADMIN_TOKEN'])
-                button(page,'Sign in').click(); button(page,'Room Groups').click(); button(page,a['title']).click()
+                sign_in(page, context); button(page,'Room Groups').click(); button(page,a['title']).click()
                 expect(button(actions,'Refresh operation')).to_have_count(0)
                 expect(button(actions,'Apply group action')).to_be_enabled()
             else:
@@ -240,6 +247,91 @@ def late_accepted_response(browser):
                 assert time.monotonic()<deadline
                 page.wait_for_timeout(10)
             assert posts==[1] and not errors
+        finally:
+            context.close()
+
+
+
+def superseded_operation(browser):
+    for old_state, logout in (('completed', False), ('pending', False), ('unavailable', False), ('completed', True)):
+        context, page, group, room = fixture(browser)
+        try:
+            other = create(context, 'groups', {'title': 'Independent '+uuid4().hex[:8]})
+            other_room = create(context, 'rooms', {'title': 'Independent room', 'group_id': other['id'], 'time_limit_ms': 600000})
+            button(page, 'Rooms').click(); button(page, 'Room Groups').click(); button(page, group['title']).click()
+            actions = page.get_by_role('region', name='Group actions')
+            apply = button(actions, 'Apply group action')
+            posts = []; errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.on('response', lambda response: posts.append(response.json()['operation_id'])
+                if response.request.method == 'POST' and response.url.endswith('/actions') else None)
+            page.locator('#group-action').select_option('extend')
+            actions.get_by_label('Additional minutes').fill('10')
+            apply.click(); completed(actions)
+            assert len(posts) == 1 and limit(context, room) == 1200000
+            first = posts[0]
+            held_post = []; held_old = []; held_new = []; reads = []
+            def hold_post(route):
+                response = route.fetch(); assert response.status == 202
+                held_post.append((route, response))
+            page.route('**/manage/groups/'+group['id']+'/actions', hold_post)
+            actions.get_by_label('Additional minutes').fill('5')
+            apply.click(); wait_held(page, held_post)
+            second = held_post[0][1].json()['operation_id']
+            assert second != first
+            deadline = time.monotonic()+15
+            while limit(context, room) != 1500000:
+                assert time.monotonic() < deadline, 'second operation was not applied'
+                page.wait_for_timeout(10)
+            def hold_read(route):
+                operation = urlsplit(route.request.url).path.rsplit('/', 1)[1]
+                reads.append(operation)
+                response = route.fetch()
+                if operation == first and not held_old:
+                    held_old.append((route, response))
+                elif operation == second and not held_new:
+                    held_new.append((route, response))
+                else:
+                    route.fulfill(response=response)
+            page.route('**/manage/operations/**', hold_read)
+            button(page, group['title']).click(); button(page, group['title']).click(); wait_held(page, held_old)
+            held_post[0][0].fulfill(response=held_post[0][1])
+            expect(apply).to_be_disabled()
+            old_route, old_response = held_old[0]
+            if old_state == 'unavailable':
+                old_route.fulfill(status=503, json={})
+            elif old_state == 'pending':
+                value = old_response.json()
+                value.update(state='pending', finished_at=None)
+                value['counters'].update(pending=1, succeeded=0)
+                for item in value['items']: item.update(status='pending', code=None, version=None)
+                old_route.fulfill(status=200, json=value)
+            else:
+                old_route.fulfill(response=old_response)
+            wait_held(page, held_new)
+            expect(apply).to_be_disabled()
+            expect(button(actions, 'Refresh operation')).to_be_disabled()
+            expect(actions.get_by_role('alert')).to_have_count(0)
+            expect(actions.get_by_text('version 2', exact=False)).to_have_count(0)
+            assert reads.count(first) == 1
+            if logout:
+                button(page, 'Sign out').click()
+                held_new[0][0].abort('aborted')
+                page.unroute('**/manage/operations/**', hold_read)
+                sign_in(page, context); button(page, 'Room Groups').click(); button(page, group['title']).click()
+                expect(button(actions, 'Refresh operation')).to_have_count(0)
+                expect(apply).to_be_enabled()
+            else:
+                held_new[0][0].fulfill(response=held_new[0][1])
+                completed(actions)
+                expect(actions.get_by_text('version 3', exact=False)).to_be_visible()
+                expect(apply).to_be_enabled()
+                page.unroute('**/manage/operations/**', hold_read)
+            button(page, other['title']).click()
+            expect(button(actions, 'Refresh operation')).to_have_count(0)
+            expect(button(actions, 'Apply group action')).to_be_enabled()
+            assert limit(context, other_room) == 600000
+            assert limit(context, room) == 1500000 and len(posts) == 2 and not errors
         finally:
             context.close()
 
@@ -414,10 +506,31 @@ def metadata_dismissal(browser):
 
 
 def layouts(browser):
-    context, page, _, _ = fixture(browser)
+    context, page, _, _ = fixture(browser, touch=True)
     try:
         summary = page.locator('#admin-groups .admin-note').filter(has_text=re.compile(r'^1 room'))
         expect(summary).to_contain_text(re.compile(r'^1 room(?:\s|$)'))
+        page.set_viewport_size({'width': 320, 'height': 800})
+        expect(page.get_by_label('Search room alias', exact=True)).to_have_attribute('placeholder', 'Room alias')
+        expect(page.get_by_text('Swipe or scroll to see room actions.', exact=True)).to_be_visible()
+        table = page.get_by_role('region', name='Rooms table', exact=True)
+        table.scroll_into_view_if_needed()
+        manage = button(table, 'Manage room')
+        page.get_by_role('button', name='Title / alias', exact=False).focus()
+        for _ in range(16):
+            page.keyboard.press('Tab')
+            if manage.evaluate('(node) => node === document.activeElement'): break
+        assert manage.evaluate('(node) => node === document.activeElement'), 'room action unreachable with Tab'
+        assert table.evaluate('(node) => node.scrollLeft') > 0
+        manage.press('Enter')
+        touch_dialog = page.get_by_role('dialog', name='Manage room', exact=True)
+        expect(touch_dialog).to_be_visible(); button(touch_dialog, 'Close').click()
+        rect = manage.bounding_box()
+        assert 0 <= rect['x'] and rect['x']+rect['width'] <= 321
+        page.touchscreen.tap(rect['x']+rect['width']/2, rect['y']+rect['height']/2)
+        expect(touch_dialog).to_be_visible(); button(touch_dialog, 'Close').click()
+        if os.environ.get('SCREENSHOT_DIR'):
+            page.screenshot(path=os.path.join(os.environ['SCREENSHOT_DIR'], 'room-table-320.png'))
         button(page, 'Manage room').click()
         dialog = page.get_by_role('dialog', name='Manage room', exact=True)
         dialog.get_by_label('Change window', exact=True).check()
@@ -509,12 +622,12 @@ def reviewer_identity(browser):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=('all', 'actions', 'retention', 'late', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
+    parser.add_argument('--case', choices=('all', 'actions', 'retention', 'late', 'replacement', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
     selected = parser.parse_args().case
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
-            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response), ('retention', retained_operation), ('late', late_accepted_response),
+            for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response), ('retention', retained_operation), ('late', late_accepted_response), ('replacement', superseded_operation),
                               ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts), ('copy', copy_feedback), ('identity', reviewer_identity)):
                 if selected in ('all', name):
                     run(browser)

@@ -32,17 +32,19 @@
   // identity and record independent of the parent's later selection/logout.
   const stateForGroup = untrack(() => actionState);
   const groupId = untrack(() => id);
+  const sessionSignal = untrack(() => actionSignal);
   const lifetime = new AbortController();
   const monitor = new OperationPages();
   let polling = $state(false);
   let observedOperation: string | undefined;
   $effect(() => {
     const op = stateForGroup.operationId;
-    if (op && op !== observedOperation) untrack(() => void poll(op));
+    if (op !== observedOperation) untrack(() => selectOperation(op));
   });
   const pending = $derived(
     !!stateForGroup.operationId &&
       (!stateForGroup.operation ||
+        stateForGroup.operation.operation_id !== stateForGroup.operationId ||
         !['completed', 'failed'].includes(stateForGroup.operation.state)),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -53,23 +55,48 @@
     lifetime.abort();
     monitor.dispose();
   });
-  function fail(failure: unknown) {
-    if (lifetime.signal.aborted) return;
-    if (failure instanceof ApiError && failure.status === 401) onExpired();
-    stateForGroup.error = managementError(failure);
+  function current(op: string, stamp: number) {
+    return (
+      !lifetime.signal.aborted &&
+      !sessionSignal.aborted &&
+      !signingOut &&
+      op === stateForGroup.operationId &&
+      op === observedOperation &&
+      stamp === generation
+    );
+  }
+  function selectOperation(op: string | undefined) {
+    generation++;
+    clearTimeout(timer);
+    monitor.reset();
+    polling = false;
+    observedOperation = op;
+    stateForGroup.operation = undefined;
+    stateForGroup.pages = [];
+    stateForGroup.cursor = undefined;
+    if (op) void poll(op);
+  }
+  function fail(failure: unknown, reading = false) {
+    if (lifetime.signal.aborted || sessionSignal.aborted || signingOut) return;
+    if (failure instanceof ApiError && failure.status === 401) {
+      onExpired();
+      return;
+    }
+    stateForGroup.error = reading
+      ? "Couldn't load the result. Select Refresh operation."
+      : managementError(failure);
   }
   async function poll(op: string, more = false) {
-    if (polling) return;
-    observedOperation = op;
+    if (polling || !current(op, generation)) return;
     polling = true;
     stateForGroup.error = '';
     const stamp = ++generation;
     try {
       if (more) await monitor.more(op);
       else await monitor.refresh(op);
-      if (lifetime.signal.aborted || stamp !== generation || !monitor.value)
-        return;
+      if (!current(op, stamp) || !monitor.value) return;
       const value = monitor.value;
+      if (value.operation_id !== op) return;
       stateForGroup.operation = value;
       stateForGroup.pages = value.items;
       stateForGroup.cursor = value.next_cursor ?? undefined;
@@ -77,9 +104,9 @@
         timer = setTimeout(() => void poll(op), 1500);
       else onChanged();
     } catch (failure) {
-      fail(failure);
+      if (current(op, stamp)) fail(failure, true);
     } finally {
-      polling = false;
+      if (current(op, stamp)) polling = false;
     }
   }
   async function submit(event: SubmitEvent) {
@@ -112,7 +139,7 @@
         { operation_id: string }
       >(
         (body, key, signal) => startAction(groupId, body, key, signal),
-        actionSignal,
+        sessionSignal,
       );
       const accepted = await stateForGroup.attempt.submit(input);
       stateForGroup.operationId = accepted.operation_id;
@@ -120,10 +147,8 @@
       stateForGroup.pages = [];
       stateForGroup.cursor = undefined;
       stateForGroup.attempt.reset();
-      if (lifetime.signal.aborted) return;
-      monitor.reset();
-      clearTimeout(timer);
-      await poll(accepted.operation_id);
+      // The operation-ID effect owns replacement and polling, including when
+      // another keyed component is already displaying this retained state.
     } catch (failure) {
       fail(failure);
     } finally {

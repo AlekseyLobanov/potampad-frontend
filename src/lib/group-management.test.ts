@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Operation } from './group-management';
 import {
   temporalPatch,
   startAction,
@@ -278,3 +279,88 @@ it('poll refresh includes every previously loaded cursor and updates later-page 
   });
   model.dispose();
 });
+
+it.each(['completed', 'running', 'error'] as const)(
+  'operation replacement owns pages and busy state when the old read ends as %s',
+  async (ending) => {
+    const { OperationPages } = await import('./group-management');
+    const value = (
+      id: string,
+      version: number,
+      cursor: string | null = null,
+    ): Operation => ({
+      operation_id: id,
+      state: 'completed' as const,
+      created_at: 'now',
+      finished_at: 'now',
+      counters: {
+        total: 1,
+        pending: 0,
+        succeeded: 1,
+        skipped: 0,
+        conflict: 0,
+        stopped: 0,
+      },
+      items: [
+        {
+          room_id: 'room',
+          status: 'succeeded' as const,
+          code: 'applied',
+          version,
+        },
+      ],
+      next_cursor: cursor,
+    });
+    let hold = false;
+    const oldReads: {
+      resolve: (value: Operation) => void;
+      reject: (error: Error) => void;
+      signal?: AbortSignal;
+    }[] = [];
+    let releaseNew!: (value: Operation) => void;
+    const read = vi.fn((id: string, _cursor?: string, signal?: AbortSignal) => {
+      if (!hold)
+        return Promise.resolve(value(id, 2, _cursor ? null : 'old-page'));
+      if (id === 'first')
+        return new Promise<Operation>((resolve, reject) =>
+          oldReads.push({ resolve, reject, signal }),
+        );
+      return new Promise<Operation>((resolve) => {
+        releaseNew = resolve;
+      });
+    });
+    const model = new OperationPages(read);
+    await model.refresh('first');
+    await model.more('first');
+    hold = true;
+    const old = model.refresh('first').catch((error: unknown) => error);
+    const fresh = model.refresh('second');
+    try {
+      expect(read.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+        'second',
+        undefined,
+      ]);
+      expect(oldReads).toHaveLength(2);
+      expect(oldReads.every((entry) => entry.signal?.aborted)).toBe(true);
+      expect(model.value).toBeUndefined();
+      for (const entry of oldReads) {
+        if (ending === 'error') entry.reject(new Error('old unavailable'));
+        else entry.resolve({ ...value('first', 2), state: ending });
+      }
+      await old;
+      const count = read.mock.calls.length;
+      await model.refresh('second');
+      expect(read).toHaveBeenCalledTimes(count); // An old finally must not release the new read.
+      releaseNew(value('second', 3));
+      await fresh;
+      expect(model.value?.operation_id).toBe('second');
+      expect(model.value?.items).toEqual(value('second', 3).items);
+      expect(model.value?.next_cursor).toBeNull();
+    } finally {
+      for (const entry of oldReads) entry.resolve(value('first', 2));
+      releaseNew?.(value('second', 3));
+      await Promise.allSettled([old, fresh]);
+      model.dispose();
+    }
+  },
+);
