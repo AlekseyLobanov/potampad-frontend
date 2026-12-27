@@ -54,7 +54,7 @@
   );
   let legend = $state(false);
   let tip = $state.raw<{
-    anchor: HTMLElement;
+    anchor: Element;
     text: string;
     x: number;
     y: number;
@@ -195,7 +195,7 @@
 
   function showTip(event: Event, text: string) {
     if (legend) return;
-    const anchor = event.currentTarget as HTMLElement;
+    const anchor = event.currentTarget as Element;
     tip = {
       anchor,
       text,
@@ -250,11 +250,7 @@
           <strong>Timeline legend</strong>
           <dl>
             <dt>Edit activity</dt>
-            <dd>
-              Total characters edited per interval<br />
-              <span class="edit-added">＋ Added</span> ·
-              <span class="edit-deleted">− Removed</span>
-            </dd>
+            <dd>Characters added and removed</dd>
             <dt>Code size</dt>
             <dd>Total characters in each revision</dd>
             <dt><span aria-hidden="true">▶ </span>Run</dt>
@@ -349,11 +345,13 @@
             {@const right = x(Date.parse(bucket.ended_at))}
             {#if value}
               {@const width = Math.max(0.5, right - left - 0.3)}
-              <g>
-                <title
-                  >{tooltipTime.format(new Date(bucket.started_at))} · Total: {value}
-                  · Added: {bucket.added} · Removed: {bucket.deleted}</title
-                >
+              {@const description = `${tooltipTime.format(new Date(bucket.started_at))} · Total: ${value} · Added: ${bucket.added} · Removed: ${bucket.deleted}`}
+              <g
+                role="group"
+                aria-label={description}
+                onpointerenter={(event) => showTip(event, description)}
+                onpointerleave={hideTip}
+              >
                 {#if bucket.added}
                   <rect
                     class="edit-added"
@@ -613,11 +611,9 @@
     margin: 0;
   }
   .edit-added {
-    color: var(--live);
-    fill: var(--live);
+    fill: var(--accent);
   }
   .edit-deleted {
-    color: var(--danger);
     fill: var(--danger);
   }
   .timeline-tooltip {
