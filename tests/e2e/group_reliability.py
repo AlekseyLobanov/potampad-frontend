@@ -316,15 +316,76 @@ def layouts(browser):
         context.close()
 
 
+def copy_feedback(browser):
+    context, page, _, _ = fixture(browser)
+    try:
+        page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{}}})")
+        row = page.locator('#admin-groups tbody tr').first
+        for width in (320, 390, 1280):
+            page.set_viewport_size({'width': width, 'height': 800})
+            button(row, 'Copy link').scroll_into_view_if_needed()
+            before = row.bounding_box()
+            button(row, 'Copy link').click()
+            toast = page.get_by_role('status').filter(has_text='Participant link copied.')
+            expect(toast).to_be_visible()
+            assert toast.evaluate('(node) => getComputedStyle(node).position') == 'fixed'
+            after = row.bounding_box()
+            assert abs(before['height']-after['height']) < 1
+            rect = toast.bounding_box()
+            assert rect['x'] >= 0 and rect['x']+rect['width'] <= width
+            assert 0 <= 800-rect['y']-rect['height'] <= 24
+            page.wait_for_timeout(1700)
+            button(row, 'Copy reviewer link').click()
+            expect(toast).to_have_count(0)
+            toast = page.get_by_role('status').filter(has_text='Reviewer link copied.')
+            expect(toast).to_be_visible()
+            page.wait_for_timeout(1500)
+            expect(toast).to_be_visible()  # A previous copy must not clear this one.
+            expect(toast).to_have_count(0, timeout=2500)
+    finally:
+        context.close()
+
+
+def reviewer_identity(browser):
+    for remembered in (False, True):
+        context, page, _, room = fixture(browser)
+        try:
+            page.evaluate("localStorage.removeItem('potampad.last-display-name')")
+            if remembered:
+                page.evaluate("localStorage.setItem('potampad.last-display-name','Mira')")
+            issued = context.request.post(BASE+'/api/v1/manage/rooms/'+room['id']+'/reviewer-links', headers=HEADERS)
+            assert issued.status == 201
+            url = issued.json()['reviewer_url']
+            delegate = context.request.post(BASE+'/api/v1/admin/rooms/'+room['id']+'/review', headers=HEADERS)
+            assert delegate.status == 201
+            page.goto(BASE+room['room_url'])
+            expect(page.locator('.review-role')).to_have_text('Review only')
+            expect(page.get_by_label('Code editor')).to_have_attribute('contenteditable', 'false')
+            page.goto(BASE+url if url.startswith('/') else url)
+            button(page, 'Enter live room').click()
+            if not remembered:
+                page.get_by_label('Display name', exact=True).fill('Mira')
+                button(page, 'Join room').click()
+            expect(page.locator('.review-role')).to_have_text('Reviewer')
+            expect(button(page, 'Change display name: Mira')).to_be_visible()
+            session = context.request.get(BASE+'/api/v1/rooms/'+room['alias']+'/session').json()
+            assert session['role'] == 'reviewer' and session['display_name'] == 'Mira'
+            assert session['rights']['can_close'] is True
+            button(page, 'Room actions').click()
+            expect(button(page, 'End room')).to_be_visible()
+        finally:
+            context.close()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=('all', 'actions', 'refresh', 'metadata', 'layout'), default='all')
+    parser.add_argument('--case', choices=('all', 'actions', 'refresh', 'metadata', 'layout', 'copy', 'identity'), default='all')
     selected = parser.parse_args().case
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         try:
             for name, run in (('actions', accepted_read_failure), ('actions', lost_post_response),
-                              ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts)):
+                              ('refresh', delayed_rooms), ('metadata', metadata_dismissal), ('layout', layouts), ('copy', copy_feedback), ('identity', reviewer_identity)):
                 if selected in ('all', name):
                     run(browser)
                     print(run.__name__+' PASS', flush=True)

@@ -381,7 +381,7 @@ def run_admin(browser, base, alias, history_policy, regression_alias, token):
         page.get_by_label("Search by alias").fill(alias)
         page.get_by_role("button", name="Search", exact=True).click()
         row = page.get_by_role("row").filter(has=page.get_by_role("rowheader", name=alias, exact=True))
-        row.get_by_role("button", name="Review", exact=True).click()
+        row.get_by_role("button", name="Review only", exact=True).click()
         expect(page).to_have_url(f"{base}/r/{alias}")
         editor = page.get_by_label("Code editor")
         expect(editor).to_have_text("ABC")

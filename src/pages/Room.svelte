@@ -666,7 +666,6 @@
       canTryReviewer = false;
     } catch (failure) {
       if (
-        !room &&
         !signal.aborted &&
         failure instanceof ApiError &&
         failure.code === 'display_name_required'
@@ -1065,6 +1064,28 @@
     }
   }
 </script>
+
+{#snippet entryForm()}
+  <form onsubmit={submitEntry}>
+    <label for="entry-name">Display name</label>
+    <input
+      id="entry-name"
+      class="field"
+      bind:value={entryName}
+      autocomplete="nickname"
+      required
+      disabled={entering}
+    />
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    <button
+      type="submit"
+      class="primary wide"
+      disabled={entering || !entryName.trim()}
+    >
+      {entering ? 'Joining…' : 'Join room'}
+    </button>
+  </form>
+{/snippet}
 
 {#snippet reviewerChoice(grant: string)}
   {#if testingTask}
@@ -1679,25 +1700,7 @@
             preload={() => void entryState.preload()}
           />
         {/if}
-        <form onsubmit={submitEntry}>
-          <label for="entry-name">Display name</label>
-          <input
-            id="entry-name"
-            class="field"
-            bind:value={entryName}
-            autocomplete="nickname"
-            required
-            disabled={entering}
-          />
-          {#if error}<p class="error" role="alert">{error}</p>{/if}
-          <button
-            type="submit"
-            class="primary wide"
-            disabled={entering || !entryName.trim()}
-          >
-            {entering ? 'Joining…' : 'Join room'}
-          </button>
-        </form>
+        {@render entryForm()}
       </section>
     </main>
   {:else}
@@ -1710,6 +1713,11 @@
   {#if room && previewGrant !== undefined}
     <Dialog title="Reviewer access" onClose={leavePreview} wide>
       {@render reviewerChoice(previewGrant)}
+    </Dialog>
+  {/if}
+  {#if room && entry}
+    <Dialog title="Reviewer name" onClose={() => (entry = undefined)}>
+      {@render entryForm()}
     </Dialog>
   {/if}
   {#if share}

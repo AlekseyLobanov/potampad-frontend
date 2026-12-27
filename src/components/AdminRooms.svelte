@@ -233,7 +233,8 @@
               <button
                 type="button"
                 disabled={!!reviewing}
-                onclick={() => void review(room)}>Review</button
+                title="Open administrative read-only review"
+                onclick={() => void review(room)}>Review only</button
               >
               <button
                 class="danger"

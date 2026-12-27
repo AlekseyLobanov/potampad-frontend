@@ -97,8 +97,18 @@
   let closing = $state<ManagedRoom>(),
     created = $state<ManagedRoom>(),
     copied = $state(''),
-    copiedRoom = $state<string>(),
     pendingCopyRoom = $state<string>();
+  let copiedTimer: number | undefined;
+  function clearCopied() {
+    window.clearTimeout(copiedTimer);
+    copied = '';
+  }
+  function showCopied(message: string) {
+    if (lifetime.signal.aborted) return;
+    clearCopied();
+    copied = message;
+    copiedTimer = window.setTimeout(clearCopied, 3000);
+  }
   let now = $state(Date.now());
   const visibleGroups = $derived(
     groups.items.filter((g) =>
@@ -124,6 +134,7 @@
       pendingSortPages?.dispose();
       address.dispose();
       window.clearInterval(timer);
+      window.clearTimeout(copiedTimer);
     };
   });
   function failed(failure: unknown) {
@@ -234,8 +245,7 @@
     expiryDraft = localDateInput(group?.expires_at ?? null);
     address.clear();
     pendingCopyRoom = undefined;
-    copied = '';
-    copiedRoom = undefined;
+    clearCopied();
     void refreshSummary();
     roomSearch = '';
     resetRoomPages();
@@ -376,15 +386,13 @@
     }
   }
   async function participant(room: ManagedRoom) {
-    copied = '';
-    copiedRoom = undefined;
+    clearCopied();
     error = '';
     try {
       await navigator.clipboard.writeText(
         new URL(room.room_url, location.origin).href,
       );
-      copied = 'Participant link copied.';
-      copiedRoom = room.id;
+      showCopied('Participant link copied.');
     } catch {
       error = 'Could not copy the participant link. Try again.';
     }
@@ -393,8 +401,7 @@
     if (busy || signingOut) return;
     busy = true;
     error = '';
-    copied = '';
-    copiedRoom = undefined;
+    clearCopied();
     const group = expanded?.id;
     try {
       if (pendingCopyRoom !== room.id || !address.value) {
@@ -411,8 +418,7 @@
       );
       if (group !== expanded?.id || lifetime.signal.aborted || signingOut)
         return;
-      copied = 'Reviewer link copied.';
-      copiedRoom = room.id;
+      showCopied('Reviewer link copied.');
       address.clear();
       pendingCopyRoom = undefined;
     } catch (failure) {
@@ -596,8 +602,7 @@
             navigator.clipboard
               .writeText(expanded!.id)
               .then(() => {
-                copiedRoom = undefined;
-                copied = 'Group ID copied.';
+                showCopied('Group ID copied.');
               })
               .catch(() => (error = 'Could not copy group ID.'))}
           >Copy ID</button
@@ -770,9 +775,6 @@
                       error = '';
                     }}>End Room</button
                   >{/if}
-                {#if copiedRoom === room.id && copied}<small role="status"
-                    >{copied}</small
-                  >{/if}
               </div></td
             ></tr
           >{/each}
@@ -790,7 +792,9 @@
       onclick={() => void loadRooms(true)}>Load more rooms</button
     >{/if}
 </section>
-{#if copied && !copiedRoom}<p role="status">{copied}</p>{/if}
+{#if copied}<div class="copy-toast" role="status" aria-atomic="true">
+    {copied}
+  </div>{/if}
 {#if error}<p role="alert" class="danger">{error}</p>{/if}
 {#if tools}{#key tools}<ManagedRoomTools
       id={tools}
@@ -898,6 +902,22 @@
   >{/if}
 
 <style>
+  .copy-toast {
+    position: fixed;
+    z-index: 5;
+    bottom: 18px;
+    right: 18px;
+    max-width: calc(100vw - 36px);
+    padding: 10px 15px;
+    border: 1px solid var(--live);
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--live) 12%, var(--surface));
+    color: var(--live);
+    box-shadow: var(--shadow);
+    pointer-events: none;
+    overflow-wrap: anywhere;
+  }
+
   .group-summary {
     display: flex;
     flex-wrap: wrap;

@@ -29,6 +29,18 @@ function browser(path: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('same-origin room requests', () => {
+  it('uses the saved personal name for an explicit reviewer grant', async () => {
+    browser('/r/' + alias + '#reviewer=synthetic-secret');
+    vi.stubGlobal('localStorage', { getItem: () => 'Mira' });
+    let body: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      body = JSON.parse(String(init.body));
+      return Response.json(examples.join_room.response);
+    });
+    await enterRoom(alias);
+    expect(body.display_name).toBe('Mira');
+  });
+
   it('pins credentials and redirects for a POST with a reviewer secret', async () => {
     browser('/');
     const fetch = vi.fn().mockResolvedValue(new Response('{}'));

@@ -1,4 +1,8 @@
-import { browserClientID, rememberDisplayName } from './browser-profile';
+import {
+  browserClientID,
+  rememberDisplayName,
+  savedDisplayName,
+} from './browser-profile';
 import { ApiError, jsonBody, request, roomEndpoint } from './api';
 import type {
   Bootstrap,
@@ -93,16 +97,17 @@ export async function enterRoom(
   const fragment = takeReviewerFragment(alias);
   const reviewer = secret ?? fragment;
   if (reviewer !== undefined) {
+    const name = displayName ?? (savedDisplayName().trim() || undefined);
     const result = await request<RoomSession>(`${endpoint}/reviewer`, {
       method: 'POST',
       signal,
       ...jsonBody({
         secret: reviewer,
-        display_name: displayName,
+        display_name: name,
         ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
       }),
     });
-    if (displayName) rememberDisplayName(result.session.display_name);
+    if (name) rememberDisplayName(result.session.display_name);
     return publicSession(result.session);
   }
   const session = await currentRoomSession(alias, signal);
