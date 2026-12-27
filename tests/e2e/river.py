@@ -401,6 +401,7 @@ def run_admin(browser, base, alias, history_policy, regression_alias, token):
         sleep(1)
     assert find_room(alias) is not None
     page.goto(f"{base}/admin")
+    page.get_by_role("button", name="Rooms", exact=True).click()
     page.get_by_label("Search by alias").fill(alias)
     page.get_by_role("button", name="Search", exact=True).click()
     row = page.get_by_role("row").filter(has=page.get_by_role("rowheader", name=alias, exact=True))

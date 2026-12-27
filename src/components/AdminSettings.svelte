@@ -25,6 +25,7 @@
   } from '../lib/admin-settings';
   import { languageIDs, languageLabel } from '../lib/editor/languages';
   import Dialog from './Dialog.svelte';
+  import MetricsSettings from './MetricsSettings.svelte';
 
   let { onExpired }: { onExpired: () => void } = $props();
   const lifetime = new AbortController();
@@ -618,6 +619,7 @@
     <p role="status">Loading settings…</p>
   {/if}
 </section>
+<div class="metrics-config"><MetricsSettings {onExpired} /></div>
 
 <div role="status" aria-atomic="true" class="toast">
   {#if saved}<span>Changes saved</span>{/if}
@@ -705,6 +707,9 @@
 {/if}
 
 <style>
+  .metrics-config {
+    margin-top: 20px;
+  }
   h4 {
     margin: 0;
     padding: 14px 16px 6px;

@@ -35,7 +35,8 @@
     "altcha": "3.9.1",
     "codemirror": "6.0.1",
     "pyodide": "314.0.8",
-    "svelte": "5.55.7"
+    "svelte": "5.55.7",
+    "uplot": "1.6.32"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "5.0.3",

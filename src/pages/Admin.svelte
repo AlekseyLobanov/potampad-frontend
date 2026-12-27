@@ -21,7 +21,10 @@
   let submitting = $state(false);
   let token = $state('');
   let error = $state('');
-  let section = $state<'rooms' | 'settings' | 'tokens' | 'groups'>('rooms');
+  let section = $state<'info' | 'rooms' | 'settings' | 'tokens' | 'groups'>(
+    'info',
+  );
+  let roomsOpened = $state(false);
   let classroomAvailable = $state(false);
   let settingsOpened = $state(false);
   const lifetime = new AbortController();
@@ -96,7 +99,8 @@
     clearGroupActions();
     authenticated = false;
     classroomAvailable = false;
-    section = 'rooms';
+    section = 'info';
+    roomsOpened = false;
     settingsOpened = false;
     error = 'Sign in again to continue.';
   }
@@ -111,7 +115,8 @@
         clearGroupActions();
         authenticated = false;
         classroomAvailable = false;
-        section = 'rooms';
+        section = 'info';
+        roomsOpened = false;
         settingsOpened = false;
       }
     } catch (failure) {
@@ -165,9 +170,18 @@
     <nav class="admin-tabs" aria-label="Administration">
       <button
         type="button"
+        aria-current={section === 'info' ? 'page' : undefined}
+        aria-controls="admin-info"
+        onclick={() => (section = 'info')}>Info</button
+      >
+      <button
+        type="button"
         aria-current={section === 'rooms' ? 'page' : undefined}
         aria-controls="admin-rooms"
-        onclick={() => (section = 'rooms')}>Rooms</button
+        onclick={() => {
+          roomsOpened = true;
+          section = 'rooms';
+        }}>Rooms</button
       >
       <button
         type="button"
@@ -191,14 +205,25 @@
           onclick={() => (section = 'groups')}>Room Groups</button
         >{/if}
     </nav>
+    {#if section === 'info' && !submitting}<div id="admin-info">
+        {#await import('../components/AdminInfo.svelte')}
+          <p role="status">Loading dashboard…</p>
+        {:then { default: AdminInfo }}
+          <AdminInfo onExpired={expire} />
+        {:catch}
+          <p role="alert">
+            The dashboard could not be loaded. Reload the page to retry.
+          </p>
+        {/await}
+      </div>{/if}
     <div id="admin-rooms" hidden={section !== 'rooms'}>
-      <AdminRooms
-        {onNavigate}
-        {onCreated}
-        onExpired={expire}
-        {classroomAvailable}
-        onManageClassroom={() => (section = 'groups')}
-      />
+      {#if roomsOpened}<AdminRooms
+          {onNavigate}
+          {onCreated}
+          onExpired={expire}
+          {classroomAvailable}
+          onManageClassroom={() => (section = 'groups')}
+        />{/if}
     </div>
     {#if section === 'groups' && classroomAvailable}<div id="admin-groups">
         <AdminGroups

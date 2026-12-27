@@ -201,6 +201,7 @@ with sync_playwright() as pw:
         create(context, 'rooms', {'group_id': group['id'], 'title': f'Room {i:02}'})
     page = context.new_page()
     page.goto(BASE + '/admin')
+    button(page, 'Rooms').click()
     normal_sort = page.get_by_role('button', name='Last activity', exact=False)
     normal_sort.click()
     expect(page.locator('th[aria-sort=ascending]')).to_contain_text('Last activity')
