@@ -329,6 +329,170 @@ def test_live_note(browser, base):
         reviewer.context.close()
 
 
+def test_playback_viewport(browser, base):
+    reviewer, participant, _, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        timeline = reviewer.get_by_role("slider", name="Timeline revision")
+        editor = participant.get_by_label("Code editor")
+        historical = reviewer.get_by_label("Historical code")
+        settings = reviewer.get_by_role("dialog", name="Editor settings")
+        reviewer.get_by_role("button", name="Editor", exact=True).click()
+        settings.get_by_label("Word wrap").uncheck()
+        settings.get_by_role("button", name="Save", exact=True).click()
+        history.get_by_label("History detail").press("End")
+
+        def recorded(revision):
+            expect(history.locator(".history-event").first).to_contain_text(
+                f"Revision {revision} ", timeout=15000
+            )
+
+        initial = "\n".join([f"line_{index}" for index in range(100)] + ["bottom_" + "z" * 240])
+        editor.fill(initial)
+        recorded(1)
+        editor.press("Control+End")
+        editor.press("x")
+        recorded(2)
+        editor.press("Control+Home")
+        editor.press("y")
+        recorded(3)
+        history.locator('[data-history-key="1"]').click()
+        expect(timeline).to_have_value("1")
+        expect(historical).to_be_visible()
+        expect(historical).not_to_be_editable()
+        scroller = historical.locator("xpath=..")
+        scroller.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        expect(historical.locator(".cm-line").last).to_have_text("bottom_" + "z" * 240)
+        scroller.evaluate("el => { el.scrollLeft = el.scrollWidth; }")
+        reviewer.wait_for_function("""() => {
+            const el = document.querySelector('[aria-label="Historical code"]').parentElement;
+            return el.scrollTop > 100 && el.scrollLeft > 100;
+        }""")
+        history.get_by_role("button", name="Diff", exact=True).click()
+        expect(history.get_by_role("region", name="Revision diff")).to_be_visible()
+        speed = history.get_by_label("Playback speed")
+        speed.select_option("8")
+        speed.select_option("16")
+
+        # Observe every painted frame, including a delayed response for each
+        # revision, without giving the application access to test state.
+        reviewer.evaluate("""() => {
+            const content = document.querySelector('[aria-label="Historical code"]');
+            const note = document.querySelector('.review-head .primary');
+            const diff = document.querySelector('[aria-label="Revision diff"]');
+            window.playbackViewport = {frames: [], done: false};
+            const capture = () => {
+                const current = document.querySelector('[aria-label="Historical code"]');
+                const value = document.querySelector('[aria-label="Timeline revision"]').value;
+                window.playbackViewport.frames.push({
+                    revision: value, same: current === content,
+                    note: note?.isConnected && note === document.querySelector('.review-head .primary'),
+                    diff: diff?.isConnected && diff === document.querySelector('[aria-label="Revision diff"]'),
+                    top: current?.parentElement.scrollTop ?? -1,
+                    left: current?.parentElement.scrollLeft ?? -1,
+                    notice: document.querySelector('.recording-notice')?.textContent,
+                });
+                if (!window.playbackViewport.done) requestAnimationFrame(capture);
+            };
+            capture();
+        }""")
+
+        def delayed(route):
+            response = route.fetch()
+            sleep(0.15)
+            route.fulfill(response=response)
+
+        reviewer.route("**/history/revisions/*", delayed)
+        history.get_by_role("button", name="Play", exact=True).click()
+        expect(timeline).to_have_value("3")
+        expect(history.get_by_role("button", name="Play", exact=True)).to_be_visible()
+        expect(historical.locator(".cm-activeLine")).to_have_text("yline_0")
+        reviewer.wait_for_function("""() => {
+            const el = document.querySelector('[aria-label="Historical code"]').parentElement;
+            return el.scrollTop < 50 && el.scrollLeft < 50;
+        }""")
+        frames = reviewer.evaluate("""() => {
+            window.playbackViewport.done = true;
+            return window.playbackViewport.frames;
+        }""")
+        assert {frame["revision"] for frame in frames} == {"1", "2", "3"}
+        assert all(frame["same"] and frame["note"] and frame["diff"] for frame in frames), frames
+        assert all(f"Revision {frame['revision']} · Read-only" in frame["notice"] for frame in frames), frames
+        assert all(frame["top"] > 100 and frame["left"] > 100 for frame in frames
+                   if frame["revision"] in ("1", "2")), frames
+        reviewer.unroute("**/history/revisions/*", delayed)
+        history.locator('[data-history-key="2"]').click()
+        expect(timeline).to_have_value("2")
+        reviewer.evaluate("""() => {
+            const original = window.fetch.bind(window);
+            window.fetch = async (...args) => {
+                const response = await original(...args);
+                if (!window.heldPlayback && String(args[0]).endsWith('/history/revisions/3')) {
+                    const read = response.json.bind(response);
+                    response.json = async () => {
+                        const body = await read();
+                        window.heldPlayback = args[1].signal;
+                        await new Promise(resolve => { window.releasePlayback = resolve; });
+                        return body;
+                    };
+                }
+                return response;
+            };
+        }""")
+        history.get_by_role("button", name="Play", exact=True).click()
+        reviewer.wait_for_function("() => window.heldPlayback && window.releasePlayback")
+        expect(reviewer.locator(".editor-host").filter(has=historical)).to_have_attribute("aria-busy", "true")
+        expect(timeline).to_have_value("2")
+        from river import download_code
+        assert download_code(reviewer, initial + "x").endswith("-r2.py")
+        history.get_by_role("button", name="Pause", exact=True).click()
+        assert reviewer.evaluate("() => window.heldPlayback.aborted")
+        reviewer.evaluate("() => window.releasePlayback()")
+        expect(timeline).to_have_value("2")
+        expect(historical.locator(".cm-activeLine")).to_have_text("line_0")
+
+        reviewer.route("**/history/revisions/3", lambda route: route.fulfill(status=503, json={}), times=1)
+        history.get_by_role("button", name="Play", exact=True).click()
+        expect(reviewer.get_by_text("Revision is unavailable.")).to_be_visible()
+        expect(history.get_by_role("button", name="Play", exact=True)).to_be_visible()
+        expect(timeline).to_have_value("2")
+        expect(historical.locator(".cm-activeLine")).to_have_text("line_0")
+        history.locator('[data-history-key="3"]').click()
+        expect(timeline).to_have_value("3")
+        expect(historical.locator(".cm-activeLine")).to_have_text("yline_0")
+        diff = history.get_by_role("region", name="Revision diff")
+        reviewer.evaluate("""() => {
+            const original = window.fetch.bind(window);
+            window.fetch = async (...args) => {
+                const response = await original(...args);
+                if (String(args[0]).includes('/history/diff?')) {
+                    const read = response.json.bind(response);
+                    response.json = async () => {
+                        const body = await read();
+                        window.heldDiff = args[1].signal;
+                        await new Promise(resolve => { window.releaseDiff = resolve; });
+                        window.diffReleased = true;
+                        return body;
+                    };
+                }
+                return response;
+            };
+        }""")
+        diff.get_by_role("button", name="Compare", exact=True).click()
+        reviewer.wait_for_function("() => window.heldDiff && window.releaseDiff")
+        history.locator('[data-history-key="2"]').click()
+        expect(timeline).to_have_value("2")
+        assert reviewer.evaluate("() => window.heldDiff.aborted")
+        reviewer.evaluate("() => window.releaseDiff()")
+        reviewer.wait_for_function("() => window.diffReleased")
+        expect(diff.locator("pre")).to_have_count(0)
+        expect(diff.get_by_role("button", name="Compare", exact=True)).to_be_enabled()
+        print("history_run OK: persistent playback viewport, stable controls and 8x/16x speed", flush=True)
+    finally:
+        participant.context.close()
+        reviewer.context.close()
+
+
 def test_paged_playback(browser, base):
     reviewer, participant, endpoint, _, _ = open_room(browser, base, controlled_clock=True)
     try:
@@ -656,6 +820,7 @@ if __name__ == "__main__":
         test_live_review(browser, base)
         test_live_note(browser, base)
         test_paged_playback(browser, base)
+        test_playback_viewport(browser, base)
         test_live_list_stays_bounded(browser, base)
         test_close_with_initial_request_pending(browser, base, "analytics")
         test_close_with_initial_request_pending(browser, base, "list", local=True)
