@@ -5,6 +5,9 @@
   import type { ReviewerExamState } from '../lib/contracts';
   let {
     entries,
+    ownClientID,
+    onHighlight,
+    onLocate,
     admissions,
     quota,
     canReset = false,
@@ -16,6 +19,9 @@
     onReset,
   }: {
     entries: readonly PresenceEntry[];
+    ownClientID?: string;
+    onHighlight?: (id: string | undefined) => void;
+    onLocate?: (id: string) => void;
     admissions?: readonly Admission[];
     quota?: ReviewerExamState;
     canReset?: boolean;
@@ -42,9 +48,24 @@
     await tick();
     resetRow?.querySelector('button')?.focus();
   }
+  let hovered = $state<string>();
+  let focused = $state<string>();
   const participants = $derived([
     ...new Map(entries.map((entry) => [entry.participant_id, entry])).values(),
   ]);
+  const locatable = $derived(
+    new Set(
+      entries
+        .filter(({ client }) => client.client_id !== ownClientID)
+        .map(({ participant_id }) => participant_id),
+    ),
+  );
+  const highlighted = $derived(hovered ?? focused);
+  $effect(() => {
+    if (hovered && (!onLocate || !locatable.has(hovered))) hovered = undefined;
+    if (focused && (!onLocate || !locatable.has(focused))) focused = undefined;
+    onHighlight?.(onLocate ? highlighted : undefined);
+  });
 </script>
 
 {#if admissions !== undefined}
@@ -119,12 +140,43 @@
         title={participant.display_name}
         style:--peer-color={participantColor(participant.participant_id)}
       >
-        <span aria-hidden="true"
-          >{(
-            Array.from(participant.display_name)[0] ?? '?'
-          ).toUpperCase()}</span
-        >
-        <span class="visually-hidden">{participant.display_name}</span>
+        {#if onLocate && locatable.has(participant.participant_id)}
+          <button
+            type="button"
+            aria-label={`Go to cursor of ${participant.display_name}`}
+            class:highlighted={highlighted === participant.participant_id}
+            onpointerenter={() => (hovered = participant.participant_id)}
+            onpointerleave={() => (hovered = undefined)}
+            onfocus={(event) => {
+              if (event.currentTarget.matches(':focus-visible')) {
+                hovered = undefined;
+                focused = participant.participant_id;
+              }
+            }}
+            onblur={() => (focused = undefined)}
+            onpointerdown={() => {
+              focused = undefined;
+              hovered = participant.participant_id;
+            }}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                hovered = undefined;
+                focused = participant.participant_id;
+              }
+            }}
+            onclick={() => onLocate?.(participant.participant_id)}
+            >{(
+              Array.from(participant.display_name)[0] ?? '?'
+            ).toUpperCase()}</button
+          >
+        {:else}
+          <span aria-hidden="true"
+            >{(
+              Array.from(participant.display_name)[0] ?? '?'
+            ).toUpperCase()}</span
+          >
+          <span class="visually-hidden">{participant.display_name}</span>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -174,6 +226,23 @@
     border: 1px solid color-mix(in srgb, currentColor 32%, var(--border));
     font-size: 11px;
     font-weight: 700;
+  }
+  .participants button {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+  }
+  .participants button.highlighted,
+  .participants button:focus-visible {
+    background: color-mix(in srgb, currentColor 20%, transparent);
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
   }
   .participants li + li {
     margin-left: -4px;

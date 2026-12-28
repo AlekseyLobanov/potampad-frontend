@@ -235,6 +235,7 @@
       : execution.enabled,
   );
   let peers = $state.raw<PresenceEntry[]>([]);
+  let highlightedParticipant = $state<string>();
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
   let noteDraft = $state<ReviewNoteDraft>();
@@ -243,6 +244,9 @@
   let compactFinal = $state(false);
   let reviewReset = $state(0);
   let review = $state.raw<HistoryView>({ kind: 'live' });
+  const canLocatePeer = $derived(
+    review.kind === 'live' && room?.room.status === 'open',
+  );
   let finalVersion = $state<{ revision: number; event: number }>();
   const atFinal = $derived(
     room?.room.status === 'closed' &&
@@ -1193,7 +1197,12 @@
         />
       {/key}
     {/if}
-    <Participants entries={peers} />
+    <Participants
+      entries={peers}
+      ownClientID={room?.client_id}
+      onHighlight={(id) => (highlightedParticipant = id)}
+      onLocate={canLocatePeer ? (id) => editor?.goToParticipant(id) : undefined}
+    />
     {#if role === 'reviewer' || role === 'delegated_reviewer'}
       <span class="review-role"
         >{role === 'reviewer' ? 'Reviewer' : 'Review only'}</span
@@ -1409,6 +1418,9 @@
             <Editor
               bind:this={editor}
               snapshot={room}
+              highlightedParticipant={canLocatePeer
+                ? highlightedParticipant
+                : undefined}
               language={room.document.language}
               {preferences}
               onSummary={(value) => {

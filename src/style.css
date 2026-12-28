@@ -501,6 +501,9 @@ select.field {
 .remote-selection {
   background: color-mix(in srgb, var(--peer-color) 20%, transparent);
 }
+.remote-selection-highlighted {
+  background: color-mix(in srgb, var(--peer-color) 38%, transparent);
+}
 .remote-caret {
   position: relative;
   display: inline-block;
@@ -509,6 +512,10 @@ select.field {
   width: 0;
   border-left: 2px solid var(--peer-color);
   pointer-events: none;
+}
+.remote-caret-highlighted {
+  z-index: 1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--peer-color) 38%, transparent);
 }
 .remote-caret[data-label]::after {
   content: attr(data-label);

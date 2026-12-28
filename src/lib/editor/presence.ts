@@ -158,19 +158,54 @@ export class PresenceRoster {
     ownClientID: string,
     now: number,
     timeout: number,
+    highlightedParticipant?: string,
   ): { remote: PresenceEntry[]; delay: number } {
     let nextExpiry = Infinity;
-    const remote = entries.filter(({ client }) => {
+    const remote = entries.filter(({ client, participant_id }) => {
       if (client.client_id === ownClientID) return false;
       const activity =
         this.peers.get(client.client_id)?.cursorActiveAt ?? -Infinity;
       const expires = activity + timeout;
-      if (expires <= now) return false;
+      if (expires <= now) return participant_id === highlightedParticipant;
       nextExpiry = Math.min(nextExpiry, expires);
       return true;
     });
     const delay = Math.ceil(nextExpiry - now);
     return { remote, delay };
+  }
+
+  cursorPosition(
+    entries: readonly PresenceEntry[],
+    participantID: string,
+    ownClientID: string,
+    documentLength: number,
+  ): number | undefined {
+    let position: number | undefined;
+    let latestActivity = -Infinity;
+    let latestObservation = -Infinity;
+    for (const { participant_id, client } of entries) {
+      if (participant_id !== participantID || client.client_id === ownClientID)
+        continue;
+      const peer = this.peers.get(client.client_id);
+      const selection = client.selections[client.primary];
+      if (
+        !peer ||
+        !selection ||
+        selection.head > documentLength ||
+        selection.anchor > documentLength
+      )
+        continue;
+      if (
+        peer.cursorActiveAt < latestActivity ||
+        (peer.cursorActiveAt === latestActivity &&
+          peer.observedAt <= latestObservation)
+      )
+        continue;
+      position = selection.head;
+      latestActivity = peer.cursorActiveAt;
+      latestObservation = peer.observedAt;
+    }
+    return position;
   }
 
   advance(revision: number, changes: ChangeDesc): void {
@@ -271,15 +306,22 @@ class RemoteCaret extends WidgetType {
   constructor(
     readonly label: string,
     readonly color: string,
+    readonly highlighted: boolean,
   ) {
     super();
   }
   eq(other: RemoteCaret) {
-    return this.label === other.label && this.color === other.color;
+    return (
+      this.label === other.label &&
+      this.color === other.color &&
+      this.highlighted === other.highlighted
+    );
   }
   toDOM(view: EditorView): HTMLElement {
     const caret = view.dom.ownerDocument.createElement('span');
-    caret.className = 'remote-caret';
+    caret.className = this.highlighted
+      ? 'remote-caret remote-caret-highlighted'
+      : 'remote-caret';
     caret.style.setProperty('--peer-color', this.color);
     caret.setAttribute('aria-hidden', 'true');
     if (this.label) caret.dataset.label = this.label;
@@ -301,16 +343,20 @@ export const presenceDecorations = StateField.define<DecorationSet>({
 export function presenceEffect(
   entries: readonly PresenceEntry[],
   documentLength: number,
+  highlightedParticipant?: string,
 ) {
   const ranges: Range<Decoration>[] = [];
   for (const entry of entries) {
     const color = participantColor(entry.participant_id);
+    const highlighted = entry.participant_id === highlightedParticipant;
     for (const [index, { anchor, head }] of entry.client.selections.entries()) {
       if (anchor > documentLength || head > documentLength) continue;
       if (anchor !== head) {
         ranges.push(
           Decoration.mark({
-            class: 'remote-selection',
+            class: highlighted
+              ? 'remote-selection remote-selection-highlighted'
+              : 'remote-selection',
             attributes: { style: `--peer-color: ${color}` },
           }).range(Math.min(anchor, head), Math.max(anchor, head)),
         );
@@ -318,7 +364,7 @@ export function presenceEffect(
       const label = index === entry.client.primary ? entry.display_name : '';
       ranges.push(
         Decoration.widget({
-          widget: new RemoteCaret(label, color),
+          widget: new RemoteCaret(label, color, highlighted),
           side: 1,
         }).range(head),
       );

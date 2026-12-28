@@ -50,6 +50,42 @@ describe('presence projection', () => {
     expect(cursors(18_010)).toEqual({ remote: [moved], delay: 14_990 });
   });
 
+  it('reveals only the highlighted idle participant and chooses their most recently active remote tab', () => {
+    const roster = new PresenceRoster(0, 1000, 4);
+    const own = member('self', 0, 0, 'target');
+    const first = member('first', 0, 2, 'target');
+    const second = member('second', 0, 4, 'target');
+    const other = member('other', 0, 5, 'other');
+    roster.receive(first, 1);
+    roster.receive(second, 2);
+    roster.receive(other, 3);
+    roster.receive(own, 4);
+    roster.receive(
+      {
+        ...first,
+        client: { ...first.client, presence_seq: 2, cursor_idle_ms: 99 },
+      },
+      100,
+    );
+    const mapped = roster.visible([], 200);
+    expect(
+      roster
+        .cursors(mapped, 'self', 200, 15, 'target')
+        .remote.map(({ client }) => client.client_id),
+    ).toEqual(['first', 'second']);
+    expect(roster.cursors(mapped, 'self', 200, 15).remote).toEqual([]);
+    expect(roster.cursorPosition(mapped, 'target', 'self', 5)).toBe(4);
+    expect(roster.cursorPosition(mapped, 'target', 'self', 3)).toBe(2);
+    roster.remove('second');
+    expect(
+      roster.cursorPosition(roster.visible([], 201), 'target', 'self', 5),
+    ).toBe(2);
+    roster.remove('first');
+    expect(
+      roster.cursorPosition(roster.visible([], 202), 'target', 'self', 5),
+    ).toBeUndefined();
+  });
+
   it('projects a cursor in pending emoji input to the acknowledged UTF-16 document', () => {
     const changes = ChangeSet.of({ from: 1, insert: '😀' }, 3);
     expect(
