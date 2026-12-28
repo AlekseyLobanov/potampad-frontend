@@ -1,4 +1,5 @@
 """Measure history UI on a fixed revision count and document size."""
+import argparse
 import json
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -120,17 +121,125 @@ def measure(browser, base):
         assert replay(archive) == "x" * n
         assert archive["final_document"]["revision"] == n
         return {"scenario": "history/120-revisions", "n": 5, "warmup": 0, "correct": True,
-                "revision": n, "document_bytes": n, "history_range": "synthetic hour chart and playback times; real revision history",
+                "revision": n, "document_bytes": n, "verified_iterations": 5, "history_range": "synthetic hour chart and playback times; real revision history",
                 "metrics": {name: {"unit": "ms", "samples": values, **stats(values)} for name, values in metrics.items()}}
     finally:
         reviewer.context.close()
         participant.context.close()
 
 
-if __name__ == "__main__":
+# Browser clocks distinguish the action/automation before fetch, API fetch
+# through JSON decoding, and decoded response through the visible result.
+FOCUS_OBSERVER = """() => {
+  const original = window.fetch.bind(window);
+  window.focusSample = null;
+  window.beginFocus = (kind, revision) => {
+    window.focusSample = {kind, revision, start: performance.now(), calls: 0};
+  };
+  window.fetch = async (...args) => {
+    const sample = window.focusSample;
+    const path = new URL(String(args[0]), location.href).pathname;
+    const match = sample && (sample.kind === 'revision'
+      ? path.endsWith('/history/revisions/' + sample.revision)
+      : path.endsWith('/history/diff'));
+    if (!match) return original(...args);
+    sample.calls++;
+    sample.fetchStart = performance.now();
+    const response = await original(...args);
+    if (!response.ok) throw new Error('History measurement HTTP ' + response.status);
+    const json = response.json.bind(response);
+    response.json = async () => {
+      const body = await json();
+      if (sample.delay) await new Promise(resolve => setTimeout(resolve, sample.delay));
+      sample.jsonEnd = performance.now();
+      return body;
+    };
+    return response;
+  };
+  new MutationObserver(() => {
+    const sample = window.focusSample;
+    if (!sample || sample.jsonEnd === undefined || sample.domEnd !== undefined) return;
+    const selector = sample.kind === 'revision' ? '[aria-label="Historical code"]' : '[aria-label="Revision diff"] pre .insert';
+    const text = document.querySelector(selector)?.textContent;
+    if (text === (sample.kind === 'revision' ? 'x'.repeat(sample.revision) : 'x')) sample.domEnd = performance.now();
+  }).observe(document.body, {subtree: true, childList: true, characterData: true});
+}"""
+
+
+def focused(browser, base, count, delay):
+    reviewer, participant, endpoint, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        rows = history.locator(".history-event")
+        participant.get_by_label("Code editor").press_sequentially("x" * 120)
+        expect(reviewer.get_by_label("Code editor")).to_have_text("x" * 120, timeout=15000)
+        history.get_by_role("button", name="Refresh", exact=True).click()
+        expect(history.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+        history.get_by_role("slider", name="History detail").press("End")
+        expect(rows.first).to_contain_text("Revision 120 ")
+        expect(rows).to_have_count(50)
+        reviewer.evaluate(FOCUS_OBSERVER)
+        metrics = {kind + suffix: [] for kind in ("revision", "diff")
+                   for suffix in ("", "_action_to_fetch", "_api", "_response_to_dom")}
+
+        def start(kind, revision):
+            reviewer.evaluate("([kind, revision, delay]) => { beginFocus(kind, revision); focusSample.delay = delay; }", [kind, revision, delay])
+            return monotonic()
+
+        def finish(kind, started):
+            reviewer.wait_for_function("() => focusSample?.domEnd !== undefined", timeout=10000)
+            sample = reviewer.evaluate("focusSample")
+            if sample["calls"] != 1 or not sample["start"] <= sample["fetchStart"] <= sample["jsonEnd"] <= sample["domEnd"]:
+                raise AssertionError(f"Invalid {kind} timing sequence")
+            metrics[kind].append((monotonic() - started) * 1000)
+            metrics[kind + "_action_to_fetch"].append(sample["fetchStart"] - sample["start"])
+            metrics[kind + "_api"].append(sample["jsonEnd"] - sample["fetchStart"])
+            metrics[kind + "_response_to_dom"].append(sample["domEnd"] - sample["jsonEnd"])
+
+        for index in range(count):
+            revision = 119 - index % 2
+            row = rows.nth(120 - revision)
+            expect(row).to_contain_text(f"Revision {revision} ")
+            started = start("revision", revision)
+            row.click()
+            expect(reviewer.get_by_label("Historical code")).to_have_text("x" * revision)
+            finish("revision", started)
+            started = start("diff", revision)
+            history.get_by_role("button", name="Diff", exact=True).click()
+            diff = history.get_by_role("region", name="Revision diff")
+            diff.get_by_label("From").fill(str(revision - 1))
+            diff.get_by_role("button", name="Compare", exact=True).click()
+            expect(diff.locator("pre .insert")).to_have_text("x")
+            finish("diff", started)
+            history.get_by_role("button", name="Diff", exact=True).click()
+        archive = reviewer.request.get(endpoint + "/history/export").json()
+        if replay(archive) != "x" * 120 or archive["final_document"]["revision"] != 120:
+            raise AssertionError("Focused history replay mismatch")
+        return {"scenario": "history/revision-diff", "n": count, "warmup": 0, "correct": True,
+                "revision": 120, "document_bytes": 120, "verified_iterations": count,
+                "history_range": "fixed real revisions", "delay_ms": delay,
+                "metrics": {key: {"unit": "ms", "samples": values, **stats(values)} for key, values in metrics.items()}}
+    finally:
+        reviewer.context.close()
+        participant.context.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--focus", action="store_true", help="repeat revision and diff on a fixed document")
+    parser.add_argument("--count", type=int, default=30)
+    parser.add_argument("--delay-ms", type=int, default=0, help="test-only delay before returning decoded JSON")
+    args = parser.parse_args()
+    if args.count < 2 or args.delay_ms < 0 or (args.delay_ms and not args.focus):
+        parser.error("Require at least two observations and focused mode for delay control")
     base = need("BASE_URL").rstrip("/")
     require_embedded(base)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        print(json.dumps(measure(browser, base)), flush=True)
+        result = focused(browser, base, args.count, args.delay_ms) if args.focus else measure(browser, base)
+        print(json.dumps(result), flush=True)
         browser.close()
+
+
+if __name__ == "__main__":
+    main()

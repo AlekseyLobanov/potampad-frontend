@@ -205,7 +205,7 @@ def measure(browser, base, language, delay_ms):
     pending_full, pending_local = latency(pending)
     page.close()
     return {"language": language, "pending_full_ms": pending_full, "pending_local_ms": pending_local, "cold_ms": round(cold, 2), "cold_phases_ms": cold_phases,
-            "warm_phases": {name: stats(values) for name, values in phases.items()}, "full": stats(full), "local": stats(local), "start_fetch": stats(start_wait) if start_wait else None, "finish_fetch_if_before_dom": stats(finish_wait) if finish_wait else None, "next_worker_after_dom": stats(readiness), "n": count, "warmup": 1, "correct": True}
+            "warm_phases": {name: stats(values) for name, values in phases.items()}, "full": stats(full), "local": stats(local), "start_fetch": stats(start_wait) if start_wait else None, "finish_fetch_if_before_dom": stats(finish_wait) if finish_wait else None, "next_worker_after_dom": stats(readiness), "n": count, "warmup": 1, "verified_runs": len(full) + 3, "correct": True}
 
 
 def main():

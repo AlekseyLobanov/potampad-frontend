@@ -18,7 +18,7 @@ from execution import configure_transport
 from river import need, replay
 
 
-OBSERVE = r"""({delay, drop}) => {
+OBSERVE = r"""({delay, drop, responseDelay}) => {
   const half = delay / 2;
   const wait = () => new Promise(resolve => setTimeout(resolve, half));
   const pending = [], samples = [], deliveries = [], seen = new Set(), transports = new Set();
@@ -64,6 +64,7 @@ OBSERVE = r"""({delay, drop}) => {
     }
     if (response.ok && /\/sync\?/.test(path)) {
       await wait();
+      if (responseDelay) await new Promise(resolve => setTimeout(resolve, responseDelay));
       for (const event of (await response.clone().json()).events) canonical(event, 'http');
     }
     return response;
@@ -110,7 +111,7 @@ def validate_samples(result, count, mode):
     assert mode in transports and transports <= {mode, "http"}, f"Unexpected transport: {result['transports']}"
 
 
-def measure(browser, base, mode, peers, delay, count, drop=False):
+def measure(browser, base, mode, peers, delay, count, drop=False, response_delay=0):
     with ExitStack() as stack:
         pages = []
         alias = "sync-perf-" + uuid4().hex[:12]
@@ -120,7 +121,7 @@ def measure(browser, base, mode, peers, delay, count, drop=False):
             page = context.new_page()
             configure_transport(page, mode)
             # Install after configuring transport so non-WS modes remain blocked.
-            page.add_init_script("(" + OBSERVE + ")(" + json.dumps({"delay": delay, "drop": drop and index == 0}) + ")")
+            page.add_init_script("(" + OBSERVE + ")(" + json.dumps({"delay": delay, "drop": drop and index == 0, "responseDelay": response_delay}) + ")")
             if index == 0:
                 created = page.request.post(base + "/api/v1/rooms", data={"alias": alias, "display_name": "Owner"}, headers={"Origin": base, "X-PotamPad-CSRF": "1"})
                 assert created.status == 201
@@ -166,12 +167,13 @@ def measure(browser, base, mode, peers, delay, count, drop=False):
         archive = pages[0].request.get(endpoint + "/history/export").json()
         assert replay(archive) == doc["text"]
         result = {"scenario": f"sync/{mode}/{peers}/{delay}", "correct": True, "n": count,
-                  "warmup": 0, "delay_ms": delay, "recovery_ms": recovery_ms, "participants": []}
+                  "warmup": 0, "delay_ms": delay, "response_delay_ms": response_delay, "recovery_ms": recovery_ms, "verified_revision": doc["revision"], "participants": []}
         for page in pages:
             measured = page.evaluate("""() => ({samples: syncBench.samples, pending: syncBench.pending.length,
                 transports: [...syncBench.transports], deliveries: syncBench.deliveries, max_pending: syncBench.maxPending()})""")
             validate_samples(measured, count, mode)
             result["participants"].append({**measured, **stats(measured["samples"]), "unit": "ms"})
+        result["verified_operations"] = sum(len(peer["samples"]) for peer in result["participants"])
         return result
 
 
@@ -182,8 +184,10 @@ def main():
     parser.add_argument("--delays", default="50,500,1500")
     parser.add_argument("--count", type=int, default=8)
     parser.add_argument("--drop-sample", action="store_true")
+    parser.add_argument("--response-delay-ms", type=int, default=0, help="test-only extra HTTP sync response delay")
     args = parser.parse_args()
-    assert args.count >= 2
+    if args.count < 2 or args.response_delay_ms < 0 or (args.response_delay_ms and args.modes != "http"):
+        parser.error("Require at least two operations and HTTP-only mode for response delay control")
     base = need("BASE_URL").rstrip("/")
     require_embedded(base)
     with sync_playwright() as pw:
@@ -192,7 +196,7 @@ def main():
             for peers in map(int, args.peers.split(",")):
                 for delay in map(int, args.delays.split(",")):
                     assert mode in ("ws", "sse", "http") and peers in (2, 5) and delay >= 0
-                    print(json.dumps(measure(browser, base, mode, peers, delay, args.count, args.drop_sample)), flush=True)
+                    print(json.dumps(measure(browser, base, mode, peers, delay, args.count, args.drop_sample, args.response_delay_ms)), flush=True)
         browser.close()
 
 

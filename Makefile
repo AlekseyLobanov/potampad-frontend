@@ -43,7 +43,7 @@ bootstrap:
 doctor:
 	@node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 12)) { console.error("Node.js >=22.12 is required"); process.exit(1); } console.log(process.version);'
 	$(NPM) --version
-	go -C runtime/yaegi list -mod=readonly -m
+	@go -C runtime/yaegi list -mod=readonly -m || { printf '%s\n' "Go toolchain required by runtime/yaegi/go.mod: $$(awk '/^go / {print $$2; exit}' runtime/yaegi/go.mod). Check PATH and GOTOOLCHAIN." >&2; exit 1; }
 	go -C runtime/yaegi version
 dev:
 	$(NPM) run dev
@@ -125,6 +125,11 @@ clean:
 perf_smoke := editor_perf execution_perf assets_perf
 perf-smoke: scenarios = $(perf_smoke)
 perf-full: scenarios = $(perf_smoke) history_perf sync_perf
+
+.PHONY: perf-history-sync
+perf-history-sync:
+	@unset POTAMPAD_E2E_ADMIN_TOKEN; $(PYTHON) tests/e2e/history_perf.py --focus
+	@unset POTAMPAD_E2E_ADMIN_TOKEN; $(PYTHON) tests/e2e/sync_perf.py --modes http --peers 5 --delays 1500
 
 .PHONY: perf-smoke perf-full
 perf-smoke perf-full:
