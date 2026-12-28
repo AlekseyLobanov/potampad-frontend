@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nextDelayMs, PlaybackSequence } from './playback';
+import { historicalChange, nextDelayMs, PlaybackSequence } from './playback';
 import { isPasteBucket, timelineSeries, type TimelineBucket } from './timeline';
 
 describe('review playback', () => {
@@ -31,6 +31,8 @@ describe('review playback', () => {
     expect(nextDelayMs(20_000, 2, 3000)).toBe(1500);
     expect(nextDelayMs(250, 0.5, 3000)).toBe(500);
     expect(nextDelayMs(0, 1, 3000)).toBe(0);
+    expect(nextDelayMs(3200, 8, 3000)).toBe(375);
+    expect(nextDelayMs(3200, 16, 3000)).toBe(187.5);
   });
 
   it('uses elapsed time for spacing and the selected quantity for height', () => {
@@ -63,5 +65,28 @@ describe('review playback', () => {
     expect(timelineSeries(buckets, 'size').map(({ value }) => value)).toEqual([
       2, 5, 12,
     ]);
+  });
+});
+
+describe('historical snapshot changes', () => {
+  it.each([
+    ['abc', 'abxc', { from: 2, to: 2, insert: 'x' }],
+    ['abxc', 'abc', { from: 2, to: 3, insert: '' }],
+    ['a😀b', 'a😃b', { from: 1, to: 3, insert: '😃' }],
+    ['a😀b', 'a🨀b', { from: 1, to: 3, insert: '🨀' }],
+    ['ab', '', { from: 0, to: 2, insert: '' }],
+    ['', 'ab', { from: 0, to: 0, insert: 'ab' }],
+  ] as const)(
+    'updates %s to %s without replacing unchanged text',
+    (before, after, expected) => {
+      const change = historicalChange(before, after)!;
+      expect(change).toEqual(expected);
+      expect(
+        before.slice(0, change.from) + change.insert + before.slice(change.to),
+      ).toBe(after);
+    },
+  );
+  it('does not disturb the selection when a revision has identical text', () => {
+    expect(historicalChange('same', 'same')).toBeUndefined();
   });
 });

@@ -224,19 +224,166 @@ def focused(browser, base, count, delay):
         participant.context.close()
 
 
+# The production snapshot API and browser render path are exercised for each
+# revision. Only recorded timestamps are stretched to a fixed playback gap.
+PLAYBACK_OBSERVER = r"""() => {
+  const original = window.fetch.bind(window);
+  window.playbackMeasurement = null;
+  window.beginPlaybackMeasurement = (firstLine, initialLength) => {
+    window.playbackMeasurement = {
+      firstLine, initialLength, samples: {}, calls: 0,
+      editor: document.querySelector('[aria-label="Historical code"]'),
+      replacements: 0,
+    };
+  };
+  window.fetch = async (...args) => {
+    const measurement = window.playbackMeasurement;
+    const path = new URL(String(args[0]), location.href).pathname;
+    const match = path.match(/\/history\/revisions\/(\d+)$/);
+    if (!measurement || !match) return original(...args);
+    const revision = Number(match[1]);
+    measurement.calls++;
+    const sample = measurement.samples[revision] = {start: performance.now()};
+    const response = await original(...args);
+    if (!response.ok) throw new Error('Playback HTTP ' + response.status);
+    const json = response.json.bind(response);
+    response.json = async () => {
+      const body = await json();
+      sample.jsonEnd = performance.now();
+      sample.correct = body.revision === revision &&
+        body.text.length === measurement.initialLength + revision - 1 &&
+        body.text.startsWith('x'.repeat(revision - 1) + measurement.firstLine + '\n');
+      return body;
+    };
+    return response;
+  };
+  const observe = () => {
+    const measurement = window.playbackMeasurement;
+    const revision = Number(document.querySelector('[aria-label="Timeline revision"]')?.value);
+    const sample = measurement?.samples[revision];
+    if (!sample || sample.jsonEnd === undefined || sample.domEnd !== undefined) return;
+    const editor = document.querySelector('[aria-label="Historical code"]');
+    const text = editor?.querySelector('.cm-line')?.textContent;
+    const label = document.querySelector('.recording-notice')?.textContent;
+    if (text !== 'x'.repeat(revision - 1) + measurement.firstLine ||
+        !label?.includes('Revision ' + revision + ' · Read-only')) return;
+    sample.domEnd = performance.now();
+    if (editor !== measurement.editor) measurement.replacements++;
+    measurement.editor = editor;
+    requestAnimationFrame(() => {
+      sample.animationFrame = Number(document.querySelector('[aria-label="Timeline revision"]')?.value) === revision;
+    });
+  };
+  new MutationObserver(observe).observe(document.body, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+  });
+}"""
+
+
+def playback_focused(browser, base, speeds, trials):
+    reviewer, participant, endpoint, _, _ = open_room(browser, base)
+    try:
+        history = reviewer.get_by_role("complementary", name="Room history")
+        editor = participant.get_by_label("Code editor")
+        historical = reviewer.get_by_label("Historical code")
+        timeline = reviewer.get_by_role("slider", name="Timeline revision")
+        button = lambda name: history.get_by_role("button", name=name, exact=True)
+        gap = 320
+        revisions = 21
+        initial = "\n".join(f"# line {i:04d} " + "a" * 88 for i in range(300))
+        first_line = initial.split("\n")[0]
+        start = datetime.now(timezone.utc)
+
+        def timestamps(route):
+            response = route.fetch()
+            assert response.ok, f"Playback list HTTP {response.status}"
+            data = response.json()
+            for revision in data["revisions"]:
+                revision["recorded_at"] = (start + timedelta(milliseconds=gap * revision["revision"])).isoformat()
+            route.fulfill(response=response, json=data)
+
+        reviewer.route("**/history/revisions?*", timestamps)
+        history.get_by_label("History detail").press("End")
+        editor.fill(initial)
+        expect(history.locator(".history-event").first).to_contain_text("Revision 1 ", timeout=15000)
+        editor.press("Control+Home")
+        editor.press_sequentially("x" * (revisions - 1))
+        expect(history.locator(".history-event").first).to_contain_text(f"Revision {revisions} ", timeout=15000)
+        expect(button("Play")).to_be_visible()
+        reviewer.evaluate(PLAYBACK_OBSERVER)
+        results = []
+        for speed in speeds:
+            metrics = {name: [] for name in ("api", "response_to_dom", "frame_interval", "elapsed")}
+            replacements = []
+            animation_frames = []
+            for _ in range(trials):
+                history.locator('[data-history-key="1"]').click()
+                expect(timeline).to_have_value("1")
+                expect(historical.locator(".cm-line").first).to_have_text(first_line)
+                history.get_by_label("Playback speed").select_option(str(speed))
+                reviewer.evaluate("args => beginPlaybackMeasurement(...args)", [first_line, len(initial)])
+                button("Play").click()
+                expect(timeline).to_have_value(str(revisions), timeout=20000)
+                expect(button("Play")).to_be_visible()
+                expect(historical.locator(".cm-line").first).to_have_text("x" * (revisions - 1) + first_line)
+                reviewer.wait_for_function("n => playbackMeasurement.samples[n]?.animationFrame !== undefined", arg=revisions)
+                measurement = reviewer.evaluate("""() => {
+                    const value = playbackMeasurement;
+                    playbackMeasurement = null;
+                    delete value.editor;
+                    return value;
+                }""")
+                samples = [measurement["samples"][str(revision)] for revision in range(1, revisions + 1)]
+                assert measurement["calls"] == len(measurement["samples"]) == revisions
+                assert all(sample["correct"] for sample in samples)
+                # Revision 1 is already visible at the start; no DOM change is
+                # required for that redundant read in either implementation.
+                previous = samples[0]["jsonEnd"]
+                for sample in samples[1:]:
+                    assert sample["start"] <= sample["jsonEnd"] <= sample["domEnd"]
+                    metrics["api"].append(sample["jsonEnd"] - sample["start"])
+                    metrics["response_to_dom"].append(sample["domEnd"] - sample["jsonEnd"])
+                    metrics["frame_interval"].append(sample["domEnd"] - previous)
+                    previous = sample["domEnd"]
+                metrics["elapsed"].append(previous - samples[0]["jsonEnd"])
+                replacements.append(measurement["replacements"])
+                animation_frames.append(sum(sample.get("animationFrame", False) for sample in samples[1:]))
+            results.append({"scenario": "history/playback-multiline", "speed": speed, "trials": trials,
+                            "document_bytes": len(initial), "revisions": revisions, "gap_ms": gap,
+                            "nominal_elapsed_ms": (revisions - 1) * gap / speed,
+                            "verified_frames": trials * (revisions - 1), "animation_frames": animation_frames,
+                            "editor_replacements": replacements, "correct": True,
+                            "metrics": {name: {"unit": "ms", "samples": values, **stats(values)} for name, values in metrics.items()}})
+        archive = reviewer.request.get(endpoint + "/history/export").json()
+        assert replay(archive) == "x" * (revisions - 1) + initial
+        assert archive["final_document"]["revision"] == revisions
+        return results
+    finally:
+        reviewer.context.close()
+        participant.context.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--focus", action="store_true", help="repeat revision and diff on a fixed document")
+    parser.add_argument("--playback-speeds", type=int, nargs="+", choices=(1, 2, 4, 8, 16),
+                        help="measure multiline playback at selected speeds")
+    parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--delay-ms", type=int, default=0, help="test-only delay before returning decoded JSON")
     args = parser.parse_args()
     if args.count < 2 or args.delay_ms < 0 or (args.delay_ms and not args.focus):
         parser.error("Require at least two observations and focused mode for delay control")
+    if args.trials < 1 or (args.focus and args.playback_speeds):
+        parser.error("Require positive trials and a single measurement mode")
     base = need("BASE_URL").rstrip("/")
     require_embedded(base)
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        result = focused(browser, base, args.count, args.delay_ms) if args.focus else measure(browser, base)
+        if args.playback_speeds:
+            result = playback_focused(browser, base, args.playback_speeds, args.trials)
+        else:
+            result = focused(browser, base, args.count, args.delay_ms) if args.focus else measure(browser, base)
         print(json.dumps(result), flush=True)
         browser.close()
 

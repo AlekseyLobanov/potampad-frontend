@@ -21,11 +21,29 @@
   let chunks = $state.raw<Chunk[]>();
   let busy = $state(false);
   let failure = $state('');
-  const lifetime = new AbortController();
-  $effect(() => () => lifetime.abort());
+  let context:
+    | {
+        revision: number;
+        firstRevision?: number;
+        through?: number;
+        signal: AbortSignal;
+      }
+    | undefined;
+  $effect(() => {
+    const controller = new AbortController();
+    context = { revision, firstRevision, through, signal: controller.signal };
+    from = undefined;
+    to = undefined;
+    chunks = undefined;
+    busy = false;
+    failure = '';
+    return () => controller.abort();
+  });
 
   async function compare(event: SubmitEvent) {
     event.preventDefault();
+    if (!context) return;
+    const { revision, firstRevision, through, signal } = context;
     const first = from ?? Math.max(0, (firstRevision ?? revision) - 1);
     const second = to ?? revision;
     if (
@@ -48,11 +66,11 @@
         query.set('through_event_seq', String(through));
       const result = await request<{ chunks: Chunk[] }>(
         `${roomEndpoint(alias)}/history/diff?${query}`,
-        { signal: lifetime.signal },
+        { signal },
       );
-      if (!lifetime.signal.aborted) chunks = result.chunks;
+      if (!signal.aborted) chunks = result.chunks;
     } catch (error) {
-      if (!lifetime.signal.aborted)
+      if (!signal.aborted)
         failure =
           error instanceof ApiError &&
           error.status === 404 &&
@@ -60,7 +78,7 @@
             ? 'This revision is outside the current history. Refresh to include recent edits.'
             : 'Diff is unavailable.';
     } finally {
-      busy = false;
+      if (!signal.aborted) busy = false;
     }
   }
 </script>
