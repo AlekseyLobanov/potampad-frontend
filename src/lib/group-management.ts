@@ -4,7 +4,7 @@ import type { RoomMetadata } from './classroom';
 export type Scope = 'groups' | 'rooms';
 export type GroupAction =
   | { action: 'close' }
-  | { action: 'extend'; delta_ms: number }
+  | { action: 'extend' | 'extend_both'; delta_ms: number }
   | { action: 'window'; begin_at: string | null; end_at: string | null };
 export interface OperationItem {
   room_id: string;

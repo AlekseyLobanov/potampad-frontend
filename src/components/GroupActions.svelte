@@ -116,11 +116,14 @@
     try {
       let input: GroupAction;
       if (stateForGroup.action === 'close') input = { action: 'close' };
-      else if (stateForGroup.action === 'extend') {
+      else if (
+        stateForGroup.action === 'extend' ||
+        stateForGroup.action === 'extend_both'
+      ) {
         const delta = Number(stateForGroup.minutes) * 60000;
         if (!Number.isSafeInteger(delta) || delta <= 0 || delta > 31536000000)
           throw new Error('Choose a positive extension of at most365 days.');
-        input = { action: 'extend', delta_ms: delta };
+        input = { action: stateForGroup.action, delta_ms: delta };
       } else {
         const begin_at = utcInput(stateForGroup.begin),
           end_at = utcInput(stateForGroup.end);
@@ -170,15 +173,18 @@
       bind:value={stateForGroup.action}
       ><option value="close">End rooms</option><option value="extend"
         >Extend time limits</option
+      ><option value="extend_both">Extend window and personal limits</option
       ><option value="window">Change window</option></select
-    >{#if stateForGroup.action === 'extend'}<label
+    >{#if stateForGroup.action === 'extend' || stateForGroup.action === 'extend_both'}<label
         >Additional minutes<input
           class="field"
           bind:value={stateForGroup.minutes}
         /></label
       >
       <p>
-        No-limit rooms are skipped. Existing windows still cap deadlines.
+        {#if stateForGroup.action === 'extend_both'}Existing windows and
+          personal limits are extended. Rooms without either limit are skipped.{:else}No-limit
+          rooms are skipped. Existing windows still cap deadlines.{/if}
       </p>{:else if stateForGroup.action === 'window'}<label
         >Window begins<input
           class="field"

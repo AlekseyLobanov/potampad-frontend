@@ -590,6 +590,7 @@
       class="admin-card group-controls"
       aria-label="Selected group controls"
     >
+      <a class="button" href={`/admin/groups/${expanded.id}/review`}>Review</a>
       <GroupActions
         id={expanded.id}
         bind:actionState={actions[expanded.id]}

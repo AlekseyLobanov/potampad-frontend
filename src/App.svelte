@@ -9,6 +9,15 @@
   import Room from './pages/Room.svelte';
 
   let route = $state(parseRoute(location.pathname));
+  function readGroupKey() {
+    if (parseRoute(location.pathname).kind !== 'groupReview') return undefined;
+    const key =
+      new URLSearchParams(location.hash.slice(1)).get('key') ?? undefined;
+    if (location.hash)
+      history.replaceState(history.state, '', location.pathname);
+    return key;
+  }
+  let groupReviewKey = $state(readGroupKey());
   let roomView = $state<ReturnType<typeof Room>>();
   let reviewerSecret = $state<string>();
   let createdInvite = $state<{ alias: string; secret: string }>();
@@ -55,6 +64,7 @@
         );
       createdInvite = undefined;
       reviewerSecret = undefined;
+      groupReviewKey = readGroupKey();
       route = next;
     };
     window.addEventListener('popstate', onPop);
@@ -68,6 +78,7 @@
     if (!mayLeave(next)) return;
     createdInvite = undefined;
     reviewerSecret = secret;
+    groupReviewKey = undefined;
     history.pushState({ [positionKey]: ++position }, '', path);
     route = next;
   }
@@ -88,6 +99,20 @@
       bind:initialReviewerSecret={reviewerSecret}
       onHome={() => navigate('/')}
     />
+  {/key}
+{:else if route.kind === 'groupReview'}
+  {#key `${route.admin}:${route.id}`}
+    {#await import('./pages/GroupReview.svelte')}
+      <p role="status">Loading group review…</p>
+    {:then { default: GroupReview }}
+      <GroupReview
+        id={route.id}
+        admin={route.admin}
+        roomID={route.roomID}
+        bind:initialKey={groupReviewKey}
+        onNavigate={navigate}
+      />
+    {:catch}<p role="alert">Group review could not be loaded.</p>{/await}
   {/key}
 {:else}
   <Shell

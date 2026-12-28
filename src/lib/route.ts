@@ -2,11 +2,23 @@ export type Route =
   | { kind: 'home' }
   | { kind: 'room'; alias: string }
   | { kind: 'admin' }
+  | { kind: 'groupReview'; id: string; admin: boolean; roomID?: string }
   | { kind: 'notFound' };
 
 export function parseRoute(pathname: string): Route {
   if (pathname === '/') return { kind: 'home' };
   if (pathname === '/admin') return { kind: 'admin' };
+  const group =
+    /^\/(group-review|admin\/groups)\/([0-9a-f-]{36})(?:\/review)?(?:\/rooms\/([0-9a-f-]{36}))?\/?$/.exec(
+      pathname,
+    );
+  if (group)
+    return {
+      kind: 'groupReview',
+      admin: group[1] === 'admin/groups',
+      id: group[2],
+      roomID: group[3],
+    };
   const match = /^\/(?:r|room)\/([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\/?$/.exec(
     pathname,
   );
