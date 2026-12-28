@@ -1000,6 +1000,7 @@
     overflow: auto;
     padding: 32px 36px;
     display: grid;
+    grid-auto-rows: max-content;
     gap: 14px;
   }
   .top,
