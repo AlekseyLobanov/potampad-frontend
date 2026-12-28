@@ -19,7 +19,12 @@
   } from '../lib/group-review';
   import { issueManagedReviewerLink, type Admission } from '../lib/classroom';
   import { localDateInput } from '../lib/groups';
-  import { contextLabel, type ReviewData } from '../lib/history/model';
+  import {
+    contextLabel,
+    type ReviewData,
+    type HistoryRun,
+    contextTimeRange,
+  } from '../lib/history/model';
   import type { TimelineData } from '../lib/history/timeline';
   import type { RoomDocument } from '../lib/contracts';
   let {
@@ -44,6 +49,12 @@
   let groupActionState = $state(newGroupActionState());
   let ready = false;
   let order = $state<string[]>([]);
+  let runs = $state<HistoryRun[]>([]);
+  const contextTime = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
   let overview = $state<GroupOverview>(),
     detail = $state<RoomDetail>(),
     chart = $state<TimelineData>(),
@@ -200,6 +211,7 @@
       detail = undefined;
       chart = undefined;
       context = undefined;
+      runs = [];
       code = undefined;
       modal = '';
       requestController?.abort();
@@ -217,13 +229,15 @@
     detail = d;
     if (!pinned) code = d.document;
     if (changed || !chart) {
-      const [a, b] = await Promise.all([
+      const [a, b, runData] = await Promise.all([
         api.analytics(r, d.document.event_seq, signal),
         api.review(r, d.document.event_seq, d.through_review_seq, signal),
+        api.runs(r, d.document.event_seq, d.through_review_seq, signal),
       ]);
       if (!signal.aborted && roomID === r && !pinned) {
         chart = a;
         context = b;
+        runs = runData;
       }
     }
   }
@@ -314,6 +328,7 @@
       detail = undefined;
       chart = undefined;
       context = undefined;
+      runs = [];
       code = undefined;
       pinned = false;
       if (roomID && ready) refresh();
@@ -552,7 +567,12 @@
         >
       </header>
       {#if roomID}
-        {#if current}{@render actions(current)}{/if}
+        {#if current}{@render actions(current)}
+          <section class="totals room-totals panel">
+            {#each columns.slice(2) as k}<div>
+                <small>{k}</small><strong>{show(current, k)}</strong>
+              </div>{/each}
+          </section>{/if}
         {#if detail && code}<div class="room-layout">
             <section class="panel editor">
               <header>Revision {code.revision} · Read only</header>
@@ -574,6 +594,7 @@
               </header>
               <Timeline
                 data={chart}
+                {runs}
                 intervals={context?.intervals ?? []}
                 notes={context?.notes ?? []}
                 select={choose}
@@ -585,9 +606,8 @@
                 <h3>Context</h3>
                 {#each context?.intervals ?? [] as i}<button
                     onclick={() => eventAt(i.started_at ?? i.observed_at)}
-                    >{new Date(i.observed_at).toLocaleTimeString()} · {contextLabel(
-                      i.kind,
-                    )}</button
+                    >{contextLabel(i.kind)} · {contextTimeRange(i, contextTime)}
+                    · {i.display_name}</button
                   >{/each}
               </div>
             </section>
@@ -873,6 +893,9 @@
   .totals > div {
     padding: 14px;
     border-right: 1px solid var(--border);
+  }
+  .room-totals {
+    grid-template-columns: repeat(6, 1fr);
   }
   .totals strong {
     font-size: 24px;

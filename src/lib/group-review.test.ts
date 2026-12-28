@@ -94,3 +94,36 @@ it('preserves both edit series in compact Timeline', () => {
     range_end_at: null,
   });
 });
+
+it('loads compact run pages at one exact event and review cut', async () => {
+  vi.stubGlobal('location', { origin: 'https://potampad.test' });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [{ kind: 'run', run: { run_id: 'one' } }],
+        has_more: true,
+        next: 1,
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [{ kind: 'run', run: { run_id: 'two' } }],
+        has_more: false,
+        next: 2,
+      }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  expect(
+    await groupReviewAPI('link', false).runs(
+      'room',
+      5,
+      7,
+      new AbortController().signal,
+    ),
+  ).toEqual([{ run_id: 'one' }, { run_id: 'two' }]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/group-review/link/rooms/room/history/list?kind=run&compact_runs=true&through_event_seq=5&through_review_seq=7&limit=100',
+    '/api/v1/group-review/link/rooms/room/history/list?kind=run&compact_runs=true&through_event_seq=5&through_review_seq=7&limit=100&after_item=1',
+  ]);
+});

@@ -2,7 +2,7 @@ import { request, jsonBody } from './api';
 import type { ClassroomGroup, ManagedRoom, Admission } from './classroom';
 import type { RoomDocument } from './contracts';
 import type { TimelineData } from './history/timeline';
-import type { ReviewData } from './history/model';
+import type { ReviewData, ReviewPage, HistoryRun } from './history/model';
 
 export interface IntervalSummary {
   count: number;
@@ -100,6 +100,25 @@ export function groupReviewAPI(id: string, admin: boolean) {
         `${room(id)}/history/revisions/${revision}?through_event_seq=${cut}${at === undefined ? '' : `&at_event_seq=${at}`}`,
         { signal },
       ),
+    runs: async (
+      id: string,
+      cut: number,
+      review: number,
+      signal: AbortSignal,
+    ): Promise<HistoryRun[]> => {
+      const runs: HistoryRun[] = [];
+      let after = '';
+      do {
+        const page = await request<ReviewPage>(
+          `${room(id)}/history/list?kind=run&compact_runs=true&through_event_seq=${cut}&through_review_seq=${review}&limit=100${after}`,
+          { signal },
+        );
+        for (const item of page.items)
+          if (item.kind === 'run') runs.push(item.run);
+        after = page.has_more ? `&after_item=${page.next}` : '';
+      } while (after);
+      return runs;
+    },
     atTime: (id: string, cut: number, at: string, signal: AbortSignal) =>
       request<RoomDocument>(
         `${room(id)}/history/at-time?through_event_seq=${cut}&at=${encodeURIComponent(at)}`,
