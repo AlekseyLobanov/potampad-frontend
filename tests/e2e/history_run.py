@@ -25,11 +25,14 @@ def open_room(browser, base, *, controlled_clock=False):
     participant.goto(f"{base}/r/{alias}")
     participant.get_by_label("Display name").fill("Sam")
     with participant.expect_response(
-        lambda response: response.url == endpoint + "/clients"
-        and response.request.method == "POST"
-        and response.ok
+        lambda response: response.request.method == "POST" and (
+            response.url == endpoint + "/clients" or
+            (response.url == endpoint + "/join" and not response.ok)
+        )
     ) as registration:
         participant.get_by_role("button", name="Join room", exact=True).click()
+    step = "Join" if registration.value.url.endswith("/join") else "Client registration"
+    assert registration.value.url == endpoint + "/clients" and registration.value.status == 201, f"{step}: HTTP {registration.value.status}"
     for page in (reviewer, participant):
         expect(page.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
 

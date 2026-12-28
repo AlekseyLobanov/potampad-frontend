@@ -195,6 +195,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--embedded", action="store_true")
     if parser.parse_args().embedded:
+        from stand_profile import require_embedded
+        require_embedded(os.environ["BASE_URL"].rstrip("/"))
         test_embedded_isolation()
     else:
         test_isolation()

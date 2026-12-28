@@ -81,16 +81,21 @@ scenarios receive the admin token.
 Run the targets serially on a given instance. River changes instance settings
 and permanently deletes test rooms. Discard the database after testing.
 
-| Target              | Scenarios                                                                | Admin token |
-| ------------------- | ------------------------------------------------------------------------ | ----------- |
-| `e2e-smoke`         | Editor and run history                                                   |             |
-| `e2e-collaboration` | River over WS fallback and SSE, including admin                          | Required    |
-| `e2e-execution`     | Execution over WS and SSE                                                |             |
-| `e2e-http`          | Polling presence and execution over HTTP                                 |             |
-| `e2e-public`        | Smoke, collaboration and execution                                       | Required    |
-| `e2e-classroom`     | Room Groups, accepted action recovery, delayed lists and reviewer drafts | Required    |
-| `e2e`               | All suites, authorship, rename and Room Groups                           | Required    |
-| `e2e-capacity`      | Editing admission at limits 1 and 2                                      |             |
+| Target               | Scenarios                                                                | Admin token |
+| -------------------- | ------------------------------------------------------------------------ | ----------- |
+| `e2e-smoke`          | Editor and run history                                                   |             |
+| `e2e-collaboration`  | River over WS fallback and SSE, including admin                          | Required    |
+| `e2e-execution`      | Execution over WS and SSE                                                |             |
+| `e2e-http`           | Polling presence and execution over HTTP                                 |             |
+| `e2e-public`         | Smoke, collaboration and execution                                       | Required    |
+| `e2e-classroom`      | Room Groups, accepted action recovery, delayed lists and reviewer drafts | Required    |
+| `e2e`                | Public suites, HTTP, authorship, rename, Room Groups and CDP editor      | Required    |
+| `e2e-admin`          | Metrics, legend and settings (context and verification initially off)    | Required    |
+| `e2e-context`        | Context tracking and history refresh policy (context initially on)       | Required    |
+| `e2e-sandbox`        | Embedded execution isolation for Python and Go                           |             |
+| `e2e-blocks`         | Seven teaching-block cases per WS, SSE and HTTP                          | Required    |
+| `e2e-capacity-local` | Single instance with `CAPACITY_LIMIT=1` or `2`                           |             |
+| `e2e-capacity`       | Editing admission at limits 1 and 2                                      |             |
 
 The authorship scenarios cover WS, SSE, HTTP and a WS reviewer observing an HTTP
 author. They verify the name after the last author tab closes and the name saved
@@ -115,9 +120,10 @@ CAPACITY_LIMIT_1_URL=http://localhost:5174 CAPACITY_LIMIT_2_URL=http://localhost
 GitHub and GitLab run `npm ci` and `make check`. GitHub submits LCOV to
 Coveralls. GitLab retains the bundle and LCOV for one week. Each provider also
 runs the Go probe and a required Chromium job using backend
-`726bcec04539501071c177b27692e3c3f9eb3005`. The two jobs share the public pin in
+`ceacc2c88c6aa9fc78b0e3c0b55076c25e065030`. The two jobs share the public pin in
 `scripts/ci-backend.sh`. The Chromium job builds from public source, starts a
-fresh loopback SQLite instance and Vite, and runs `e2e-public`. It uploads no
+matching embedded runtime registry, starts a fresh loopback SQLite instance and
+Vite, and runs `e2e-public` within its existing matrix deadline. It uploads no
 browser artifacts. To reproduce it after `npm ci`:
 
 ```sh
@@ -142,12 +148,49 @@ already running disposable instance, `make e2e-classroom` uses `BASE_URL` and
 failed status reads, lost POST responses, late sorting responses, reviewer
 metadata conflicts and draft recovery.
 
-When a backend revision with HTTP polling presence and server-side authorship
-is publicly downloadable, update `backend_sha` in `scripts/ci-backend.sh`.
-Verify the Go probe and the full Chromium run against the new pin, then change
-both CI jobs' `ci-e2e.py e2e-public` argument to `e2e`. Until then,
-HTTP, authorship, rename and capacity are required in local acceptance on the
-compatible pair.
+### Additional local profiles and performance
+
+Run each conflicting configuration on a fresh stand. The stand launcher selects
+context tracking for `e2e-context`, enables metrics/history, disables verification,
+and requires explicit capacity for `e2e-capacity-local`. The default launcher uses
+Vite. For production scenarios specify `--embedded`.
+
+```sh
+python scripts/ci-e2e.py e2e-admin --backend-source ../backend --embedded
+python scripts/ci-e2e.py e2e-context --backend-source ../backend --embedded
+python scripts/ci-e2e.py e2e-sandbox --backend-source ../backend --embedded
+python scripts/ci-e2e.py e2e-blocks --backend-source ../backend --embedded
+python scripts/ci-e2e.py e2e-capacity-local --backend-source ../backend --embedded --capacity-limit 1
+python scripts/ci-e2e.py e2e-capacity-local --backend-source ../backend --embedded --capacity-limit 2
+```
+
+The local `e2e` target also runs `editor_advanced.py`: Chromium CDP composition,
+concurrent input, pending undo/redo and clipboard paste near the document limit.
+CDP composition exercises browser input events but does not replace a manual OS
+IME test. The standalone sandbox test supports an isolated HTML fixture and
+`--embedded`; the local acceptance uses the latter. The teaching-block test can
+also be run directly with `TEACHING_BLOCKS=1`, `TRANSPORT=ws|sse|http` and the
+administration token. No extra integration groups are scheduled in CI.
+
+```sh
+python scripts/ci-e2e.py perf-smoke --backend-source ../backend --embedded
+python scripts/ci-e2e.py perf-full --backend-source ../backend --embedded
+```
+
+On an existing disposable embedded production instance, set `BASE_URL` and run
+`make perf-smoke` or `make perf-full` with the same Python environment. The smoke
+suite measures sequential and scheduled keyboard input in short and large
+documents, Run latency for Python/Go, and gzip bytes of initial JS/CSS requests.
+The full suite also measures history UI and synchronization for 2/5 clients over
+WS/SSE/HTTP at configured edit-path delays of 50/500/1500 ms. Compare equivalent
+profiles with fresh data and a fixed browser/environment. Double rAF is a
+scheduling observation; it does not measure paint or INP. History uses real
+revisions and a synthetic one-hour chart fixture. Sync delays are injected in
+the browser transport paths, not measured network RTT. The local Run p95 budget
+remains 100 ms. Optional controls: `editor_perf.py --delay-ms 60`,
+`EXECUTION_TEST_DELAY_MS=150 execution_perf.py`, `sync_perf.py --drop-sample`.
+Performance commands emit JSON samples and require verified results; raw samples
+should stay outside Git. These commands are separate from CI and `make check`.
 
 Report [editor issues](https://github.com/AlekseyLobanov/potampad-frontend/issues)
 here. For deployment, protocol or storage issues, use the

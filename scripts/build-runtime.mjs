@@ -1,14 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import {
@@ -19,7 +22,29 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runtime = join(root, 'runtime/yaegi');
-const destination = join(root, 'public/runtime');
+let destination = join(root, 'public/runtime');
+if (process.argv.length > 2) {
+  if (process.argv.length !== 4 || process.argv[2] !== '--test-output')
+    throw new Error(
+      'Expected --test-output with a dedicated runtime test directory',
+    );
+  const requested = resolve(process.argv[3]);
+  const parent = dirname(requested);
+  if (
+    basename(requested) !== 'runtime' ||
+    !basename(parent).startsWith('runtime-rebuild-') ||
+    (await realpath(dirname(parent))) !== (await realpath(tmpdir())) ||
+    !(await lstat(parent)).isDirectory() ||
+    !(await lstat(requested)).isDirectory()
+  )
+    throw new Error(
+      'Test output must be a dedicated temporary runtime directory',
+    );
+  // The test only rebuilds a copied runtime bundle. Never accept arbitrary
+  // existing directories as a destination for the recursive replacement.
+  await readFile(join(requested, 'manifest.json'));
+  destination = requested;
+}
 const pyodide = join(root, 'node_modules/pyodide');
 const go = (args, options = {}) =>
   execFileSync('go', args, {

@@ -31,6 +31,7 @@ class HistoryContext(unittest.TestCase):
         endpoint = self.base + "/api/v1/rooms/" + alias
         with reviewer.expect_response(lambda r: r.url == endpoint + "/clients" and r.request.method == "POST") as registered:
             reviewer.goto(self.base + "/r/" + alias)
+        self.assertEqual(registered.value.status, 201)
         expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
         return reviewer, endpoint, registered.value.json()
 
@@ -40,7 +41,10 @@ class HistoryContext(unittest.TestCase):
         participant = self.browser.new_context().new_page()
         participant.goto(reviewer.url)
         participant.get_by_label("Display name").fill("Candidate")
-        participant.get_by_role("button", name="Join room", exact=True).click()
+        with participant.expect_response(lambda r: r.url == endpoint + "/clients" and r.request.method == "POST") as registered:
+            participant.get_by_role("button", name="Join room", exact=True).click()
+        self.assertEqual(registered.value.status, 201)
+        self.assertTrue(registered.value.json().get("report_context"), "Profile requires context_tracking_enabled=true")
         expect(participant.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
         participant.get_by_label("Code editor").fill("example")
 
@@ -91,6 +95,7 @@ class HistoryContext(unittest.TestCase):
         admin.get_by_role("button", name="Sign in", exact=True).click()
         admin.get_by_role("navigation", name="Administration", exact=True).get_by_role("button", name="Settings", exact=True).click()
         admin.get_by_role("navigation", name="Settings sections").get_by_role("button", name="History and analytics", exact=True).click()
+        expect(admin.get_by_label("Track tab visibility and connection loss", exact=True)).to_be_checked()
         interval = admin.get_by_label("History and timeline refresh interval (ms)", exact=True)
         expect(interval).to_have_value("5000")
         interval.fill("7000")

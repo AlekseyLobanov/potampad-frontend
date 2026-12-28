@@ -19,8 +19,22 @@ class ReviewLive(unittest.TestCase):
         self.addCleanup(browser.close)
         self.controlled_clock = self._testMethodName in (
             'test_metric_survives_live_update',
+            'test_chart_and_playback_change_cuts_together',
+            'test_returning_to_live_resumes_details_after_a_manual_selection',
+            'test_hiding_history_cancels_the_in_flight_revision_selection',
+            'test_revision_selected_during_details_can_play_to_the_end_of_its_cut',
+            'test_first_details_finish_after_selecting_a_revision',
+            'test_failed_playback_does_not_leave_stale_controls',
+            'test_failed_analytics_keeps_current_playback',
+            'test_returning_to_live_before_a_newer_list_reply_catches_up_details',
+            'test_historical_choice_stays_on_its_cut_during_refresh',
+            'test_refresh_stops_playback_before_it_discards_failed_controls',
+            'test_failed_refresh_leaves_pending_details_active',
+            'test_failed_detail_retry_keeps_playback_and_timeline_for_the_same_cut',
+            'test_hovered_edit_bucket_refreshes',
             'test_refresh_retries_failed_playback_continuation_for_the_same_cut',
-            'test_slow_details_make_progress_during_continuous_edits',
+            'test_successful_refresh_retries_stalled_playback',
+            'test_failed_then_successful_refresh_retries_stalled_playback_once',
         )
         self.reviewer, self.participant, self.endpoint, self.headers, _ = open_room(
             browser, os.environ["BASE_URL"].rstrip("/"), controlled_clock=self.controlled_clock
@@ -53,7 +67,11 @@ class ReviewLive(unittest.TestCase):
             self.reviewer.clock.fast_forward(self.poll_interval)
 
     def test_slow_details_make_progress_during_continuous_edits(self):
-        self.first_edit()
+        # Real polling is intentional here: advancing virtual time by a full
+        # interval on each edit also ages held requests past their deadlines.
+        self.editor.fill("one")
+        expect(self.timeline).to_have_attribute("data-last-revision", "1", timeout=10000)
+        expect(self.button("Play")).to_be_visible()
         pending = []
         delaying = True
         patterns = ("**/history/analytics?*", "**/history/revisions?*")
@@ -71,7 +89,7 @@ class ReviewLive(unittest.TestCase):
         last_step = -1
         revision_count = 1
         samples = []
-        while time.monotonic() - start < 10:
+        while time.monotonic() - start < 20:
             step = int((time.monotonic() - start) * 2)
             if step != last_step:
                 self.editor.fill("edit" + str(step))
@@ -134,6 +152,7 @@ class ReviewLive(unittest.TestCase):
         response = self.wait_for_held_response(held)
         try:
             self.editor.fill("two")
+            self.poll_after_edit("two")
             expect(self.rows.first).to_contain_text("Revision 2 ")
             self.rows.first.click()
             expect(self.reviewer.get_by_label("Historical code")).to_have_text("two")
@@ -438,6 +457,7 @@ class ReviewLive(unittest.TestCase):
         self.first_edit()
         self.editor.press("End")
         self.editor.press_sequentially("xy")
+        self.poll_after_edit("onexy")
         expect(self.timeline).to_have_attribute("data-last-revision", "3")
         self.button("Hide history").click()
         self.reviewer.evaluate(r"""() => {
@@ -581,6 +601,51 @@ class ReviewLive(unittest.TestCase):
             release_history_response(response)
         expect(historical).to_be_visible()
         expect(self.reviewer.get_by_label("Standard output")).to_have_text("hello")
+
+    def test_hovered_edit_bucket_refreshes(self):
+        # Keep the bucket identity and chart range stable across actual Live cuts.
+        fixture = None
+        counts = (8, 2)
+
+        def analytics(route):
+            nonlocal fixture
+            response = route.fetch()
+            self.assertTrue(response.ok)
+            data = response.json()
+            if fixture is None and data["edits"]:
+                fixture = {key: data[key] for key in ("range_start_at", "range_end_at")}
+                fixture["bucket"] = data["edits"][0]
+            if fixture:
+                data.update({key: fixture[key] for key in ("range_start_at", "range_end_at")})
+                data["edits"] = [] if counts is None else [dict(fixture["bucket"], added=counts[0], deleted=counts[1])]
+            route.fulfill(response=response, json=data)
+
+        self.reviewer.route("**/history/analytics?*", analytics)
+        self.first_edit()
+        chart = self.timeline.get_by_role("img", name="Characters edited by time")
+        tip = self.timeline.get_by_role("tooltip")
+        chart.get_by_role("group", name=re.compile("Total: 10 · Added: 8 · Removed: 2")).locator("rect").first.hover()
+        expect(tip).to_contain_text("Total: 10 · Added: 8 · Removed: 2")
+        counts = (12, 4)
+        self.editor.fill("two words")
+        self.poll_after_edit("two words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+        expect(tip).to_contain_text("Total: 16 · Added: 12 · Removed: 4")
+        counts = None
+        self.editor.fill("three words")
+        self.poll_after_edit("three words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        expect(tip).to_have_count(0)
+        counts = (12, 4)
+        self.editor.fill("four words")
+        self.poll_after_edit("four words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "4")
+        chart.get_by_role("group", name=re.compile("Total: 16 · Added: 12 · Removed: 4")).locator("rect").first.hover()
+        expect(tip).to_be_visible()
+        # Keyboard activation preserves pointer position.
+        self.timeline.get_by_role("button", name="Code size", exact=True).press("Enter")
+        expect(tip.filter(has_text="Total:")).to_have_count(0)
+        expect(tip).to_have_text("Code size")
 
     def test_metric_survives_live_update(self):
         self.first_edit()

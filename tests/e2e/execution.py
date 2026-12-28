@@ -317,6 +317,7 @@ def test_python_teaching_blocks(base, mode):
                     reviewer_url = urljoin(base, link.json()["reviewer_url"])
                     assert urlsplit(reviewer_url)[:2] == urlsplit(base)[:2]
                     reviewer.goto(reviewer_url)
+                    reviewer.get_by_role("button", name="Enter live room", exact=True).click()
                     reviewer.get_by_label("Display name").fill("Block reviewer")
                     reviewer.get_by_role("button", name="Join room", exact=True).click()
                     expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
