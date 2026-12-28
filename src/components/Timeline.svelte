@@ -33,6 +33,7 @@
     clock,
     addNote,
     live = false,
+    compact = false,
   }: {
     data?: TimelineData;
     runs?: readonly HistoryRun[];
@@ -46,6 +47,7 @@
     clock?: InterviewClock;
     addNote?: () => void;
     live?: boolean;
+    compact?: boolean;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -100,6 +102,23 @@
     ),
   );
   const contextTracks = $derived(timelineContextTracks(intervals, first, last));
+  const compactTracks = $derived(
+    compact && data
+      ? (
+          [
+            ['hidden', 'Page hidden'],
+            ['unfocused', 'Window unfocused'],
+            ['disconnected', 'Connection loss'],
+          ] as const
+        )
+          .map(([kind, label]) => ({
+            kind,
+            label,
+            buckets: data.edits.filter((bucket) => bucket[kind]),
+          }))
+          .filter((track) => track.buckets.length)
+      : [],
+  );
   const time = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
@@ -111,6 +130,7 @@
   });
   let graphWidth = $state(0);
   onMount(() => {
+    if (compact) return;
     const interval = setInterval(() => (clockTick = performance.now()), 250);
     return () => clearInterval(interval);
   });
@@ -128,6 +148,17 @@
         label: `Run · ${run.author_display_name ?? 'Participant'} · ${(run.status ?? run.result?.status) ? runStatusLabels[(run.status ?? run.result?.status)!] : 'Running'}`,
         select: () => selectRun(run),
       })),
+      ...(compact
+        ? (data?.edits ?? [])
+            .filter((bucket) => bucket.runs)
+            .map((bucket) => ({
+              key: `run-bucket-${bucket.started_at}`,
+              at: Date.parse(bucket.started_at),
+              symbol: '▶',
+              label: `${bucket.runs} run${bucket.runs === 1 ? '' : 's'} in bucket`,
+              select: () => select(0),
+            }))
+        : []),
       ...notes.map((note) => ({
         key: `note-${note.id}`,
         at: Date.parse(note.anchor_at),
@@ -348,7 +379,7 @@
     <div
       class="graph"
       bind:clientWidth={graphWidth}
-      style:--context-rows={contextTracks.length}
+      style:--context-rows={contextTracks.length + compactTracks.length}
     >
       <svg
         viewBox="0 0 100 44"
@@ -436,6 +467,24 @@
               : undefined;
         }}
       >
+        {#each compactTracks as track (track.kind)}
+          <div class="context-row">
+            {#each track.buckets as bucket (bucket.started_at)}
+              {@const description = `${track.label} · at least one client during ${tooltipTime.format(new Date(bucket.started_at))}–${tooltipTime.format(new Date(bucket.ended_at))}`}
+              <button
+                type="button"
+                class="context"
+                class:connection={track.kind === 'disconnected'}
+                aria-label={description}
+                style:--context-color={contextColor(track.kind)}
+                style:left={`${x(Date.parse(bucket.started_at))}%`}
+                style:width={`${Math.max(0.5, x(Date.parse(bucket.ended_at)) - x(Date.parse(bucket.started_at)))}%`}
+                title={description}
+                onclick={() => select(0)}>{track.label}</button
+              >
+            {/each}
+          </div>
+        {/each}
         {#each contextTracks as [key, track] (key)}
           <div class="context-row">
             {#each track as { interval, start, end } (`${interval.id}:${start}`)}

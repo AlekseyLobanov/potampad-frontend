@@ -1,5 +1,10 @@
 import { request, jsonBody } from './api';
-import type { ClassroomGroup, ManagedRoom, Admission } from './classroom';
+import type {
+  ClassroomGroup,
+  ClassroomPage,
+  ManagedRoom,
+  Admission,
+} from './classroom';
 import type { RoomDocument } from './contracts';
 import type { TimelineData } from './history/timeline';
 import type { ReviewData, ReviewPage, HistoryRun } from './history/model';
@@ -32,7 +37,18 @@ export interface GroupReviewRow {
   hidden: IntervalSummary;
   unfocused: IntervalSummary;
   disconnected: IntervalSummary;
-  edits: TimelineData['edits'];
+  edits: (TimelineData['edits'][number] & {
+    runs?: number;
+    hidden?: boolean;
+    unfocused?: boolean;
+    disconnected?: boolean;
+  })[];
+}
+export interface GroupContextAggregate {
+  rooms: number;
+  measured: number;
+  fraction: number | null;
+  median_duration_ms: number | null;
 }
 export interface GroupOverview {
   as_of: string;
@@ -46,8 +62,14 @@ export interface GroupOverview {
     disconnected: number;
     closed: number;
     context_measured: number;
+    context: Record<
+      'hidden' | 'unfocused' | 'outside_focus' | 'disconnected',
+      GroupContextAggregate
+    >;
   };
   refresh_ms: number;
+  matched: number;
+  next_cursor: string | null;
 }
 export interface ReviewLink {
   id: string;
@@ -132,8 +154,22 @@ export function groupReviewAPI(id: string, admin: boolean) {
       }),
     close: (id: string, signal: AbortSignal) =>
       request(`${room(id)}/close`, { method: 'POST', signal }),
-    admissions: (id: string, signal: AbortSignal) =>
-      request<Admission[]>(`${room(id)}/admissions?limit=100`, { signal }),
+    admissions: async (
+      id: string,
+      signal: AbortSignal,
+    ): Promise<Admission[]> => {
+      const admissions: Admission[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: ClassroomPage<Admission> = await request(
+          `${room(id)}/admissions?${new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) })}`,
+          { signal },
+        );
+        admissions.push(...page.items);
+        cursor = page.next_cursor;
+      } while (cursor);
+      return admissions;
+    },
     revokeAdmission: (id: string, participant: string, signal: AbortSignal) =>
       request(`${room(id)}/admissions/${participant}`, {
         method: 'DELETE',

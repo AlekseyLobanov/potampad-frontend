@@ -232,6 +232,10 @@ export interface TimelineData {
     ended_at: string;
     added: number;
     deleted: number;
+    runs?: number;
+    hidden?: boolean;
+    unfocused?: boolean;
+    disconnected?: boolean;
   }[];
   size: { at: string; revision: number; char_count: number }[];
   markers: TimelineMarker[];

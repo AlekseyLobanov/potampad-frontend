@@ -28,7 +28,13 @@ it('separates administrator and link routes including direct room loads', () => 
 
 it('uses scoped credentials and fixed history cuts', async () => {
   vi.stubGlobal('location', { origin: 'https://potampad.test' });
-  const fetch = vi.fn().mockImplementation(async () => Response.json({}));
+  const fetch = vi
+    .fn()
+    .mockImplementation(async (url: string) =>
+      Response.json(
+        url.includes('/admissions?') ? { items: [], next_cursor: null } : {},
+      ),
+    );
   vi.stubGlobal('fetch', fetch);
   const signal = new AbortController().signal;
   const reviewer = groupReviewAPI('link', false);
@@ -125,5 +131,31 @@ it('loads compact run pages at one exact event and review cut', async () => {
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     '/api/v1/group-review/link/rooms/room/history/list?kind=run&compact_runs=true&through_event_seq=5&through_review_seq=7&limit=100',
     '/api/v1/group-review/link/rooms/room/history/list?kind=run&compact_runs=true&through_event_seq=5&through_review_seq=7&limit=100&after_item=1',
+  ]);
+});
+
+it('loads every scoped admission page', async () => {
+  vi.stubGlobal('location', { origin: 'https://potampad.test' });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [{ participant_id: 'one' }],
+        next_cursor: 'next=token',
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ items: [{ participant_id: 'two' }], next_cursor: null }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  expect(
+    await groupReviewAPI('link', false).admissions(
+      'room',
+      new AbortController().signal,
+    ),
+  ).toEqual([{ participant_id: 'one' }, { participant_id: 'two' }]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/group-review/link/rooms/room/admissions?limit=100',
+    '/api/v1/group-review/link/rooms/room/admissions?limit=100&cursor=next%3Dtoken',
   ]);
 });

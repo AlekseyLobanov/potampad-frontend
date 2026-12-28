@@ -20,6 +20,7 @@
     actionState = $bindable(),
     actionSignal,
     signingOut = false,
+    commandsDisabled = false,
   }: {
     id: string;
     onExpired: () => void;
@@ -27,6 +28,7 @@
     actionState: GroupActionState;
     actionSignal: AbortSignal;
     signingOut?: boolean;
+    commandsDisabled?: boolean;
   } = $props();
   // Keyed components may be destroyed while a POST still completes. Keep its
   // identity and record independent of the parent's later selection/logout.
@@ -111,7 +113,14 @@
   }
   async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (stateForGroup.busy || polling || pending || signingOut) return;
+    if (
+      stateForGroup.busy ||
+      polling ||
+      pending ||
+      signingOut ||
+      commandsDisabled
+    )
+      return;
     stateForGroup.error = '';
     try {
       let input: GroupAction;
@@ -204,8 +213,11 @@
         Use local time. A started room's beginning cannot change.
       </p>{/if}<button
       type="submit"
-      disabled={stateForGroup.busy || polling || pending || signingOut}
-      >Apply group action</button
+      disabled={stateForGroup.busy ||
+        polling ||
+        pending ||
+        signingOut ||
+        commandsDisabled}>Apply group action</button
     >
   </form>
   {#if stateForGroup.operationId}{#if stateForGroup.operation}<p role="status">

@@ -49,6 +49,8 @@
   let groupActionState = $state(newGroupActionState());
   let ready = false;
   let order = $state<string[]>([]);
+  const pageSize = 50;
+  let pageCursors = $state<string[]>([]);
   let runs = $state<HistoryRun[]>([]);
   const contextTime = new Intl.DateTimeFormat(undefined, {
     hour: '2-digit',
@@ -80,6 +82,7 @@
   let modal = $state(''),
     target = $state<GroupReviewRow>(),
     draft = $state<RoomDetail>(),
+    conflict = $state<RoomDetail>(),
     title = $state(''),
     notes = $state(''),
     begin = $state(''),
@@ -113,8 +116,11 @@
           (filter === 'all' ||
             (filter === 'context'
               ? r.hidden.duration_ms > 0 ||
+                r.hidden.count > 0 ||
                 r.disconnected.duration_ms > 0 ||
-                r.unfocused.duration_ms > 0
+                r.disconnected.count > 0 ||
+                r.unfocused.duration_ms > 0 ||
+                r.unfocused.count > 0
               : r.status === filter)),
       )
       .sort((a, b) => {
@@ -142,8 +148,25 @@
       );
     }),
   );
+  const pageStart = $derived.by(() => {
+    const cursor = pageCursors.at(-1);
+    if (!cursor) return 0;
+    const index = visible.findIndex((r) => r.room_id === cursor);
+    if (index >= 0) return index + 1;
+    const next = visible.findIndex(
+      (r) => order.indexOf(r.room_id) > order.indexOf(cursor),
+    );
+    return next < 0 ? visible.length : next;
+  });
+  const pageRows = $derived(visible.slice(pageStart, pageStart + pageSize));
   function updateOrder() {
     order = ranked.map((r) => r.room_id);
+    pageCursors = [];
+  }
+  function nextPage() {
+    if (!order.length) order = ranked.map((r) => r.room_id);
+    const last = pageRows.at(-1);
+    if (last) pageCursors = [...pageCursors, last.room_id];
   }
   $effect(() => {
     search;
@@ -151,6 +174,7 @@
     sort;
     ascending;
     order = [];
+    pageCursors = [];
   });
   function value(r: GroupReviewRow, k: string): string | number | null {
     switch (k) {
@@ -163,9 +187,13 @@
           ? Date.parse(r.last_student_edit_at)
           : null;
       case 'Hidden':
-        return r.context_quality === 'disabled' ? null : r.hidden.duration_ms;
+        return r.context_quality === 'disabled' ||
+          r.context_quality === 'unavailable'
+          ? null
+          : r.hidden.duration_ms;
       case 'Disconnected':
-        return r.context_quality === 'disabled'
+        return r.context_quality === 'disabled' ||
+          r.context_quality === 'unavailable'
           ? null
           : r.disconnected.duration_ms;
       case 'Runs':
@@ -183,7 +211,14 @@
   }
   function show(r: GroupReviewRow, k: string) {
     const v = value(r, k);
-    if (v === null) return '—';
+    if (v === null) {
+      if (
+        (k === 'Hidden' || k === 'Disconnected') &&
+        r.context_quality === 'disabled'
+      )
+        return 'Disabled';
+      return '—';
+    }
     if (k === 'Room' || k === 'Status' || k === 'Runs')
       return String(v).replace(/_/g, ' ');
     if (k === 'Last edit')
@@ -214,7 +249,14 @@
       runs = [];
       code = undefined;
       modal = '';
+      target = undefined;
+      draft = undefined;
+      conflict = undefined;
+      admissions = [];
+      links = [];
+      issued = '';
       requestController?.abort();
+      lifetime.abort();
     }
     error = e instanceof Error ? e.message : 'Request failed';
   }
@@ -269,6 +311,13 @@
         delay = 0;
       }
       if (!order.length) updateOrder();
+      else {
+        const known = new Set(order);
+        order = [
+          ...order,
+          ...ranked.filter((r) => !known.has(r.room_id)).map((r) => r.room_id),
+        ];
+      }
       if (roomID && !next.rows.some((r) => r.room_id === roomID)) {
         detail = undefined;
         chart = undefined;
@@ -297,11 +346,19 @@
     clearTimeout(timer);
     if (!polling) void poll();
   }
+  function checkAge() {
+    if (overview && Date.now() - Date.parse(overview.as_of) >= 15000)
+      stale = true;
+  }
   onMount(() => {
+    const ageTimer = setInterval(checkAge, 1000);
     const visibility = () => {
       clearTimeout(timer);
       if (document.hidden) requestController?.abort();
-      else refresh();
+      else {
+        checkAge();
+        refresh();
+      }
     };
     document.addEventListener('visibilitychange', visibility);
     const key = initialKey;
@@ -319,6 +376,7 @@
       lifetime.abort();
       requestController?.abort();
       clearTimeout(timer);
+      clearInterval(ageTimer);
       document.removeEventListener('visibilitychange', visibility);
     };
   });
@@ -383,6 +441,7 @@
   async function manage(r: GroupReviewRow, kind: string) {
     target = r;
     modal = kind;
+    conflict = undefined;
     busy = true;
     try {
       draft = await api.detail(r.room_id, lifetime.signal);
@@ -404,7 +463,7 @@
     }
   }
   async function save() {
-    if (!target || !draft) return;
+    if (!target || !draft || stale || denied) return;
     busy = true;
     try {
       const d = draft.room;
@@ -427,13 +486,38 @@
       modal = '';
       refresh();
     } catch (e) {
-      fail(e);
+      if (e instanceof ApiError && e.status === 409 && target && draft) {
+        try {
+          const old = draft.room;
+          const fresh = await api.detail(target.room_id, lifetime.signal);
+          if (lifetime.signal.aborted) return;
+          // Refresh untouched fields while preserving only the user's edits.
+          if (title === old.title) title = fresh.room.title;
+          if (notes === old.notes) notes = fresh.room.notes;
+          if (begin === localDateInput(old.begin_at))
+            begin = localDateInput(fresh.room.begin_at);
+          if (end === localDateInput(old.end_at))
+            end = localDateInput(fresh.room.end_at);
+          if ((limit ? Number(limit) * 60000 : null) === old.time_limit_ms)
+            limit =
+              fresh.room.time_limit_ms === null
+                ? ''
+                : String(fresh.room.time_limit_ms / 60000);
+          if ((seats ? Number(seats) : null) === old.max_users)
+            seats =
+              fresh.room.max_users === null ? '' : String(fresh.room.max_users);
+          draft = fresh;
+          conflict = fresh;
+        } catch (refreshError) {
+          fail(refreshError);
+        }
+      } else fail(e);
     } finally {
       busy = false;
     }
   }
   async function endRoom() {
-    if (!target) return;
+    if (!target || stale || denied) return;
     busy = true;
     try {
       await api.close(target.room_id, lifetime.signal);
@@ -446,7 +530,13 @@
     }
   }
   async function revokeAdmission(a: Admission) {
-    if (!target || !confirm(`Revoke admission for ${a.display_name}?`)) return;
+    if (
+      !target ||
+      stale ||
+      denied ||
+      !confirm(`Revoke admission for ${a.display_name}?`)
+    )
+      return;
     try {
       await api.revokeAdmission(
         target.room_id,
@@ -468,6 +558,7 @@
     }
   }
   async function copyReview(r: GroupReviewRow) {
+    if (denied || (admin && stale)) return;
     try {
       if (admin) {
         const link = await issueManagedReviewerLink(r.room_id, lifetime.signal);
@@ -488,6 +579,7 @@
     }
   }
   async function issue() {
+    if (stale || denied) return;
     try {
       const l = await api.issue(
         label,
@@ -503,7 +595,7 @@
     }
   }
   async function revoke(l: ReviewLink) {
-    if (!confirm(`Revoke ${l.label}?`)) return;
+    if (stale || denied || !confirm(`Revoke ${l.label}?`)) return;
     try {
       await api.revoke(l.id, lifetime.signal);
       links = await api.links(lifetime.signal);
@@ -524,7 +616,7 @@
     ><button
       onclick={() => copy(new URL(`/r/${r.alias}`, location.origin).href)}
       >Copy link</button
-    ><button onclick={() => copyReview(r)}
+    ><button disabled={admin && stale} onclick={() => copyReview(r)}
       >{admin ? 'Copy reviewer link' : 'Copy review URL'}</button
     >{#if overview?.rights.can_close}<button
         class="danger"
@@ -558,9 +650,17 @@
           </h1>
           {#if current}<small
               >{current.alias} · {current.status.replace(/_/g, ' ')}</small
+            >{:else if !admin}<small
+              >Access until {new Date(
+                overview.rights.expires_at,
+              ).toLocaleString()}</small
+            >{:else if overview.group.expires_at}<small
+              >Group expires {new Date(
+                overview.group.expires_at,
+              ).toLocaleString()}</small
             >{/if}
         </div>
-        <span class:stale
+        <span class:stale role="status"
           >{stale ? 'Data is stale · ' : ''}{new Date(
             overview.as_of,
           ).toLocaleTimeString()}</span
@@ -573,6 +673,9 @@
                 <small>{k}</small><strong>{show(current, k)}</strong>
               </div>{/each}
           </section>{/if}
+        {#if detail?.room.notes}<p class="panel room-notes">
+            {detail.room.notes}
+          </p>{/if}
         {#if detail && code}<div class="room-layout">
             <section class="panel editor">
               <header>Revision {code.revision} · Read only</header>
@@ -638,6 +741,7 @@
                 ),
               )}
             onChanged={refresh}
+            commandsDisabled={stale}
           />
         {/if}
         <section class="totals panel">
@@ -645,6 +749,17 @@
             >
               <small>{item[0]}</small><strong>{item[1]}</strong>
             </div>{/each}
+          <small
+            >Context measured in {overview.totals.context_measured} of {overview
+              .totals.rooms} rooms</small
+          >
+          {#each [['Hidden', overview.totals.context.hidden], ['Unfocused', overview.totals.context.unfocused], ['Outside focus', overview.totals.context.outside_focus], ['Connection loss', overview.totals.context.disconnected]] as [kind, stats]}
+            {#if typeof stats !== 'string' && stats.measured > 0}<small
+                >{kind}: {stats.rooms} of {stats.measured} rooms · median {duration(
+                  stats.median_duration_ms,
+                )}</small
+              >{/if}
+          {/each}
         </section>
         <section class="panel">
           <div class="toolbar">
@@ -664,9 +779,10 @@
               ><option value="15m">Last 15 min</option><option value="60m"
                 >Last 60 min</option
               ><option value="all">From start</option></select
-            ><small>{visible.length} of {overview.rows.length}</small><button
-              onclick={updateOrder}>Refresh order</button
-            ><button
+            ><small
+              >{pageRows.length} of {visible.length} matching · {overview.rows
+                .length} total</small
+            ><button onclick={updateOrder}>Refresh order</button><button
               aria-pressed={view === 'List'}
               onclick={() => (view = 'List')}>List</button
             ><button
@@ -688,7 +804,7 @@
                     ></tr
                   ></thead
                 ><tbody
-                  >{#each visible as r (r.room_id)}<tr
+                  >{#each pageRows as r (r.room_id)}<tr
                       ><td
                         ><button class="room-name" onclick={() => open(r)}
                           >{r.title || r.alias}</button
@@ -696,6 +812,7 @@
                       ><td>{show(r, 'Status')}</td><td class="mini"
                         ><Timeline
                           data={miniTimeline(r)}
+                          compact={true}
                           select={() => open(r)}
                           selectRun={() => open(r)}
                           showSeek={false}
@@ -716,13 +833,14 @@
               >
             </div>
             <div class="cards">
-              {#each visible as r (r.room_id)}<article class="panel">
+              {#each pageRows as r (r.room_id)}<article class="panel">
                   <button class="room-name" onclick={() => open(r)}
                     >{r.title || r.alias}</button
                   ><small>{r.alias} · {show(r, 'Status')}</small>
                   <div class="mini">
                     <Timeline
                       data={miniTimeline(r)}
+                      compact={true}
                       select={() => open(r)}
                       selectRun={() => open(r)}
                       showSeek={false}
@@ -736,7 +854,26 @@
                   {@render actions(r)}
                 </article>{/each}
             </div>{/if}
-          {#if !visible.length}<p>No matching rooms.</p>{/if}
+          {#if !overview.rows.length}<p>
+              No rooms in this group.
+            </p>{:else if !visible.length}<p>No matching rooms.</p>{/if}
+          {#if visible.length > pageSize || pageCursors.length}
+            <nav class="toolbar" aria-label="Room pages">
+              <button
+                disabled={!pageCursors.length}
+                onclick={() => (pageCursors = pageCursors.slice(0, -1))}
+                >Previous</button
+              >
+              <small
+                >{pageRows.length ? pageStart + 1 : 0}–{pageStart +
+                  pageRows.length} of {visible.length}</small
+              >
+              <button
+                disabled={pageStart + pageSize >= visible.length}
+                onclick={nextPage}>Next</button
+              >
+            </nav>
+          {/if}
         </section>
       {/if}
     {/if}
@@ -748,19 +885,23 @@
     onClose={() => {
       modal = '';
       issued = '';
+      conflict = undefined;
     }}
     wide
   >
     {#if modal === 'Review links'}<p>
         All current and future rooms in this group, including code and notes.
-        Reviewers can change admission and deadlines.
+        Reviewers can change admission and deadlines. Use separate links for
+        individual reviewers. The secret is shown once.
       </p>
       <div class="form">
         <label>Label<input bind:value={label} /></label><label
           >Expires at<input type="datetime-local" bind:value={expiry} /></label
         ><label
           ><input type="checkbox" bind:checked={canClose} /> Can end individual rooms</label
-        ><button disabled={!label.trim()} onclick={issue}>Create link</button>
+        ><button disabled={stale || !label.trim()} onclick={issue}
+          >Create link</button
+        >
       </div>
       {#if issued}<input
           readonly
@@ -769,12 +910,24 @@
         /><button onclick={() => copy(issued)}>Copy link</button
         >{/if}{#each links as l (l.id)}<div class="link-row">
           <strong>{l.label}</strong><small
-            >{new Date(l.expires_at).toLocaleString()} · {l.revoked_at
+            >Created {new Date(l.created_at).toLocaleString()}</small
+          >
+          <small
+            >Expires {new Date(l.expires_at).toLocaleString()} · {l.revoked_at
               ? 'Revoked'
-              : l.can_close
-                ? 'Can end rooms'
-                : 'Active'}</small
-          ><button disabled={!!l.revoked_at} onclick={() => revoke(l)}
+              : Date.parse(l.expires_at) <=
+                  Date.parse(overview?.as_of ?? new Date().toISOString())
+                ? 'Expired'
+                : 'Active'} · {l.can_close
+              ? 'Can end rooms'
+              : 'Review and manage'}</small
+          >
+          <small
+            >Last used {l.last_used_at
+              ? new Date(l.last_used_at).toLocaleString()
+              : 'Never'}</small
+          >
+          <button disabled={stale || !!l.revoked_at} onclick={() => revoke(l)}
             >Revoke</button
           >
         </div>{/each}
@@ -782,8 +935,28 @@
         End {target?.title || target?.alias} ({target?.alias})? This cannot be
         undone.
       </p>
-      <button class="danger" disabled={busy} onclick={endRoom}>End Room</button>
+      <button class="danger" disabled={busy || stale} onclick={endRoom}
+        >End Room</button
+      >
     {:else if draft}<div class="form">
+        {#if conflict}<div role="alert" class="panel">
+            <strong
+              >Room changed while you were editing. Review the current values
+              before applying your changes.</strong
+            >
+            {#if modal === 'Metadata'}<p>
+                Current title: {conflict.room.title}
+              </p>
+              <p>Current notes: {conflict.room.notes || '—'}</p>
+            {:else}<p>
+                Current window: {localDateInput(conflict.room.begin_at) || '—'} –
+                {localDateInput(conflict.room.end_at) || '—'}
+              </p>
+              <p>
+                Current personal limit: {duration(conflict.room.time_limit_ms)} ·
+                Maximum users: {conflict.room.max_users ?? '—'}
+              </p>{/if}
+          </div>{/if}
         {#if modal === 'Metadata'}<label
             >Title<input bind:value={title} /></label
           ><label>Notes<textarea bind:value={notes}></textarea></label
@@ -807,11 +980,11 @@
           {#each admissions as a}<div>
               {a.display_name}
               <button
-                disabled={!!a.revoked_at}
+                disabled={stale || !!a.revoked_at}
                 onclick={() => revokeAdmission(a)}>Revoke</button
               >
-            </div>{/each}{/if}<button disabled={busy} onclick={save}
-          >Save</button
+            </div>{/each}{/if}<button disabled={busy || stale} onclick={save}
+          >{conflict ? 'Apply reviewed changes' : 'Save'}</button
         >
       </div>{:else}<p>Loading room…</p>{/if}
     <button onclick={() => (modal = '')}>Cancel</button>
