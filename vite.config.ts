@@ -3,6 +3,9 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 export default defineConfig({
   plugins: [svelte()],
+  // The administration dashboard is lazy-loaded. Pre-bundle its chart
+  // dependency so the first visit cannot trigger a dependency reload.
+  optimizeDeps: { include: ['uplot'] },
   test: {
     coverage: {
       include: ['src/**/*.ts', 'src/**/*.svelte'],

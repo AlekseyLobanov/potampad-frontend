@@ -496,9 +496,11 @@ class ReviewLive(unittest.TestCase):
             self.assertEqual(reply.value.status, 200)
             result = reply.value.json()
             self.assertEqual((result["through_event_seq"], result["through_review_seq"]), cut)
-            expect(self.button("Play")).to_be_visible(
-                timeout=5000,
-            )
+            # The retry is a separate HTTP request. Wait for its response before
+            # asserting the playback controls, including when a proxy queues it.
+            self.reviewer.wait_for_function("() => window.playbackStatuses.length === 2", timeout=15000)
+            self.assertEqual(self.reviewer.evaluate("() => window.playbackStatuses"), [200, 200])
+            expect(self.button("Play")).to_be_visible(timeout=5000)
             expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
             self.assertEqual(self.reviewer.evaluate("() => window.playbackRequests.length"), 2)
             self.assertTrue(self.reviewer.evaluate("() => window.playbackRequests[0].aborted"))
