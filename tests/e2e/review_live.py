@@ -473,6 +473,10 @@ class ReviewLive(unittest.TestCase):
                 const response = await fetch(input, options);
                 window.playbackStatuses.push(response.status);
                 if (!first) return response;
+                // Release the real HTTP connection before simulating a stalled
+                // application-level response. The test deliberately discards
+                // this body and delivers a late error after cancellation.
+                await response.arrayBuffer();
                 window.oldPlaybackWaiting = true;
                 await gate;
                 return new Response(null, {status: 503});
@@ -500,13 +504,13 @@ class ReviewLive(unittest.TestCase):
             self.assertEqual((result["through_event_seq"], result["through_review_seq"]), cut)
             # The retry is a separate HTTP request. Wait for its response before
             # asserting the playback controls, including when a proxy queues it.
-            self.reviewer.wait_for_function("() => window.playbackStatuses.length === 2", timeout=15000)
+            self.reviewer.wait_for_function("() => window.playbackStatuses.length >= 2", timeout=15000)
             self.assertEqual(self.reviewer.evaluate("() => window.playbackStatuses"), [200, 200])
             expect(self.button("Play")).to_be_visible(timeout=5000)
             expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
             self.assertEqual(self.reviewer.evaluate("() => window.playbackRequests.length"), 2)
             self.assertTrue(self.reviewer.evaluate("() => window.playbackRequests[0].aborted"))
-        except AssertionError:
+        except (AssertionError, Error):
             print("Playback requests and replies", self.reviewer.evaluate(
                 "() => [window.playbackRequests.map(signal => signal.aborted), window.playbackStatuses]"
             ))
