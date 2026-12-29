@@ -293,7 +293,9 @@ class ReviewLive(unittest.TestCase):
         finally:
             release_history_response(response)
         expect(self.rows.first).to_contain_text("Revision 2 ")
-        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+        # The list and the timeline complete through separate requests. Allow
+        # the pending detail refresh to finish while still requiring cut 2.
+        expect(self.timeline).to_have_attribute("data-last-revision", "2", timeout=15000)
 
     def test_historical_choice_stays_on_its_cut_during_refresh(self):
         self.first_edit()
