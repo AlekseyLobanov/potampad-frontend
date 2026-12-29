@@ -3,6 +3,7 @@
   import { runStatusLabels } from '../lib/execution/model';
   import {
     formatInterviewElapsed,
+    compactContextBands,
     timelineContextTracks,
     timelineBounds,
     timelineAxisTicks,
@@ -116,7 +117,7 @@
           .map(([kind, label]) => ({
             kind,
             label,
-            buckets: data.edits.filter((bucket) => bucket[kind]),
+            buckets: compactContextBands(data.edits, kind),
           }))
           .filter((track) => track.buckets.length)
       : [],
@@ -472,7 +473,7 @@
         {#each compactTracks as track (track.kind)}
           <div class="context-row">
             {#each track.buckets as bucket (bucket.started_at)}
-              {@const description = `${track.label} · at least one client during ${tooltipTime.format(new Date(bucket.started_at))}–${tooltipTime.format(new Date(bucket.ended_at))}`}
+              {@const description = `${track.label} · at least one client in each of ${bucket.buckets} marked time bucket${bucket.buckets === 1 ? '' : 's'}; exact interval boundaries unavailable`}
               <button
                 type="button"
                 class="context"

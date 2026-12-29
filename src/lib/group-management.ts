@@ -91,6 +91,8 @@ export function windowActionInput(
 }
 export interface OperationItem {
   room_id: string;
+  title?: string;
+  alias?: string;
   status: 'pending' | 'succeeded' | 'skipped' | 'conflict' | 'stopped';
   code: string | null;
   version: number | null;

@@ -241,6 +241,31 @@ export interface TimelineData {
   markers: TimelineMarker[];
 }
 
+/** Merge adjacent marked buckets into an occupancy band without claiming exact interval boundaries. */
+export function compactContextBands(
+  edits: TimelineData['edits'],
+  kind: 'hidden' | 'unfocused' | 'disconnected',
+) {
+  const bands: { started_at: string; ended_at: string; buckets: number }[] = [];
+  for (const bucket of edits) {
+    if (!bucket[kind]) continue;
+    const previous = bands.at(-1);
+    if (
+      previous &&
+      Date.parse(previous.ended_at) === Date.parse(bucket.started_at)
+    ) {
+      previous.ended_at = bucket.ended_at;
+      previous.buckets++;
+    } else
+      bands.push({
+        started_at: bucket.started_at,
+        ended_at: bucket.ended_at,
+        buckets: 1,
+      });
+  }
+  return bands;
+}
+
 export type TimelineMetric = 'edits' | 'size';
 
 type RevisionRange = Pick<TimelineBucket, 'first_revision' | 'last_revision'>;

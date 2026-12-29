@@ -440,14 +440,7 @@ it('keeps the original idempotency key and room scope on retry after a lost resp
   const signal = new AbortController().signal;
   const input = { action: 'admission', enabled: false } as const;
   await expect(
-    submitReviewOperation(
-      state,
-      start,
-      signal,
-      input,
-      { room: 'Student' },
-      'room',
-    ),
+    submitReviewOperation(state, start, signal, input, 'room'),
   ).rejects.toThrow('lost');
   expect(state.busy).toBe(false);
   expect(state.settled).toBe(true);
@@ -456,7 +449,6 @@ it('keeps the original idempotency key and room scope on retry after a lost resp
     start,
     signal,
     { action: 'close' },
-    {},
     undefined,
     true,
   );
@@ -468,15 +460,55 @@ it('keeps the original idempotency key and room scope on retry after a lost resp
   expect(start.mock.calls[1]).toEqual(start.mock.calls[0]);
   expect(state.operationId).toBe('op');
   expect(state.settled).toBe(false);
-  expect(state.labels).toEqual({ room: 'Student' });
   const group = newReviewActionState();
   await submitReviewOperation(
     group,
     vi.fn().mockResolvedValue({ operation_id: 'all' }),
     signal,
     input,
-    {},
     undefined,
   );
   expect(group.pendingInput).toEqual(input);
+});
+
+it('requests a bounded server page and preserves the stable order token', async () => {
+  vi.stubGlobal('location', { origin: 'https://potampad.test' });
+  const fetch = vi.fn().mockImplementation(async () => Response.json({}));
+  vi.stubGlobal('fetch', fetch);
+  const query = {
+    window: '15m',
+    sort: 'last_edit' as const,
+    direction: 'desc' as const,
+    search: 'Студент 01',
+    filter: 'all',
+    limit: 50,
+  };
+  const signal = new AbortController().signal;
+  for (const admin of [true, false]) {
+    const api = groupReviewAPI('scope', admin);
+    await api.overview(query, signal);
+    const first = new URL(fetch.mock.lastCall![0], location.origin);
+    expect(first.pathname).toBe(
+      `/api/v1/${admin ? 'admin/groups' : 'group-review'}/scope/overview`,
+    );
+    expect(Object.fromEntries(first.searchParams)).toEqual({
+      ...query,
+      limit: '50',
+    });
+    await api.overview(
+      { ...query, order: 'order-token', cursor: 'next-page' },
+      signal,
+    );
+    const page = new URL(fetch.mock.lastCall![0], location.origin);
+    expect(page.searchParams.get('order')).toBe('order-token');
+    expect(page.searchParams.get('cursor')).toBe('next-page');
+    await api.detail('room', signal, 'all');
+    expect(fetch.mock.lastCall![0]).toContain('/rooms/room?window=all');
+    if (admin) {
+      await api.roomLinks(signal);
+      expect(fetch.mock.lastCall![0]).toBe(
+        '/api/v1/admin/groups/scope/room-links',
+      );
+    }
+  }
 });

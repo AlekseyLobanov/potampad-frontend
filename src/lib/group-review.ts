@@ -69,10 +69,9 @@ export interface ReviewActionState {
   error?: string;
   errorPhase?: 'submit' | 'status';
   issues: OperationItem[];
-  labels: Record<string, string>;
 }
 export function newReviewActionState(): ReviewActionState {
-  return { busy: false, settled: true, issues: [], labels: {} };
+  return { busy: false, settled: true, issues: [] };
 }
 export type ToggleState = 'on' | 'off' | 'mixed' | 'unavailable';
 export function reviewToggleState(values: boolean[]): ToggleState {
@@ -121,13 +120,11 @@ export async function submitReviewOperation(
   ) => Promise<{ operation_id: string }>,
   signal: AbortSignal,
   input: GroupAction,
-  labels: Record<string, string>,
   roomID: string | undefined,
   retry = false,
 ) {
   if (!retry) {
     state.pendingInput = roomID ? { ...input, room_id: roomID } : input;
-    state.labels = labels;
     state.operationId = undefined;
     state.operation = undefined;
     state.issues = [];
@@ -182,8 +179,38 @@ export interface GroupContextAggregate {
   fraction: number | null;
   median_duration_ms: number | null;
 }
+export type ReviewSort =
+  | 'title'
+  | 'status'
+  | 'last_edit'
+  | 'hidden'
+  | 'disconnected'
+  | 'runs'
+  | 'elapsed'
+  | 'remaining';
+export interface ReviewQuery {
+  window: string;
+  sort: ReviewSort;
+  direction: 'asc' | 'desc';
+  search: string;
+  filter: string;
+  limit: number;
+  order?: string;
+  cursor?: string;
+}
+export interface GroupActionSummary {
+  open_rooms: number;
+  execution: ToggleState;
+  admission: ToggleState;
+  execution_eligible: number;
+}
 export interface GroupOverview {
   as_of: string;
+  server_now: string;
+  order?: string | null;
+  new_matches?: number;
+  page_start?: number;
+  actions: GroupActionSummary;
   group: ClassroomGroup;
   rights: { can_close: boolean; expires_at: string };
   rows: GroupReviewRow[];
@@ -217,6 +244,9 @@ export interface RoomDetail {
   document: RoomDocument;
   through_review_seq: number;
   can_close: boolean;
+  metrics?: GroupReviewRow;
+  as_of?: string;
+  server_now?: string;
 }
 
 export function reviewRoomPatch(
@@ -296,10 +326,33 @@ export function groupReviewAPI(id: string, admin: boolean) {
         ...jsonBody({ key }),
         signal,
       }),
-    overview: (window: string, signal: AbortSignal) =>
-      request<GroupOverview>(`${base}/overview?window=${window}`, { signal }),
-    detail: (id: string, signal: AbortSignal) =>
-      request<RoomDetail>(room(id), { signal }),
+    overview: (query: string | ReviewQuery, signal: AbortSignal) => {
+      const params = new URLSearchParams(
+        typeof query === 'string'
+          ? { window: query }
+          : {
+              window: query.window,
+              sort: query.sort,
+              direction: query.direction,
+              search: query.search,
+              filter: query.filter,
+              limit: String(query.limit),
+              ...(query.order ? { order: query.order } : {}),
+              ...(query.cursor ? { cursor: query.cursor } : {}),
+            },
+      );
+      return request<GroupOverview>(`${base}/overview?${params}`, { signal });
+    },
+    detail: (id: string, signal: AbortSignal, window?: string) =>
+      request<RoomDetail>(
+        `${room(id)}${window ? `?${new URLSearchParams({ window })}` : ''}`,
+        { signal },
+      ),
+    roomLinks: (signal: AbortSignal) =>
+      request<{ rooms: { room_id: string; title: string; alias: string }[] }>(
+        `${base}/room-links`,
+        { signal },
+      ),
     analytics: (id: string, cut: number, signal: AbortSignal) =>
       request<TimelineData>(
         `${room(id)}/history/analytics?max_points=80&through_event_seq=${cut}`,

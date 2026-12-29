@@ -14,18 +14,32 @@
     reviewActionReason,
     reviewToggleState,
     type GroupReviewRow,
+    type GroupActionSummary,
     type ReviewActionState,
   } from '../lib/group-review';
   import Dialog from './Dialog.svelte';
   import WindowBoundary from './WindowBoundary.svelte';
   import type { WindowBoundaryMode } from '../lib/groups';
+  import type { ManagedRoom } from '../lib/classroom';
+  import {
+    effectiveDeadline,
+    extendReviewLimits,
+    reviewDeadline,
+    reviewPersonalLimit,
+    reviewRoomIdentity,
+  } from '../lib/group-review-format';
 
   let {
     rows,
     roomID,
+    groupTitle,
+    groupOpenCount,
+    groupActions,
+    roomDetail,
     admin,
     canClose,
     disabled,
+    canMutate,
     actionState = $bindable(),
     actionSignal,
     startAction,
@@ -35,9 +49,14 @@
   }: {
     rows: GroupReviewRow[];
     roomID?: string;
+    groupTitle: string;
+    groupOpenCount: number;
+    groupActions?: GroupActionSummary;
+    roomDetail?: ManagedRoom;
     admin: boolean;
     canClose: boolean;
     disabled: boolean;
+    canMutate: () => boolean;
     actionState: ReviewActionState;
     actionSignal: AbortSignal;
     startAction: (
@@ -81,15 +100,50 @@
     ),
   );
   const execution = $derived(
-    reviewToggleState(eligible.map((row) => row.execution_enabled)),
+    !roomID && groupActions
+      ? groupActions.execution
+      : reviewToggleState(eligible.map((row) => row.execution_enabled)),
   );
   const admission = $derived(
-    reviewToggleState(active.map((row) => !row.admission_locked)),
+    !roomID && groupActions
+      ? groupActions.admission
+      : reviewToggleState(active.map((row) => !row.admission_locked)),
   );
+  const openCount = $derived(
+    roomID ? active.length : (groupActions?.open_rooms ?? groupOpenCount),
+  );
+  const currentLimits = $derived(
+    roomDetail
+      ? {
+          end: roomDetail.end_at,
+          firstJoin: roomDetail.summary.first_join_at,
+          personal: roomDetail.time_limit_ms,
+        }
+      : undefined,
+  );
+  const forecast = $derived.by(() => {
+    if (!currentLimits) return undefined;
+    if (dialog === 'deadline') {
+      const at = Date.parse(deadline);
+      if (!Number.isFinite(at)) return undefined;
+      return {
+        ...currentLimits,
+        end: new Date(at).toISOString(),
+        personal: null,
+      };
+    }
+    if (
+      dialog === 'extend' &&
+      minutes &&
+      Number.isSafeInteger(minutes) &&
+      minutes > 0 &&
+      minutes <= 525600
+    )
+      return extendReviewLimits(currentLimits, minutes * 60000, extendWindow);
+    return undefined;
+  });
   const pending = $derived(retained.busy || !retained.settled);
-  const blocked = $derived(
-    disabled || pending || successVisible || !active.length,
-  );
+  const blocked = $derived(disabled || pending || successVisible || !openCount);
   const completed = $derived(
     retained.operation
       ? retained.operation.counters.total - retained.operation.counters.pending
@@ -194,8 +248,8 @@
   async function submit(input: GroupAction, retry = false) {
     if (
       retained.busy ||
-      disabled ||
-      (!retry && (!retained.settled || !active.length))
+      !canMutate() ||
+      (!retry && (!retained.settled || !openCount))
     )
       return;
     dialog = '';
@@ -205,9 +259,6 @@
         begin,
         sessionSignal,
         input,
-        Object.fromEntries(
-          rows.map((row) => [row.room_id, row.title || row.alias]),
-        ),
         scopeRoom,
         retry,
       );
@@ -344,8 +395,6 @@
     <button class="tool" disabled={blocked} onclick={() => open('deadline')}
       >{@render clockIcon()} Deadline</button
     >
-    {@render toggle('Code execution', 'execution', execution)}
-    {@render toggle('New participants', 'admission', admission)}
     {#if canClose}<button
         class="tool danger"
         disabled={blocked}
@@ -361,6 +410,8 @@
         >
         {roomID ? 'End room' : 'End rooms'}
       </button>{/if}
+    {@render toggle('Code execution', 'execution', execution)}
+    {@render toggle('New participants', 'admission', admission)}
   </div>
   {#if (pending && !retained.error) || successVisible}
     <div class="progress" role="status" aria-live="polite">
@@ -396,6 +447,18 @@
     onClose={() => (dialog = '')}
   >
     <form class="time-form" onsubmit={applyTime}>
+      {#if roomID && currentLimits}
+        <p class="forecast">
+          Current window ends: {reviewDeadline(currentLimits.end)}<br />Personal
+          limit: {reviewPersonalLimit(currentLimits)}<br />Effective deadline: {reviewDeadline(
+            roomDetail?.summary.deadline_at ?? effectiveDeadline(currentLimits),
+          )}
+        </p>
+      {:else if !roomID}<p class="forecast">
+          All {openCount} open room{openCount === 1 ? '' : 's'} in {groupTitle},
+          including rooms outside the current filter and page. Existing limits,
+          room state and policy may affect individual results.
+        </p>{/if}
       {#if dialog === 'extend'}
         <label
           >Minutes<input
@@ -407,8 +470,14 @@
           /></label
         >
         <label class="check"
-          ><input type="checkbox" bind:checked={extendWindow} /> Extend hard deadlines
+          ><input type="checkbox" bind:checked={extendWindow} /> Extend window ends
           too</label
+        >
+        <small
+          >{extendWindow
+            ? 'Adds time to each existing window end and personal limit.'
+            : 'Adds time to personal limits only; existing window ends still cap deadlines.'}
+          Rooms without an applicable limit are skipped.</small
         >
       {:else if dialog === 'window'}
         <WindowBoundary
@@ -421,6 +490,7 @@
           bind:mode={endMode}
           bind:value={windowEnd}
         />
+        <small>Changing the opening time affects new admissions only.</small>
       {:else}
         <label
           >Deadline<input
@@ -431,6 +501,15 @@
         >
         <small>Clears individual time limits.</small>
       {/if}
+      {#if forecast}<p class="forecast">
+          Forecast window ends: {reviewDeadline(forecast.end)}<br />Personal
+          limit: {reviewPersonalLimit(forecast)}<br /><strong
+            >Effective deadline: {reviewDeadline(
+              effectiveDeadline(forecast),
+            )}</strong
+          >{#if !forecast.firstJoin && forecast.personal !== null}<br />Personal
+            deadline is determined on first admission.{/if}
+        </p>{/if}
       {#if formError}<p role="alert" class="danger">{formError}</p>{/if}
       <div class="dialog-actions">
         <button
@@ -449,9 +528,11 @@
   >
     <p>
       {roomID
-        ? rows[0]?.title || rows[0]?.alias || 'This room'
-        : `End ${active.length} open rooms in this group`}. This cannot be
-      undone.
+        ? rows[0]
+          ? reviewRoomIdentity(rows[0])
+          : 'This room'
+        : `End ${openCount} open room${openCount === 1 ? '' : 's'} in ${groupTitle}`}.
+      This cannot be undone.
     </p>
     <div class="dialog-actions">
       <button
@@ -476,9 +557,9 @@
         {#each retained.issues as item (item.room_id)}
           <li>
             <strong
-              >{retained.labels[item.room_id] ||
-                rows.find((row) => row.room_id === item.room_id)?.title ||
-                item.room_id}</strong
+              >{item.title || item.alias
+                ? `${item.title || item.alias}${item.title && item.alias ? ` (${item.alias})` : ''}`
+                : item.room_id}</strong
             ><span>{reviewActionReason(item)}</span>
           </li>
         {/each}
@@ -577,6 +658,12 @@
     justify-self: start;
     color: var(--danger, #b32a32);
   }
+  .forecast {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+  }
   .time-form {
     display: grid;
     gap: 12px;
@@ -612,16 +699,36 @@
     color: var(--muted);
   }
   @media (max-width: 680px) {
-    .actionbar {
-      gap: 8px;
+    .review-actions {
+      padding: 8px;
     }
-    .tool,
-    .segments button {
+    .actionbar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .tool {
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 3px 4px;
+      font-size: 11px;
       min-height: 44px;
     }
+    .tool svg {
+      width: 16px;
+      height: 16px;
+    }
     .toggle {
-      flex-basis: 100%;
-      justify-content: space-between;
+      grid-column: span 2;
+      display: grid;
+      gap: 3px;
+      font-size: 12px;
+      white-space: normal;
+    }
+    .segments button {
+      flex: 1;
+      min-height: 44px;
     }
   }
 </style>
