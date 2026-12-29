@@ -61,6 +61,42 @@ func main() {
 }
 """
 
+GO_SELECT_EDGE_CASES = """
+package main
+import "fmt"
+type Flag bool
+func main() {
+    ready := make(chan any, 1)
+    var value any
+    var ok Flag
+    true := "shadowed"
+    ready <- 42
+    select { case (value), /* comma , */ (ok) = ((<-ready)): default: panic("ready") }
+    fmt.Println(value, ok, true)
+    ready <- 6
+    select { case (value) = (<-ready): default: panic("ready") }
+    fmt.Println(value)
+    ready <- 7
+    var state any
+    select { case value, state = <-ready: fmt.Println(value, state) }
+    fmt.Println(value, state)
+    ready <- 9
+    select { case (_), state = (<-ready): }
+    fmt.Println(state)
+    ready <- 11
+    select { case value, (_) = <-ready: }
+    fmt.Println(value)
+    ready <- 13
+    select { case (_), (_) = <-ready: }
+    fmt.Println(len(ready))
+    close(ready)
+    select { case value, ok = <-ready: }
+    fmt.Println(value, ok)
+    select { case (_) = (<-ready): default: panic("closed") }
+    fmt.Println("closed")
+}
+"""
+
 GO_PACKAGES = r"""
 package main
 import (
@@ -131,6 +167,7 @@ def check_go_runtime(execute):
     cases = (
         (GO_CONTEXT, "context canceled\n17\ncontext deadline exceeded\n", ""),
         (GO_SELECT, "42\n9 true\n0 false\n5 8\n8\n13\n13\n", ""),
+        (GO_SELECT_EDGE_CASES, "42 true shadowed\n6\n7 true\n7 true\ntrue\n11\n0\n<nil> false\nclosed\n", ""),
         (GO_PACKAGES, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
          "MY======\n258\n[x y] <nil>\n<int>23</int> <nil>\n1 0 2166136261\n"
          "&amp; [1] 10\n127.0.0.1 <nil>\nx+y a/b\n[ab] <nil>\nword\nx y\n[55357 56832]\n", ""),
@@ -153,6 +190,19 @@ def check_go_runtime(execute):
     source = 'package main; import "fmt"; func main(){ch:=make(chan int); v:=0; select{case v = <-ch: default:}; fmt.Println(v, missing)}'
     result = execute(source)
     assert result["status"] == "error" and f'1:{source.index("missing") + 1}: undefined: missing' in result["stderr"], result
+    source = ("package main\nimport \"fmt\"\nfunc main(){ch:=make(chan int,1);ch<-42;v:=0;var ok bool;select{case v,\n"
+              "//line other.go:42\nok=<-ch:};fmt.Println(v,ok,missing)}")
+    result = execute(source)
+    assert result["status"] == "error" and "other.go:42: undefined: missing" in result["stderr"], result
+    for directive in ("other.go:1073741824\n", "bad*/name.go:42"):
+        source = ("package main\nimport \"fmt\"\nfunc main(){ch:=make(chan int,1);ch<-42;v:=0;\n"
+                  f"//line {directive}\nselect{{case v=<-ch:}};fmt.Println(v)}}")
+        result = execute(source)
+        assert (result["status"], result["stdout"], result["stderr"]) == ("completed", "42\n", ""), result
+    source = ("package main\nimport \"fmt\"\nfunc main(){ch:=make(chan int,1);ch<-42;var v string;var ok bool;select{case v,\n"
+              "// some comments\nok=<-ch:};fmt.Println(v,ok)}")
+    result = execute(source)
+    assert result["status"] == "error" and "main.go:5:4: cannot use type int as type string in assignment" in result["stderr"], result
     # A new worker remains usable after both a rejected import and a Go error.
     result = execute('package main; import "fmt"; func main(){fmt.Println("clean")}')
     assert result["status"] == "completed" and result["stdout"] == "clean\n" and not result["stderr"], result

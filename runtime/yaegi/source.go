@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"slices"
 	"sort"
@@ -75,10 +76,19 @@ func normalizeSelect(source string, fset *token.FileSet, file *ast.File) string 
 	}
 	position := func(pos token.Pos) string {
 		p := fset.Position(pos)
-		if p.Column == 0 {
-			return fmt.Sprintf("/*line :%d*/", p.Line)
+		// Go's scanner accepts line/column values up to 1<<30. A user
+		// directive can advance beyond this limit on subsequent lines, or
+		// name a file that cannot be represented inside a block comment.
+		// In those cases use the physical editor coordinates.
+		const maxLineCol = 1 << 30
+		if p.Line < 1 || p.Line > maxLineCol || p.Column > maxLineCol ||
+			strings.Contains(p.Filename, "*/") || strings.ContainsAny(p.Filename, "\r\n") {
+			p = fset.PositionFor(pos, false)
 		}
-		return fmt.Sprintf("/*line :%d:%d*/", p.Line, p.Column)
+		if p.Column == 0 {
+			return fmt.Sprintf("/*line %s:%d*/", p.Filename, p.Line)
+		}
+		return fmt.Sprintf("/*line %s:%d:%d*/", p.Filename, p.Line, p.Column)
 	}
 	offset := func(pos token.Pos) int { return fset.File(pos).Offset(pos) }
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -97,7 +107,7 @@ func normalizeSelect(source string, fset *token.FileSet, file *ast.File) string 
 		// Restrict this workaround to simple destinations. Complex lvalues may
 		// contain nested syntax or evaluation side effects.
 		for _, lhs := range assign.Lhs {
-			if _, ok := lhs.(*ast.Ident); !ok {
+			if _, ok := ast.Unparen(lhs).(*ast.Ident); !ok {
 				return true
 			}
 		}
@@ -107,13 +117,89 @@ func normalizeSelect(source string, fset *token.FileSet, file *ast.File) string 
 		}
 		temps := strings.Join(names, ", ")
 		start, end := offset(assign.Pos()), offset(assign.TokPos)+1
-		body := position(assign.Pos()) + source[start:end] + " " + temps + ";" + position(clause.Colon+1)
-		edits = append(edits, edit{start, end, temps + " :=" + position(assign.TokPos+1)}, edit{offset(clause.Colon + 1), offset(clause.Colon + 1), body})
+		destinations := []byte(source[start:end])
+		for _, lhs := range assign.Lhs {
+			for expr := lhs; ; {
+				paren, ok := expr.(*ast.ParenExpr)
+				if !ok {
+					break
+				}
+				// Even an ordinary parenthesized blank assignment can panic
+				// in Yaegi. Keep comments and byte positions in the body.
+				destinations[offset(paren.Lparen)-start] = ' '
+				destinations[offset(paren.Rparen)-start] = ' '
+				expr = paren.X
+			}
+		}
+		lhsSource := string(destinations)
+		body := position(assign.Pos()) + lhsSource + " " + position(assign.Rhs[0].Pos()) + temps + ";"
+		if len(names) == 2 {
+			// Yaegi's multi-assignment of values from an interface channel
+			// can fail even with correctly declared receive temporaries.
+			// Both RHS values are already captured, and simple destinations
+			// have no evaluation side effects. Assign them in Go's order.
+			gapStart := offset(assign.Lhs[0].End())
+			gapEnd := offset(assign.Lhs[1].Pos())
+			gap := source[gapStart:gapEnd]
+			lexFile := token.NewFileSet().AddFile("", -1, len(gap))
+			var lex scanner.Scanner
+			lex.Init(lexFile, []byte(gap), nil, scanner.ScanComments)
+			var comma int
+			for {
+				pos, tok, _ := lex.Scan()
+				if tok == token.COMMA {
+					comma = gapStart + lexFile.Offset(pos)
+					break
+				}
+				if tok == token.EOF {
+					return true
+				}
+			}
+			// A comma-ok receive produces an untyped boolean. A comparison
+			// restores that property for named boolean destinations without
+			// referring to the potentially shadowed identifier true.
+			statusValue := names[1]
+			if ast.Unparen(assign.Lhs[1]).(*ast.Ident).Name != "_" {
+				statusValue += " == (0 == 0)"
+			}
+			body = position(assign.Pos()) + lhsSource[:comma-start] + " = " + position(assign.Rhs[0].Pos()) + names[0] + ";" +
+				position(fset.File(assign.Pos()).Pos(comma+1)) + lhsSource[comma+1-start:] + " " + position(assign.Lhs[1].Pos()) + statusValue + ";"
+		}
+		edits = append(edits, edit{start, end, temps + " :=" + position(assign.TokPos+1)}, edit{offset(clause.Colon + 1), offset(clause.Colon + 1), body + position(clause.Colon+1)})
+		// The interpreter recognizes a receive operation directly in the
+		// communication clause. Outer parentheses around the receive can
+		// cause it to select default even when the channel is ready.
+		for rhs := assign.Rhs[0]; ; {
+			paren, ok := rhs.(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			left, right := offset(paren.Lparen), offset(paren.Rparen)
+			edits = append(edits, edit{left, left + 1, " "}, edit{right, right + 1, " "})
+			rhs = paren.X
+		}
 		return true
 	})
-	sort.Slice(edits, func(i, j int) bool { return edits[i].start > edits[j].start })
-	for _, edit := range edits {
-		source = source[:edit.start] + edit.text + source[edit.end:]
+	if len(edits) == 0 {
+		return source
 	}
-	return source
+	sort.Slice(edits, func(i, j int) bool {
+		if edits[i].start == edits[j].start {
+			return edits[i].end < edits[j].end
+		}
+		return edits[i].start < edits[j].start
+	})
+	var normalized strings.Builder
+	normalized.Grow(len(source))
+	last := 0
+	for _, edit := range edits {
+		if edit.start < last {
+			return source
+		}
+		normalized.WriteString(source[last:edit.start])
+		normalized.WriteString(edit.text)
+		last = edit.end
+	}
+	normalized.WriteString(source[last:])
+	return normalized.String()
 }
