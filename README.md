@@ -8,7 +8,8 @@ This is the Svelte 5, TypeScript and CodeMirror 6 client for
 [PotamPad](https://github.com/AlekseyLobanov/potampad), a self-hosted collaborative
 code editor. Participants edit together and see live cursors. Reviewers can
 browse the timeline, replay edits and compare revisions while the live
-document continues to change.
+document continues to change. Room group review provides a live group overview,
+scoped reviewer links, read-only room history and authorized exam controls.
 
 **To run the complete application, start with the
 [PotamPad quick start](https://github.com/AlekseyLobanov/potampad#quick-start).**
@@ -144,7 +145,7 @@ CAPACITY_LIMIT_1_URL=http://localhost:5174 CAPACITY_LIMIT_2_URL=http://localhost
 GitHub and GitLab run `npm ci` and `make check`. GitHub submits LCOV to
 Coveralls. GitLab retains the bundle and LCOV for one week. Each provider also
 runs the Go probe and a required Chromium job using backend
-`ceacc2c88c6aa9fc78b0e3c0b55076c25e065030`. The two jobs share the public pin in
+`a9275459c1b6f4c9e94e74b73ef9f83fd5efe849`. The two jobs share the public pin in
 `scripts/ci-backend.sh`. The Chromium job builds from public source, starts a
 matching embedded runtime registry, starts a fresh loopback SQLite instance and
 Vite, and runs `e2e-public` within its existing matrix deadline. It uploads no

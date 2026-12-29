@@ -42,7 +42,7 @@ def process(args, log, **kwargs):
 
 
 def redact_log(value, token):
-    return re.sub(r"(#reviewer=)[^\s\"'<>]+", r"\1[redacted]", value.replace(token, "[redacted]"))
+    return re.sub(r"(#(?:reviewer|key)=)[^\s\"'<>]+", r"\1[redacted]", value.replace(token, "[redacted]"))
 
 
 def run(args, log, timeout, token, **kwargs):
