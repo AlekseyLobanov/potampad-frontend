@@ -76,7 +76,7 @@ describe('group management available contracts', () => {
     ])
       expect(() => metadataInput(title, notes)).toThrow();
   });
-  it('validates paired window edges, positive bounded duration, seats and content limits', () => {
+  it('validates independent window boundaries, positive bounded duration, seats and content limits', () => {
     expect(
       roomInput(
         {
@@ -94,8 +94,17 @@ describe('group management available contracts', () => {
       time_limit_ms: 60000,
       max_users: 7,
     });
+    expect(
+      roomInput({ ...draft, begin: '2027-01-15T10:00' }, policy),
+    ).toMatchObject({ begin_at: new Date(2027, 0, 15, 10).toISOString() });
+    expect(
+      roomInput({ ...draft, begin: '2027-01-15T10:00' }, policy),
+    ).not.toHaveProperty('end_at');
+    expect(
+      roomInput({ ...draft, end: '2027-01-15T11:00' }, policy),
+    ).not.toHaveProperty('begin_at');
     for (const change of [
-      { begin: '2027-01-15T10:00' },
+      { begin: '2027-01-15T10:00', end: '2027-01-15T09:00' },
       { minutes: '0' },
       { minutes: '525601' },
       { maxUsers: '8' },

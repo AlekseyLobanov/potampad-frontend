@@ -14,7 +14,7 @@ import {
   type Operation,
   type OperationItem,
 } from './group-management';
-import { CreationAttempt, localDateInput, utcInput } from './groups';
+import { CreationAttempt, localDateInput, utcInput, utcBefore } from './groups';
 
 export interface IntervalSummary {
   count: number;
@@ -241,6 +241,13 @@ export function reviewRoomPatch(
     patch.begin_at = utcInput(draft.begin);
   if (draft.end !== localDateInput(old.end_at))
     patch.end_at = utcInput(draft.end);
+  const nextBegin =
+    'begin_at' in patch ? (patch.begin_at as string | null) : old.begin_at;
+  const nextEnd =
+    'end_at' in patch ? (patch.end_at as string | null) : old.end_at;
+  if (nextBegin && nextEnd && !utcBefore(nextBegin, nextEnd))
+    throw new Error('The end must be after the beginning.');
+
   const ms = draft.limit === undefined ? null : draft.limit * 60000;
   if (ms !== null && (!Number.isSafeInteger(ms) || ms <= 0 || ms > 31536000000))
     throw new Error('Enter a positive personal limit of at most 365 days.');

@@ -20,10 +20,12 @@ export interface EntryState {
   readonly pool: RuntimePool;
   readonly protocolVersion: RoomProtocol;
   readonly availability?: Availability;
+  readonly availabilityReceivedAt: number;
   readonly runtimeKey?: RuntimeKey;
   readonly preparation: EntryPreparation;
   open(secret?: string, displayName?: string): Promise<Session | undefined>;
   join(name: string): Promise<Session>;
+  refreshAvailability(): Promise<void>;
   preload(): Promise<void>;
   subscribe(changed: () => void): () => void;
   dispose(): void;
@@ -41,6 +43,8 @@ export function createEntry(
   let protocolVersion: RoomProtocol = 2;
   let hasRuntimeCatalog = false;
   let availability: Availability | undefined;
+  let availabilityReceivedAt = 0;
+  let availabilityRequest: Promise<void> | undefined;
   let runtimeKey: RuntimeKey | undefined;
   let preparation: EntryPreparation = { status: 'idle' };
   let negotiated: Promise<void> | undefined;
@@ -53,6 +57,35 @@ export function createEntry(
     signal.throwIfAborted();
     if (disposed) throw new DOMException('Entry disposed', 'AbortError');
   }
+  function refreshAvailability(): Promise<void> {
+    if (!availabilityRequest) {
+      availabilityRequest = (async () => {
+        const value = await getAvailability(alias, signal);
+        alive();
+        availabilityReceivedAt = performance.now();
+        availability = value;
+        protocolVersion = value.protocol_version === 3 ? 3 : 2;
+        const runtime = value.runtime;
+        if (
+          runtimeKey?.language !== runtime?.language ||
+          runtimeKey?.digest !== runtime?.manifest_digest
+        ) {
+          pool.dispose();
+          pending = undefined;
+          preparation = { status: 'idle' };
+          runtimeKey = runtime
+            ? {
+                language: runtime.language,
+                digest: runtime.manifest_digest,
+                generation,
+              }
+            : undefined;
+        }
+        publish();
+      })().finally(() => (availabilityRequest = undefined));
+    }
+    return availabilityRequest;
+  }
   async function negotiate() {
     if (!negotiated)
       negotiated = (async () => {
@@ -62,16 +95,7 @@ export function createEntry(
           'runtime_profiles',
         );
         if (capabilities.supported_protocol_versions?.includes(3)) {
-          const value = await getAvailability(alias, signal);
-          alive();
-          availability = value;
-          protocolVersion = value.protocol_version === 3 ? 3 : 2;
-          if (value.runtime)
-            runtimeKey = {
-              language: value.runtime.language,
-              digest: value.runtime.manifest_digest,
-              generation,
-            };
+          await refreshAvailability();
         }
         alive();
         publish();
@@ -95,6 +119,10 @@ export function createEntry(
     get availability() {
       return availability;
     },
+    get availabilityReceivedAt() {
+      return availabilityReceivedAt;
+    },
+    refreshAvailability,
     get runtimeKey() {
       return runtimeKey;
     },
@@ -125,7 +153,27 @@ export function createEntry(
         );
       await negotiate();
       alive();
-      return joinRoom(alias, name, protocolVersion, signal);
+      // A room may be rescheduled after its opening was observed. Confirm an
+      // explicit join against its current availability; unbounded rooms keep
+      // their existing entry path.
+      if (availability?.opens_at && availability.state !== 'scheduled')
+        await refreshAvailability();
+      alive();
+      if (availability?.state === 'scheduled')
+        throw new ApiError(
+          409,
+          'window_not_started',
+          'This room has not opened yet.',
+        );
+      if (availability?.state === 'closed')
+        throw new ApiError(410, 'room_closed', 'This room has ended.');
+      try {
+        return await joinRoom(alias, name, protocolVersion, signal);
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'window_not_started')
+          await refreshAvailability().catch(() => undefined);
+        throw error;
+      }
     },
     preload() {
       const runtime = availability?.runtime;
@@ -140,16 +188,17 @@ export function createEntry(
       if (pending) return pending;
       preparation = { status: 'loading' };
       publish();
+      const key = runtimeKey;
       pending = pool
-        .preload(runtimeKey, runtime.preload_policy, (progress) => {
-          if (!disposed) {
+        .preload(key, runtime.preload_policy, (progress) => {
+          if (!disposed && runtimeKey === key) {
             preparation = { status: 'loading', progress };
             publish();
           }
         })
         .then(
           (observationSignal) => {
-            if (!disposed) {
+            if (!disposed && runtimeKey === key) {
               preparation = {
                 status: observationSignal.aborted ? 'failed' : 'ready',
               };
@@ -157,14 +206,14 @@ export function createEntry(
             }
           },
           () => {
-            if (!disposed) {
+            if (!disposed && runtimeKey === key) {
               preparation = { status: 'failed' };
               publish();
             }
           },
         )
         .finally(() => {
-          pending = undefined;
+          if (runtimeKey === key) pending = undefined;
         });
       return pending;
     },

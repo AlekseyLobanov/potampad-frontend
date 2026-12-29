@@ -200,8 +200,9 @@
       </details>
       <details bind:open={scheduleOpen}>
         <summary
-          >Schedule and seats · {draft.begin ? 'Window set' : 'No window'} · {draft.maxUsers ||
-            'Default limit'}</summary
+          >Schedule and seats · {draft.begin || draft.end
+            ? 'Window set'
+            : 'No window'} · {draft.maxUsers || 'Default limit'}</summary
         >
         <div class="pair">
           <label
@@ -222,8 +223,8 @@
           >
         </div>
         <p class="admin-note">
-          Enter local date and time. Both window edges are required together.
-          Times are saved in UTC.
+          Enter either or both boundaries in local time. If both are set, the
+          end must be after the beginning.
         </p>
         <div class="pair">
           <label

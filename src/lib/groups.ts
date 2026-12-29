@@ -14,6 +14,7 @@ export interface CreationPolicy {
   maxDocumentBytes: number;
 }
 /** In-memory action state owned by the current administration page session. */
+export type WindowBoundaryMode = 'keep' | 'set' | 'clear';
 export interface GroupActionState {
   action:
     | 'close'
@@ -28,6 +29,8 @@ export interface GroupActionState {
   minutes: string;
   begin: string;
   end: string;
+  beginMode: WindowBoundaryMode;
+  endMode: WindowBoundaryMode;
   busy: boolean;
   error: string;
   operationId?: string;
@@ -45,6 +48,8 @@ export function newGroupActionState(): GroupActionState {
     minutes: '',
     begin: '',
     end: '',
+    beginMode: 'keep',
+    endMode: 'keep',
     busy: false,
     error: '',
     pages: [],
@@ -163,13 +168,8 @@ export function roomInput(
   const metadata = metadataInput(draft.title, draft.notes);
   const begin = utcInput(draft.begin),
     end = utcInput(draft.end);
-  if (
-    (begin === null) !== (end === null) ||
-    (begin && end && !utcBefore(begin, end))
-  )
-    throw new Error(
-      'Provide both window edges, with the end after the beginning.',
-    );
+  if (begin && end && !utcBefore(begin, end))
+    throw new Error('The end must be after the beginning.');
   const limit = draft.minutes === '' ? null : Number(draft.minutes) * 60000;
   if (
     limit !== null &&
@@ -198,7 +198,8 @@ export function roomInput(
     throw new Error('Choose a permitted language.');
   return {
     ...metadata,
-    ...(begin && end ? { begin_at: begin, end_at: end } : {}),
+    ...(begin ? { begin_at: begin } : {}),
+    ...(end ? { end_at: end } : {}),
     ...(limit !== null ? { time_limit_ms: limit } : {}),
     ...(seats !== null ? { max_users: seats } : {}),
     ...(language !== policy.defaultLanguage ||

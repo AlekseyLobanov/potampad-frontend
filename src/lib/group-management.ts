@@ -1,16 +1,24 @@
 import { ApiError, jsonBody, request } from './api';
-import { utcInput, utcBefore, type GroupActionState } from './groups';
+import {
+  utcInput,
+  utcBefore,
+  type GroupActionState,
+  type WindowBoundaryMode,
+} from './groups';
 import type { RoomMetadata } from './classroom';
 export type Scope = 'groups' | 'rooms';
 export type GroupAction = { room_id?: string } & (
   | { action: 'close' }
   | { action: 'extend' | 'extend_both'; delta_ms: number }
-  | { action: 'window'; begin_at: string | null; end_at: string | null }
+  | { action: 'window'; begin_at?: string | null; end_at?: string | null }
   | { action: 'deadline'; deadline_at: string }
   | { action: 'execution' | 'admission'; enabled: boolean }
 );
 export function groupActionInput(
-  state: Pick<GroupActionState, 'action' | 'minutes' | 'begin' | 'end'>,
+  state: Pick<GroupActionState, 'action' | 'minutes'> & {
+    begin?: string;
+    end?: string;
+  },
   roomID?: string,
   now = Date.now(),
 ): GroupAction {
@@ -28,7 +36,7 @@ export function groupActionInput(
       break;
     }
     case 'deadline': {
-      const deadline_at = utcInput(state.end);
+      const deadline_at = utcInput(state.end ?? '');
       if (!deadline_at || Date.parse(deadline_at) <= now)
         throw new Error('Choose a future deadline.');
       input = { action: 'deadline', deadline_at };
@@ -49,20 +57,37 @@ export function groupActionInput(
       };
       break;
     case 'window': {
-      const begin_at = utcInput(state.begin);
-      const end_at = utcInput(state.end);
-      if (
-        (begin_at === null) !== (end_at === null) ||
-        (begin_at && end_at && !utcBefore(begin_at, end_at))
-      )
-        throw new Error(
-          'Provide both window edges in chronological order, or clear both.',
-        );
-      input = { action: 'window', begin_at, end_at };
+      input = windowActionInput(state.begin, state.end);
       break;
     }
   }
   return roomID ? { ...input, room_id: roomID } : input;
+}
+export function boundaryChange(
+  mode: WindowBoundaryMode,
+  value: string,
+): string | undefined {
+  if (mode === 'keep') return undefined;
+  if (mode === 'clear') return '';
+  if (!value)
+    throw new Error('Select a date and time for each changed boundary.');
+  return value;
+}
+export function windowActionInput(
+  begin: string | undefined,
+  end: string | undefined,
+): GroupAction {
+  if (begin === undefined && end === undefined)
+    throw new Error('Choose a window boundary to change.');
+  const begin_at = begin === undefined ? undefined : utcInput(begin);
+  const end_at = end === undefined ? undefined : utcInput(end);
+  if (begin_at && end_at && !utcBefore(begin_at, end_at))
+    throw new Error('The end must be after the beginning.');
+  return {
+    action: 'window',
+    ...(begin_at !== undefined ? { begin_at } : {}),
+    ...(end_at !== undefined ? { end_at } : {}),
+  };
 }
 export interface OperationItem {
   room_id: string;
@@ -108,16 +133,11 @@ export function temporalPatch(
   if (input.begin !== undefined) patch.begin_at = utcInput(input.begin);
   if (input.end !== undefined) patch.end_at = utcInput(input.end);
   if (
-    input.begin !== undefined &&
-    input.end !== undefined &&
-    ((patch.begin_at === null) !== (patch.end_at === null) ||
-      (patch.begin_at &&
-        patch.end_at &&
-        !utcBefore(patch.begin_at, patch.end_at)))
+    patch.begin_at &&
+    patch.end_at &&
+    !utcBefore(patch.begin_at, patch.end_at)
   )
-    throw new Error(
-      'Provide both window edges in chronological order, or clear both.',
-    );
+    throw new Error('The end must be after the beginning.');
   if (input.minutes !== undefined) {
     const limit = input.minutes === '' ? null : Number(input.minutes) * 60000;
     if (

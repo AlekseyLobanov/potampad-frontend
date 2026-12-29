@@ -1,4 +1,4 @@
-import type { ExamState } from './contracts';
+import type { Availability, ExamState } from './contracts';
 
 type DeadlineState = Pick<ExamState, 'server_now' | 'deadline_at'>;
 
@@ -44,6 +44,26 @@ export class ExamClock {
   }
 }
 
+/** The opening countdown is only advisory until a fresh availability permits entry. */
+export function openingRemainingMs(
+  state: Availability | undefined,
+  elapsedMs: number,
+): number | null {
+  if (state?.state !== 'scheduled') return null;
+  if (state.opens_at === null) return 0;
+  return remainingMs(
+    { server_now: state.server_now, deadline_at: state.opens_at },
+    elapsedMs,
+  );
+}
+
+export function countdownText(remaining: number): string {
+  const seconds = Math.ceil(Math.max(0, remaining) / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return `${hours ? `${hours}:` : ''}${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
 export function localDeadline(
   deadline: string,
   locale?: string,
@@ -51,7 +71,7 @@ export function localDeadline(
 ): string {
   return new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium',
-    timeStyle: 'long',
+    timeStyle: 'medium',
     ...(timeZone ? { timeZone } : {}),
   }).format(new Date(deadline));
 }

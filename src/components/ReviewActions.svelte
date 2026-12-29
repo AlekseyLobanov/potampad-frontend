@@ -3,6 +3,7 @@
   import { ApiError } from '../lib/api';
   import {
     groupActionInput,
+    boundaryChange,
     managementError,
     OperationPages,
     type GroupAction,
@@ -16,6 +17,8 @@
     type ReviewActionState,
   } from '../lib/group-review';
   import Dialog from './Dialog.svelte';
+  import WindowBoundary from './WindowBoundary.svelte';
+  import type { WindowBoundaryMode } from '../lib/groups';
 
   let {
     rows,
@@ -63,6 +66,8 @@
   >('');
   let minutes = $state<number | undefined>(5);
   let extendWindow = $state(true);
+  let beginMode = $state<WindowBoundaryMode>('keep');
+  let endMode = $state<WindowBoundaryMode>('keep');
   let windowBegin = $state('');
   let windowEnd = $state('');
   let deadline = $state('');
@@ -222,6 +227,12 @@
 
   function open(kind: 'extend' | 'window' | 'deadline' | 'close') {
     formError = '';
+    if (kind === 'window') {
+      beginMode = 'keep';
+      endMode = 'keep';
+      windowBegin = '';
+      windowEnd = '';
+    }
     dialog = kind;
   }
 
@@ -239,8 +250,16 @@
       const input = groupActionInput({
         action,
         minutes: String(minutes ?? ''),
-        begin: windowBegin,
-        end: action === 'deadline' ? deadline : windowEnd,
+        begin:
+          action === 'window'
+            ? boundaryChange(beginMode, windowBegin)
+            : undefined,
+        end:
+          action === 'deadline'
+            ? deadline
+            : action === 'window'
+              ? boundaryChange(endMode, windowEnd)
+              : undefined,
       });
       void submit(input);
     } catch (failure) {
@@ -392,10 +411,16 @@
           too</label
         >
       {:else if dialog === 'window'}
-        <label
-          >Begin<input type="datetime-local" bind:value={windowBegin} /></label
-        >
-        <label>End<input type="datetime-local" bind:value={windowEnd} /></label>
+        <WindowBoundary
+          label="Opening time"
+          bind:mode={beginMode}
+          bind:value={windowBegin}
+        />
+        <WindowBoundary
+          label="End time"
+          bind:mode={endMode}
+          bind:value={windowEnd}
+        />
       {:else}
         <label
           >Deadline<input
@@ -408,10 +433,12 @@
       {/if}
       {#if formError}<p role="alert" class="danger">{formError}</p>{/if}
       <div class="dialog-actions">
-        <button type="submit" disabled={blocked}>Apply</button><button
-          type="button"
-          onclick={() => (dialog = '')}>Cancel</button
-        >
+        <button
+          type="submit"
+          disabled={blocked ||
+            (dialog === 'window' && beginMode === 'keep' && endMode === 'keep')}
+          >Apply</button
+        ><button type="button" onclick={() => (dialog = '')}>Cancel</button>
       </div>
     </form>
   </Dialog>

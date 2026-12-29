@@ -557,7 +557,7 @@
             e instanceof ApiError && e.code === 'deadline_in_past'
               ? 'The resulting deadline has already passed. Choose a longer personal limit or a future end time.'
               : e instanceof ApiError && e.code === 'invalid_request'
-                ? 'Check the room limits and window. A started room’s beginning cannot be changed.'
+                ? 'Check the room limits and window. If both boundaries are set, the end must be after the opening time.'
                 : e instanceof ApiError && e.code === 'room_closed'
                   ? managementError(e)
                   : e instanceof Error

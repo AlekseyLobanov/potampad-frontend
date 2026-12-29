@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { localDeadline } from '../lib/exam-clock';
+  import { countdownText, localDeadline } from '../lib/exam-clock';
 
   let {
     remaining,
@@ -8,38 +8,59 @@
     remaining: number | null;
     deadline: string | null;
   } = $props();
-  const seconds = $derived(Math.ceil((remaining ?? 0) / 1000));
-  const hours = $derived(Math.floor(seconds / 3600));
-  const minutes = $derived(Math.floor((seconds % 3600) / 60));
-  const display = $derived(
-    `${hours ? `${hours}:` : ''}${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`,
-  );
+  const tooltipID = $props.id();
 </script>
 
 {#if deadline && remaining !== null}
   <div class="exam-clock">
-    <span role="timer" aria-label="Time remaining">{display}</span>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to the deadline tooltip.) -->
     <span
-      >Deadline <time datetime={deadline}>{localDeadline(deadline)}</time></span
+      role="timer"
+      tabindex="0"
+      aria-label="Time remaining"
+      aria-describedby={tooltipID}
     >
-    {#if remaining === 0}
-      <span role="status">Checking room state…</span>
-    {/if}
+      {countdownText(remaining)}
+    </span>
+    <span id={tooltipID} role="tooltip" class="deadline-tooltip">
+      Deadline <time datetime={deadline}>{localDeadline(deadline)}</time>
+      {#if remaining === 0}<span>Checking room state…</span>{/if}
+    </span>
   </div>
 {/if}
 
 <style>
   .exam-clock {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.4rem 1rem;
-    padding: 0.5rem 1rem;
-    color: var(--muted);
-    font-size: 0.8rem;
+    position: relative;
+    flex: none;
+    font-size: 0.9rem;
   }
   [role='timer'] {
+    display: inline-block;
     color: var(--text);
     font-variant-numeric: tabular-nums;
+    font-weight: 650;
+    border-radius: 4px;
+    padding: 4px;
+  }
+  .deadline-tooltip {
+    position: absolute;
+    z-index: 20;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    font-size: 12px;
+    padding: 6px 9px;
+    white-space: nowrap;
+    visibility: hidden;
+  }
+  .exam-clock:hover .deadline-tooltip,
+  .exam-clock:focus-within .deadline-tooltip {
+    visibility: visible;
   }
 </style>

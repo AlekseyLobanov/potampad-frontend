@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExamState } from './contracts';
-import { ExamClock, remainingMs, localDeadline } from './exam-clock';
+import {
+  ExamClock,
+  remainingMs,
+  localDeadline,
+  openingRemainingMs,
+  countdownText,
+} from './exam-clock';
 
 const state: ExamState = {
   protocol_version: 3,
@@ -69,5 +75,32 @@ describe('authoritative-clock', () => {
     expect(
       localDeadline(state.deadline_at!, 'en-GB', 'America/New_York'),
     ).toContain('02:30');
+  });
+});
+
+describe('opening countdown', () => {
+  it('uses the server clock, handles zero and absent openings without enabling entry', () => {
+    const availability = {
+      protocol_version: 3 as const,
+      state: 'scheduled' as const,
+      server_now: '2027-01-15T06:55:00Z',
+      opens_at: '2027-01-15T07:00:00Z',
+      runtime: null,
+    };
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    expect(openingRemainingMs(availability, 1000)).toBe(299000);
+    expect(openingRemainingMs(availability, 300001)).toBe(0);
+    expect(openingRemainingMs({ ...availability, opens_at: null }, 0)).toBe(0);
+    expect(
+      openingRemainingMs({ ...availability, state: 'waiting' }, 0),
+    ).toBeNull();
+    expect(openingRemainingMs(undefined, 0)).toBeNull();
+    expect(countdownText(299999)).toBe('05:00');
+    expect(countdownText(3601000)).toBe('1:00:01');
+  });
+  it('formats the local deadline without a timezone suffix', () => {
+    expect(
+      localDeadline(state.deadline_at!, 'en-GB', 'Asia/Tokyo'),
+    ).not.toMatch(/GMT|UTC|JST/);
   });
 });

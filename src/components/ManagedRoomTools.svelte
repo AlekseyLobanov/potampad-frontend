@@ -78,14 +78,10 @@
       const input = temporalPatch(room.version, {
         ...(windowChange
           ? {
-              ...(room.summary.first_join_at
-                ? {}
-                : {
-                    begin:
-                      begin === localDateInput(room.begin_at)
-                        ? (room.begin_at ?? '')
-                        : begin,
-                  }),
+              begin:
+                begin === localDateInput(room.begin_at)
+                  ? (room.begin_at ?? '')
+                  : begin,
               end:
                 end === localDateInput(room.end_at) ? (room.end_at ?? '') : end,
             }
@@ -169,7 +165,6 @@
               type="datetime-local"
               step="1"
               bind:value={begin}
-              disabled={!!room.summary.first_join_at}
             /></label
           ><label
             >Window ends<input
@@ -180,8 +175,7 @@
             /></label
           >
           <p>
-            Clear both to remove the window. A started room's beginning is
-            immutable.
+            Leave either boundary empty to remove that restriction.
           </p>{/if}<label
           ><input type="checkbox" bind:checked={limitChange} />Change time limit</label
         >{#if limitChange}<label
@@ -191,8 +185,8 @@
             /></label
           >{/if}
         <p>
-          Unselected fields stay unchanged. Original admission time still
-          anchors the limit. The earlier window or limit deadline applies.
+          Original admission time anchors the personal limit. The earlier end or
+          personal deadline applies.
         </p>
         <button disabled={busy || conflict || (!windowChange && !limitChange)}
           >Save time changes</button

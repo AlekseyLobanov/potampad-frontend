@@ -148,6 +148,49 @@ describe('preload-before-join', () => {
     expect(entry.preparation.status).toBe('failed');
     controller.abort();
   });
+  it('requires a refreshed opening before posting a join and preserves a changed schedule', async () => {
+    const publicValue = { ...availability };
+    browser(false, publicValue);
+    const { entry, controller } = start();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+    await entry.open();
+    expect(entry.availabilityReceivedAt).toBe(100);
+    await expect(entry.join('Student')).rejects.toMatchObject({
+      code: 'window_not_started',
+    });
+    expect(joins()).toHaveLength(0);
+    publicValue.server_now = '2027-01-15T07:00:00Z';
+    publicValue.opens_at = '2027-01-15T07:10:00Z';
+    now.mockReturnValue(300100);
+    await Promise.all([
+      entry.refreshAvailability(),
+      entry.refreshAvailability(),
+    ]);
+    expect(entry.availability?.opens_at).toBe(publicValue.opens_at);
+    expect(entry.availabilityReceivedAt).toBe(300100);
+    expect(
+      requests.filter((r) => r.url.endsWith('/availability')),
+    ).toHaveLength(2);
+    await expect(entry.join('Student')).rejects.toMatchObject({
+      code: 'window_not_started',
+    });
+    publicValue.server_now = publicValue.opens_at;
+    publicValue.state = 'waiting';
+    await entry.refreshAvailability();
+    expect(joins()).toHaveLength(0);
+    publicValue.state = 'scheduled';
+    publicValue.opens_at = '2027-01-15T07:20:00Z';
+    await expect(entry.join('Student')).rejects.toMatchObject({
+      code: 'window_not_started',
+    });
+    expect(joins()).toHaveLength(0);
+    publicValue.state = 'waiting';
+    publicValue.server_now = publicValue.opens_at;
+    await entry.refreshAvailability();
+    await entry.join('Student');
+    expect(joins()).toHaveLength(1);
+    controller.abort();
+  });
   it('viewing with a remembered name only checks the current session', async () => {
     browser();
     const { entry, controller } = start();
@@ -157,7 +200,7 @@ describe('preload-before-join', () => {
     controller.abort();
   });
   it('Preload network failure and Retry allocate no seat and still allow explicit Join', async () => {
-    browser();
+    browser(false, { ...availability, state: 'waiting' });
     const pool = new RuntimePool(async () => {
       throw new TypeError('offline');
     });
@@ -177,7 +220,7 @@ describe('preload-before-join', () => {
     controller.abort();
   });
   it('skipping optional preparation permits explicit Join without runtime work', async () => {
-    browser();
+    browser(false, { ...availability, state: 'waiting' });
     const load = vi.fn();
     const { entry, controller } = start(new RuntimePool(load));
     await entry.open();
@@ -187,7 +230,7 @@ describe('preload-before-join', () => {
     controller.abort();
   });
   it('Ready preparation stays available across Join with its exact key', async () => {
-    browser();
+    browser(false, { ...availability, state: 'waiting' });
     const prepared = { dispose: vi.fn(), mount: vi.fn(), execute: vi.fn() };
     const load = vi.fn(async () => prepared);
     const { entry, pool, controller } = start(new RuntimePool(load));
@@ -209,7 +252,7 @@ describe('preload-before-join', () => {
     controller.abort();
   });
   it('joining during preparation shares the started promise without a second fetch', async () => {
-    browser();
+    browser(false, { ...availability, state: 'waiting' });
     let resolve!: (value: any) => void;
     const prepared = { dispose: vi.fn(), mount: vi.fn(), execute: vi.fn() };
     const load = vi.fn(() => new Promise<any>((r) => (resolve = r)));
@@ -342,7 +385,7 @@ describe('public runtime contract', () => {
 });
 
 it('gives null-runtime entry a stable generation through Join and advances it for a new route context', async () => {
-  browser(false, { ...availability, runtime: null });
+  browser(false, { ...availability, state: 'waiting', runtime: null });
   const first = start();
   await first.entry.open();
   expect(first.entry.runtimeKey).toBeUndefined();

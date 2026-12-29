@@ -3,6 +3,8 @@ import type { Operation } from './group-management';
 import {
   temporalPatch,
   groupActionInput,
+  boundaryChange,
+  windowActionInput,
   startAction,
   readOperation,
   deleteGroup,
@@ -420,8 +422,37 @@ it('validates every review action and encodes the optional room target', () => {
     expect(() =>
       groupActionInput({ ...state, action: 'deadline', end }, undefined, now),
     ).toThrow();
-  for (const end of ['', state.begin])
-    expect(() =>
-      groupActionInput({ ...state, action: 'window', end }),
-    ).toThrow();
+  expect(groupActionInput({ ...state, action: 'window', end: '' })).toEqual({
+    action: 'window',
+    begin_at: '2027-01-01T10:00:00.000Z',
+    end_at: null,
+  });
+  expect(() =>
+    groupActionInput({ ...state, action: 'window', end: state.begin }),
+  ).toThrow();
+  expect(
+    groupActionInput({ action: 'window', minutes: '', begin: state.begin }),
+  ).toEqual({ action: 'window', begin_at: '2027-01-01T10:00:00.000Z' });
+  expect(windowActionInput(undefined, '')).toEqual({
+    action: 'window',
+    end_at: null,
+  });
+  expect(windowActionInput('', undefined)).toEqual({
+    action: 'window',
+    begin_at: null,
+  });
+  expect(() => windowActionInput(undefined, undefined)).toThrow();
+  expect(boundaryChange('keep', '')).toBeUndefined();
+  expect(boundaryChange('clear', state.begin)).toBe('');
+  expect(boundaryChange('set', state.begin)).toBe(state.begin);
+  expect(() => boundaryChange('set', '')).toThrow();
+  expect(temporalPatch(3, { begin: '' })).toEqual({
+    expected_version: 3,
+    begin_at: null,
+  });
+  expect(temporalPatch(3, { begin: state.begin, end: '' })).toEqual({
+    expected_version: 3,
+    begin_at: '2027-01-01T10:00:00.000Z',
+    end_at: null,
+  });
 });

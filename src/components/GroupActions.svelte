@@ -1,14 +1,12 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { ApiError } from '../lib/api';
-  import {
-    utcInput,
-    utcBefore,
-    CreationAttempt,
-    type GroupActionState,
-  } from '../lib/groups';
+  import WindowBoundary from './WindowBoundary.svelte';
+  import { CreationAttempt, type GroupActionState } from '../lib/groups';
   import {
     startAction,
+    windowActionInput,
+    boundaryChange,
     OperationPages,
     managementError,
     type GroupAction,
@@ -122,16 +120,10 @@
           throw new Error('Choose a positive extension of at most365 days.');
         input = { action: 'extend', delta_ms: delta };
       } else {
-        const begin_at = utcInput(stateForGroup.begin),
-          end_at = utcInput(stateForGroup.end);
-        if (
-          (begin_at === null) !== (end_at === null) ||
-          (begin_at && end_at && !utcBefore(begin_at, end_at))
-        )
-          throw new Error(
-            'Provide both window edges in chronological order, or clear both.',
-          );
-        input = { action: 'window', begin_at, end_at };
+        input = windowActionInput(
+          boundaryChange(stateForGroup.beginMode, stateForGroup.begin),
+          boundaryChange(stateForGroup.endMode, stateForGroup.end),
+        );
       }
       stateForGroup.busy = true;
       stateForGroup.attempt ??= new CreationAttempt<
@@ -179,27 +171,25 @@
       >
       <p>
         No-limit rooms are skipped. Existing windows still cap deadlines.
-      </p>{:else if stateForGroup.action === 'window'}<label
-        >Window begins<input
-          class="field"
-          type="datetime-local"
-          step="1"
-          bind:value={stateForGroup.begin}
-        /></label
-      ><label
-        >Window ends<input
-          class="field"
-          type="datetime-local"
-          step="1"
-          bind:value={stateForGroup.end}
-        /></label
-      >
-      <p>
-        Use local time. A started room's beginning cannot change.
-      </p>{/if}<button
+      </p>{:else if stateForGroup.action === 'window'}<WindowBoundary
+        label="Window begins"
+        bind:mode={stateForGroup.beginMode}
+        bind:value={stateForGroup.begin}
+      />
+      <WindowBoundary
+        label="Window ends"
+        bind:mode={stateForGroup.endMode}
+        bind:value={stateForGroup.end}
+      />
+      <p>Use local time.</p>{/if}<button
       type="submit"
-      disabled={stateForGroup.busy || polling || pending || signingOut}
-      >Apply group action</button
+      disabled={stateForGroup.busy ||
+        polling ||
+        pending ||
+        signingOut ||
+        (stateForGroup.action === 'window' &&
+          stateForGroup.beginMode === 'keep' &&
+          stateForGroup.endMode === 'keep')}>Apply group action</button
     >
   </form>
   {#if stateForGroup.operationId}{#if stateForGroup.operation}<p role="status">
@@ -227,7 +217,8 @@
                 deleted: 'Deleted',
                 no_time_limit: 'No time limit',
                 version_conflict: 'Changed since acceptance',
-                begin_locked: 'Beginning is fixed after admission',
+                begin_locked:
+                  'Opening time was restricted by the previous room configuration',
                 invalid_time: 'Time change is invalid',
                 authorization_revoked: 'Authority revoked',
                 group_unavailable: 'Group unavailable',

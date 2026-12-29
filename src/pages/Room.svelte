@@ -19,7 +19,12 @@
   import RunOutput from '../components/RunOutput.svelte';
   import RuntimePreload from '../components/RuntimePreload.svelte';
   import ExamClock from '../components/ExamClock.svelte';
-  import { ExamClock as ServerClock } from '../lib/exam-clock';
+  import {
+    ExamClock as ServerClock,
+    openingRemainingMs,
+    countdownText,
+    localDeadline,
+  } from '../lib/exam-clock';
   import { createEntry } from '../lib/entry';
   import type { Availability } from '../lib/contracts';
   import type { EntryPreparation } from '../lib/entry';
@@ -286,10 +291,63 @@
   // App keys this page by alias; its entry and editor share one route lifetime.
   const entryState = (() => createEntry(alias, lifetime.signal))();
   let entryAvailability = $state.raw<Availability>();
+  let openingRemaining = $state<number | null>(null);
+  let openingError = $state('');
+  let openingReceivedAt = $state(0);
+  const waitingForOpening = $derived(
+    !entry?.secret && entryAvailability?.state === 'scheduled',
+  );
+  const entryClosed = $derived(
+    !entry?.secret && entryAvailability?.state === 'closed',
+  );
   let entryPreparation = $state.raw<EntryPreparation>({ status: 'idle' });
   const stopEntrySubscription = entryState.subscribe(() => {
+    if (entryAvailability !== entryState.availability) openingError = '';
     entryAvailability = entryState.availability;
+    openingReceivedAt = entryState.availabilityReceivedAt;
     entryPreparation = entryState.preparation;
+  });
+  $effect(() => {
+    const availability = entryAvailability;
+    const received = openingReceivedAt;
+    if (!entry || room || !waitingForOpening || !availability) return;
+    let nextRefreshAt = received + 5000;
+    let checking = false;
+    let stopped = false;
+    let boundaryChecked = openingRemainingMs(availability, 0) === 0;
+    function updateOpening() {
+      const now = performance.now();
+      const remaining = openingRemainingMs(availability, now - received);
+      openingRemaining = remaining;
+      const boundary = remaining === 0 && !boundaryChecked;
+      if (checking || document.hidden || (!boundary && now < nextRefreshAt))
+        return;
+      if (remaining === 0) boundaryChecked = true;
+      checking = true;
+      nextRefreshAt = now + 5000;
+      void entryState
+        .refreshAvailability()
+        .then(
+          () => {
+            if (!stopped) openingError = '';
+          },
+          () => {
+            if (!stopped)
+              openingError = 'Could not check the opening time. Retrying…';
+          },
+        )
+        .finally(() => {
+          checking = false;
+        });
+    }
+    updateOpening();
+    const timer = setInterval(updateOpening, 250);
+    document.addEventListener('visibilitychange', updateOpening);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', updateOpening);
+    };
   });
   const selectedReviewRun = $derived(
     displayedReview.kind === 'revision' ? displayedReview.run : undefined,
@@ -547,7 +605,7 @@
   function submitEntry(event: SubmitEvent) {
     event.preventDefault();
     const name = entryName.trim();
-    if (entering || !entry || !name) return;
+    if (entering || !entry || !name || waitingForOpening || entryClosed) return;
     const attempt = entry;
     pendingEntry = pendingEntry.then(() => {
       if (entry === attempt) return open(attempt.secret, name);
@@ -1088,13 +1146,28 @@
       disabled={entering}
     />
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <button
-      type="submit"
-      class="primary wide"
-      disabled={entering || !entryName.trim()}
-    >
-      {entering ? 'Joining…' : 'Join room'}
-    </button>
+    {#if waitingForOpening}
+      <div class="opening-clock">
+        <small>Room opens in</small>
+        <strong role="timer" aria-label="Time until room opens"
+          >{countdownText(openingRemaining ?? 0)}</strong
+        >
+        {#if openingRemaining === 0}<span role="status"
+            >Checking room availability…</span
+          >{/if}
+        {#if openingError}<span role="status">{openingError}</span>{/if}
+      </div>
+    {:else if entryClosed}
+      <p role="status">This room has ended.</p>
+    {:else}
+      <button
+        type="submit"
+        class="primary wide"
+        disabled={entering || !entryName.trim()}
+      >
+        {entering ? 'Joining…' : 'Join room'}
+      </button>
+    {/if}
   </form>
 {/snippet}
 
@@ -1159,6 +1232,10 @@
         >
       {/if}
     {/if}
+    {#if room}<ExamClock
+        remaining={examRemaining}
+        deadline={room.exam_state?.deadline_at ?? null}
+      />{/if}
   {/snippet}
   {#snippet beforeTheme()}
     {#if room}
@@ -1225,7 +1302,7 @@
         }}>History</button
       >
     {/if}
-    {#if role === 'participant' || canTryReviewer}
+    {#if role === 'participant' || canTryReviewer || entryClosed}
       <button
         class="ghost icon-button"
         type="button"
@@ -1333,10 +1410,6 @@
   {#if room}
     <main class="work">
       <div class="editor-column">
-        <ExamClock
-          remaining={examRemaining}
-          deadline={room.exam_state?.deadline_at ?? null}
-        />
         {#if reviewOpen && mountedTimeline}
           <Timeline
             data={reviewTimeline}
@@ -1712,7 +1785,7 @@
       <section class="entry room-entry">
         <h1>Join {alias}</h1>
         {#if entryAvailability?.opens_at}
-          <p>Opens {new Date(entryAvailability.opens_at).toLocaleString()}</p>
+          <p>Opens {localDeadline(entryAvailability.opens_at)}</p>
         {/if}
         {#if !entry.secret && entryAvailability?.state !== 'closed' && entryAvailability?.runtime?.preload_policy.preload_mode === 'before_join'}
           <RuntimePreload
@@ -1884,6 +1957,22 @@
   .room-entry {
     width: min(390px, calc(100vw - 50px));
     text-align: left;
+  }
+
+  .opening-clock {
+    display: grid;
+    justify-items: center;
+    gap: 5px;
+    padding: 18px 0 2px;
+    color: var(--muted);
+  }
+  .opening-clock strong {
+    font-size: clamp(32px, 8vw, 46px);
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .opening-clock span {
+    font-size: 12px;
   }
 
   .review-role {
