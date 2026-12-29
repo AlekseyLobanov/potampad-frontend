@@ -111,7 +111,7 @@
   class="panel rooms-panel"
   style:--toolbar-height={`${toolbarHeight}px`}
 >
-  <div class="toolbar" bind:this={tools}>
+  <div class="toolbar" bind:this={tools} data-review-toolbar tabindex="-1">
     <input
       aria-label="Search title or alias"
       placeholder="Search title or alias"
@@ -223,7 +223,7 @@
   {#if hasPages}
     <nav class="toolbar" aria-label="Room pages">
       <button disabled={!hasPrevious} onclick={previousPage}>Previous</button>
-      <small
+      <small data-review-page-range tabindex="-1"
         >{pageRows.length
           ? `${pageStart + 1}–${pageStart + pageRows.length} of ${matched}`
           : `No rooms on this page · ${matched} matching`}</small
@@ -335,6 +335,14 @@
     padding: 0;
     text-align: left;
   }
+  .room-name {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  td .room-name {
+    max-width: 16rem;
+  }
   .room-name:hover {
     text-decoration: underline;
   }
@@ -366,16 +374,18 @@
   }
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
     gap: 8px;
     padding: 8px;
   }
   .cards article {
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding: 9px;
   }
   .metrics {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     margin: 6px 0;
   }
@@ -393,7 +403,7 @@
       width: 100%;
     }
     .cards {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .room-name {
       min-height: 44px;

@@ -256,7 +256,7 @@
   }
   .totals {
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
   .context-details summary {
     padding: 5px 9px;
@@ -265,9 +265,11 @@
     cursor: pointer;
   }
   .context-totals {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .totals > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding: 6px 12px;
     border-right: 1px solid var(--border);
   }
@@ -287,9 +289,12 @@
   }
   .room-layout {
     display: grid;
-    grid-template-columns: 1.3fr 1fr;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     gap: 12px;
     min-height: 520px;
+  }
+  .room-layout > section {
+    min-width: 0;
   }
   .editor {
     display: flex;
@@ -298,6 +303,7 @@
   .editor :global(.editor-host) {
     flex: 1;
     min-height: 440px;
+    width: 100%;
   }
   .panel > header,
   .events {
@@ -308,12 +314,16 @@
     gap: 6px;
     align-content: start;
   }
+  .events button {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 680px) {
     .totals {
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .room-layout {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .editor :global(.editor-host) {
       min-height: 300px;

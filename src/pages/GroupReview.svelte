@@ -18,6 +18,8 @@
   import {
     groupReviewAPI,
     newReviewActionState,
+    ReviewOrderExpiredError,
+    ReviewHistoryError,
     type ReviewActionState,
     type GroupOverview,
     type GroupReviewRow,
@@ -51,6 +53,7 @@
   let orderToken: string | undefined;
   let pageCursors = $state<string[]>([]);
   let requestedCursors = $state<string[]>();
+  let manualPage = false;
   let searchTimer: ReturnType<typeof setTimeout>;
   let queryKey = '';
   let lastSearch = '';
@@ -110,17 +113,20 @@
     orderToken = undefined;
     pageCursors = [];
     requestedCursors = [];
+    manualPage = false;
     poller.invalidate();
     if (debounce) searchTimer = setTimeout(refresh, 250);
     else refresh();
   }
   function nextPage() {
     if (!overview?.next_cursor || requestedCursors) return;
+    manualPage = true;
     requestedCursors = [...pageCursors, overview.next_cursor];
     poller.refresh(true);
   }
   function previousPage() {
     if (!pageCursors.length || requestedCursors) return;
+    manualPage = true;
     requestedCursors = pageCursors.slice(0, -1);
     poller.refresh(true);
   }
@@ -246,11 +252,12 @@
     return result;
   }
   async function applyReview(read: ReviewRead, signal: AbortSignal) {
+    const moveToPageStart = manualPage && requestedCursors !== undefined;
+    manualPage = false;
     overview = read.overview;
     orderToken = read.overview.order ?? undefined;
     pageCursors = read.cursors;
     requestedCursors = undefined;
-    error = '';
     if (read.removedTarget && target?.room_id === read.removedTarget)
       closeDialog();
     if (read.removedRoom && roomID === read.removedRoom) {
@@ -261,6 +268,9 @@
       restoreRoomFocus = false;
       await tick();
       if (!signal.aborted && !roomID) restoreListPosition();
+    } else if (!roomID && moveToPageStart) {
+      await tick();
+      if (!signal.aborted && !roomID) focusPageStart();
     }
     if (read.room && roomID === read.room.room.id) {
       roomMetrics = read.room.metrics;
@@ -270,22 +280,22 @@
         try {
           await roomReview?.loadDetail(signal, read.room);
         } catch (e) {
-          if (!(e instanceof ApiError && e.status === 404)) throw e;
-          if (!signal.aborted) clearRoom();
+          throw new ReviewHistoryError(e);
         }
       }
     }
+    if (!signal.aborted) error = '';
   }
   function pollFailed(e: unknown) {
     // Expired orders get one fresh request. The cursor is no longer sent, so a
     // subsequent failure follows ordinary retry/backoff instead of looping.
-    if (e instanceof ApiError && e.code === 'invalid_cursor' && orderToken) {
+    if (e instanceof ReviewOrderExpiredError) {
       notice = 'Review order expired. Reloading the first page.';
       updateOrder();
       return;
     }
     requestedCursors = undefined;
-    fail(e, true);
+    fail(e, !(e instanceof ReviewHistoryError));
   }
   const poller = new ReviewPolling<ReviewRead>({
     read: readReview,
@@ -328,6 +338,8 @@
   $effect(() => {
     if (roomID !== selected) {
       selected = roomID;
+      if (manualPage) requestedCursors = undefined;
+      manualPage = false;
       roomDetail = undefined;
       roomMetrics = undefined;
       roomAsOf = undefined;
@@ -355,6 +367,51 @@
       roomHeading?.focus({ preventScroll: true });
     });
   });
+  function focusPageStart() {
+    if (!reviewContainer) return;
+    const toolbar = reviewContainer.querySelector<HTMLElement>(
+      '[data-review-toolbar]',
+    );
+    const first =
+      reviewContainer.querySelector<HTMLElement>('[data-review-room]');
+    const target =
+      first ??
+      reviewContainer.querySelector<HTMLElement>('[data-review-page-range]') ??
+      toolbar;
+    if (!target) return;
+    const header = first?.closest('table')?.querySelector('thead th');
+    const stickyHeader =
+      header && getComputedStyle(header).position === 'sticky';
+    const offset =
+      reviewContainer.clientTop +
+      parseFloat(getComputedStyle(reviewContainer).paddingTop) +
+      (toolbar?.getBoundingClientRect().height ?? 0) +
+      (stickyHeader ? header.getBoundingClientRect().height : 0);
+    if (target === toolbar) {
+      toolbar.scrollIntoView({ block: 'start' });
+    } else {
+      const table = first?.closest<HTMLElement>('.table-scroll');
+      if (table) table.scrollLeft = 0;
+      reviewContainer.scrollTo({
+        top:
+          reviewContainer.scrollTop +
+          target.getBoundingClientRect().top -
+          reviewContainer.getBoundingClientRect().top -
+          offset -
+          8,
+      });
+      // Sticky elements can move relative to the scroll container as we scroll.
+      // Measure their final bounds so they cannot cover the focused room.
+      const safeTop = Math.max(
+        reviewContainer.getBoundingClientRect().top,
+        toolbar?.getBoundingClientRect().bottom ?? 0,
+        stickyHeader ? header.getBoundingClientRect().bottom : 0,
+      );
+      const overlap = safeTop - target.getBoundingClientRect().top;
+      if (overlap > 0) reviewContainer.scrollTop -= overlap + 8;
+    }
+    target.focus({ preventScroll: true });
+  }
   function restoreListPosition() {
     if (!reviewContainer) return;
     reviewContainer.scrollTo(0, scroll);
@@ -664,7 +721,7 @@
     {:else if modal === 'End Room?' && target}
       <Dialog title={modal} onClose={() => closeDialog(request)} wide>
         {#if dialogError}<p role="alert" class="error">{dialogError}</p>{/if}
-        <p>
+        <p class="close-confirmation">
           End {reviewRoomIdentity(target)}? This cannot be undone.
         </p>
         <button class="danger" disabled={busy || stale} onclick={endRoom}
@@ -697,6 +754,7 @@
     overflow: auto;
     padding: 16px 24px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-auto-rows: max-content;
     gap: 8px;
   }
@@ -714,7 +772,12 @@
     background: transparent;
     border: 0;
   }
+  .top > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   h1 {
+    overflow-wrap: anywhere;
     font-size: 23px;
     margin: 0 0 3px;
   }
@@ -731,6 +794,9 @@
   .actions button {
     font-size: 11px;
     padding: 4px;
+  }
+  .close-confirmation {
+    overflow-wrap: anywhere;
   }
   .stale,
   .error,

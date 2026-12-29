@@ -25,7 +25,7 @@
     effectiveDeadline,
     extendReviewLimits,
     reviewDeadline,
-    reviewPersonalLimit,
+    reviewDuration,
     reviewRoomIdentity,
   } from '../lib/group-review-format';
 
@@ -121,11 +121,42 @@
         }
       : undefined,
   );
+  const forecastError = $derived.by(() => {
+    if (!currentLimits) return '';
+    if (
+      dialog === 'deadline' &&
+      roomDetail?.begin_at &&
+      Date.parse(deadline) <= Date.parse(roomDetail.begin_at)
+    )
+      return 'Deadline must be after the opening time.';
+    if (
+      dialog === 'extend' &&
+      minutes &&
+      Number.isSafeInteger(minutes) &&
+      minutes > 0
+    ) {
+      if (
+        currentLimits.personal !== null &&
+        currentLimits.personal + minutes * 60000 > 31536000000
+      )
+        return 'Personal limit cannot exceed 365 days.';
+      if (
+        extendWindow &&
+        currentLimits.end &&
+        new Date(
+          Date.parse(currentLimits.end) + minutes * 60000,
+        ).getUTCFullYear() > 9999
+      )
+        return 'Room end cannot exceed year 9999.';
+    }
+    return '';
+  });
   const forecast = $derived.by(() => {
-    if (!currentLimits) return undefined;
+    if (!currentLimits || forecastError) return undefined;
     if (dialog === 'deadline') {
       const at = Date.parse(deadline);
-      if (!Number.isFinite(at)) return undefined;
+      if (!Number.isFinite(at) || new Date(at).getUTCFullYear() > 9999)
+        return undefined;
       return {
         ...currentLimits,
         end: new Date(at).toISOString(),
@@ -289,6 +320,7 @@
 
   function applyTime(event: SubmitEvent) {
     event.preventDefault();
+    if (forecastError) return;
     try {
       const action =
         dialog === 'extend'
@@ -443,41 +475,32 @@
       ? 'Add time'
       : dialog === 'window'
         ? 'Change window'
-        : 'Set hard deadline'}
+        : 'Set deadline'}
     onClose={() => (dialog = '')}
   >
     <form class="time-form" onsubmit={applyTime}>
-      {#if roomID && currentLimits}
-        <p class="forecast">
-          Current window ends: {reviewDeadline(currentLimits.end)}<br />Personal
-          limit: {reviewPersonalLimit(currentLimits)}<br />Effective deadline: {reviewDeadline(
-            roomDetail?.summary.deadline_at ?? effectiveDeadline(currentLimits),
-          )}
-        </p>
-      {:else if !roomID}<p class="forecast">
-          All {openCount} open room{openCount === 1 ? '' : 's'} in {groupTitle},
-          including rooms outside the current filter and page. Existing limits,
-          room state and policy may affect individual results.
+      {#if !roomID}<p class="scope">
+          All {openCount} open room{openCount === 1 ? '' : 's'}
         </p>{/if}
       {#if dialog === 'extend'}
         <label
           >Minutes<input
             type="number"
             min="1"
+            max="525600"
             step="1"
             required
             bind:value={minutes}
           /></label
         >
         <label class="check"
-          ><input type="checkbox" bind:checked={extendWindow} /> Extend window ends
-          too</label
+          ><input type="checkbox" bind:checked={extendWindow} /> Extend room end
+          times too</label
         >
         <small
           >{extendWindow
-            ? 'Adds time to each existing window end and personal limit.'
-            : 'Adds time to personal limits only; existing window ends still cap deadlines.'}
-          Rooms without an applicable limit are skipped.</small
+            ? 'Adds minutes to personal limits and room end times. Rooms without either limit are skipped.'
+            : 'Adds minutes to personal limits. Room end times still apply. Rooms without a personal limit are skipped.'}</small
         >
       {:else if dialog === 'window'}
         <WindowBoundary
@@ -499,22 +522,63 @@
             bind:value={deadline}
           /></label
         >
-        <small>Clears individual time limits.</small>
+        <small
+          >{roomID
+            ? 'Replaces the room end time and removes its personal time limit.'
+            : 'Sets a common end time and removes all personal time limits.'}</small
+        >
       {/if}
-      {#if forecast}<p class="forecast">
-          Forecast window ends: {reviewDeadline(forecast.end)}<br />Personal
-          limit: {reviewPersonalLimit(forecast)}<br /><strong
-            >Effective deadline: {reviewDeadline(
-              effectiveDeadline(forecast),
-            )}</strong
-          >{#if !forecast.firstJoin && forecast.personal !== null}<br />Personal
-            deadline is determined on first admission.{/if}
+      {#if currentLimits && (dialog === 'extend' || dialog === 'deadline')}
+        <table class="time-preview" aria-label="Time limits preview">
+          <thead
+            ><tr
+              ><th></th><th scope="col">Current</th>{#if forecast}<th
+                  scope="col">After</th
+                >{/if}</tr
+            ></thead
+          >
+          <tbody>
+            <tr
+              ><th scope="row">Room end</th><td
+                >{reviewDeadline(currentLimits.end)}</td
+              >{#if forecast}<td>{reviewDeadline(forecast.end)}</td>{/if}</tr
+            >
+            <tr
+              ><th scope="row">Personal limit</th><td
+                >{currentLimits.personal === null
+                  ? 'None'
+                  : reviewDuration(currentLimits.personal)}</td
+              >{#if forecast}<td
+                  >{forecast.personal === null
+                    ? 'None'
+                    : reviewDuration(forecast.personal)}</td
+                >{/if}</tr
+            >
+            <tr
+              ><th scope="row">Effective deadline</th><td
+                >{reviewDeadline(
+                  roomDetail?.summary.deadline_at ??
+                    effectiveDeadline(currentLimits),
+                )}</td
+              >{#if forecast}<td
+                  ><strong>{reviewDeadline(effectiveDeadline(forecast))}</strong
+                  ></td
+                >{/if}</tr
+            >
+          </tbody>
+        </table>
+        {#if !currentLimits.firstJoin && currentLimits.personal !== null}
+          <small>Personal time starts at first admission.</small>
+        {/if}
+      {/if}
+      {#if forecastError || formError}<p role="alert" class="danger">
+          {forecastError || formError}
         </p>{/if}
-      {#if formError}<p role="alert" class="danger">{formError}</p>{/if}
       <div class="dialog-actions">
         <button
           type="submit"
           disabled={blocked ||
+            !!forecastError ||
             (dialog === 'window' && beginMode === 'keep' && endMode === 'keep')}
           >Apply</button
         ><button type="button" onclick={() => (dialog = '')}>Cancel</button>
@@ -526,7 +590,7 @@
     title={roomID ? 'End room?' : 'End rooms?'}
     onClose={() => (dialog = '')}
   >
-    <p>
+    <p class="room-identity">
       {roomID
         ? rows[0]
           ? reviewRoomIdentity(rows[0])
@@ -633,10 +697,16 @@
     border-left: 1px solid var(--border);
   }
   .segments button[aria-pressed='true'] {
-    background: var(--soft);
-    color: var(--accent);
     opacity: 1;
     cursor: default;
+  }
+  .segments button:first-child[aria-pressed='true'] {
+    color: var(--live);
+    background: color-mix(in srgb, var(--live) 12%, var(--surface));
+  }
+  .segments button:last-child[aria-pressed='true'] {
+    color: var(--danger);
+    background: var(--danger-bg);
   }
   .danger {
     color: var(--danger, #b32a32);
@@ -658,11 +728,33 @@
     justify-self: start;
     color: var(--danger, #b32a32);
   }
-  .forecast {
+  .room-identity {
+    overflow-wrap: anywhere;
+  }
+  .scope {
     margin: 0;
     color: var(--muted);
     font-size: 13px;
-    line-height: 1.5;
+    font-weight: 600;
+  }
+  .time-preview {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .time-preview th,
+  .time-preview td {
+    padding: 6px 4px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+    border-bottom: 1px solid var(--border);
+  }
+  .time-preview th {
+    color: var(--muted);
+    font-weight: 600;
   }
   .time-form {
     display: grid;

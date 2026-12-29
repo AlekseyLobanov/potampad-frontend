@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   groupReviewAPI,
+  ReviewOrderExpiredError,
+  ReviewHistoryError,
   reviewRoomPatch,
   newReviewActionState,
   reviewToggleState,
@@ -18,6 +20,7 @@ import {
   type OperationItem,
 } from './group-management';
 import { parseRoute } from './route';
+import { ApiError } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -511,4 +514,77 @@ it('requests a bounded server page and preserves the stable order token', async 
       );
     }
   }
+});
+
+it('only treats invalid cursors from an existing overview order as recoverable order expiry', async () => {
+  vi.stubGlobal('location', { origin: 'https://potampad.test' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        { error: { code: 'invalid_cursor', message: 'invalid cut' } },
+        { status: 400, headers: { 'Retry-After': '3' } },
+      ),
+    ),
+  );
+  const signal = new AbortController().signal;
+  const api = groupReviewAPI('link', false);
+  const query = {
+    window: '15m',
+    sort: 'title' as const,
+    direction: 'asc' as const,
+    search: '',
+    filter: 'all',
+    limit: 50,
+  };
+  for (const existing of [{ order: 'order' }, { cursor: 'cursor' }]) {
+    await expect(
+      api.overview({ ...query, ...existing }, signal),
+    ).rejects.toBeInstanceOf(ReviewOrderExpiredError);
+  }
+  const firstPageError = await api
+    .overview(query, signal)
+    .catch((error: unknown) => error);
+  expect(firstPageError).toBeInstanceOf(ApiError);
+  expect(firstPageError).not.toBeInstanceOf(ReviewOrderExpiredError);
+  const historyError = await api
+    .analytics('room', 5, signal)
+    .catch((error: unknown) => error);
+  const reported = new ReviewHistoryError(historyError);
+  expect(reported).not.toBeInstanceOf(ReviewOrderExpiredError);
+  expect(reported).toBeInstanceOf(ReviewHistoryError);
+  expect(reported).toMatchObject({
+    status: 400,
+    code: 'invalid_cursor',
+    retryAfterMs: 3000,
+    message: 'Could not load room history: invalid cut',
+  });
+  const revoked = new ReviewHistoryError(
+    new ApiError(401, 'session_required', 'revoked'),
+  );
+  expect(revoked).toMatchObject({ status: 401, code: 'session_required' });
+  const missingHistory = new ReviewHistoryError(
+    new ApiError(404, 'room_not_found', 'Not found', 2000),
+  );
+  expect(missingHistory).toBeInstanceOf(ReviewHistoryError);
+  expect(missingHistory).toMatchObject({
+    status: 404,
+    code: 'room_not_found',
+    retryAfterMs: 2000,
+    message: 'Could not load room history: Not found',
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json(
+        { error: { code: 'invalid_cursor', message: 'denied' } },
+        { status: 401 },
+      ),
+    ),
+  );
+  const denied = await api
+    .overview({ ...query, order: 'order' }, signal)
+    .catch((error: unknown) => error);
+  expect(denied).not.toBeInstanceOf(ReviewOrderExpiredError);
+  expect(denied).toMatchObject({ status: 401, code: 'invalid_cursor' });
 });

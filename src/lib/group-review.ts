@@ -1,4 +1,4 @@
-import { request, jsonBody } from './api';
+import { ApiError, request, jsonBody } from './api';
 import type {
   ClassroomGroup,
   ClassroomPage,
@@ -15,6 +15,36 @@ import {
   type OperationItem,
 } from './group-management';
 import { CreationAttempt, localDateInput, utcInput, utcBefore } from './groups';
+
+/** Only an invalid cursor from an overview request that sent an existing order
+ * or cursor may trigger a first-page retry. History cursors are independent. */
+export class ReviewOrderExpiredError extends ApiError {
+  constructor(error: ApiError) {
+    super(
+      error.status,
+      error.code,
+      error.message,
+      error.retryAfterMs,
+      error.details,
+    );
+    this.name = 'ReviewOrderExpiredError';
+  }
+}
+
+/** A failed history request cannot establish that its room has disappeared. */
+export class ReviewHistoryError extends ApiError {
+  constructor(error: unknown) {
+    const apiError = error instanceof ApiError ? error : undefined;
+    super(
+      apiError?.status ?? 0,
+      apiError?.code ?? 'request_failed',
+      `Could not load room history: ${error instanceof Error ? error.message : 'Request failed'}`,
+      apiError?.retryAfterMs,
+      apiError?.details,
+    );
+    this.name = 'ReviewHistoryError';
+  }
+}
 
 export interface IntervalSummary {
   count: number;
@@ -341,7 +371,18 @@ export function groupReviewAPI(id: string, admin: boolean) {
               ...(query.cursor ? { cursor: query.cursor } : {}),
             },
       );
-      return request<GroupOverview>(`${base}/overview?${params}`, { signal });
+      return request<GroupOverview>(`${base}/overview?${params}`, {
+        signal,
+      }).catch((error: unknown) => {
+        if (
+          (params.has('order') || params.has('cursor')) &&
+          error instanceof ApiError &&
+          error.status === 400 &&
+          error.code === 'invalid_cursor'
+        )
+          throw new ReviewOrderExpiredError(error);
+        throw error;
+      });
     },
     detail: (id: string, signal: AbortSignal, window?: string) =>
       request<RoomDetail>(
