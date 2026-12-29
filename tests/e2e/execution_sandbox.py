@@ -4,6 +4,160 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 
+# Small independent programs exercise the Go runtime without interview fixtures.
+GO_CONTEXT = """
+package main
+import ("context"; "fmt"; "time")
+func main() {
+    ctx, cancel := context.WithCancel(context.Background())
+    cancel()
+    fmt.Println(ctx.Err())
+    fmt.Println(context.WithValue(context.Background(), "key", 17).Value("key"))
+    expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+    defer stop()
+    fmt.Println(expired.Err())
+}
+"""
+
+GO_SELECT = """
+package main
+import ("fmt"; "time")
+func main() {
+    ready := make(chan int, 1)
+    ready <- 42
+    value := -1
+    select { case value = <-ready: default: panic("not ready") }
+    fmt.Println(value)
+    later := make(chan int)
+    go func() { later <- 9 }()
+    var ok bool
+    select {
+    case value, ok = <-later: // Empty receive assignment.
+    case <-time.After(time.Second): panic("timeout")
+    }
+    fmt.Println(value, ok)
+    close(later)
+    select { case value, ok = <-later: ; }
+    fmt.Println(value, ok)
+    ready <- 5
+    ü := 0
+    potampadReceive0 := 8
+    Outer: for i := 0; i < 1; i++ {
+        select {
+        case <-time.After(0):
+            select { case ü /* comment */ = <-ready: default: }
+            break Outer
+        }
+    }
+    fmt.Println(ü, potampadReceive0)
+    select { case <-ready: default: }
+    ready <- 3
+    var never chan int
+    select { case value = <-ready: case ü = <-never: }
+    fmt.Println(value + ü)
+    ready <- 13
+    select { case value = <-ready: fmt.Println(value) }
+    fmt.Println(value)
+}
+"""
+
+GO_PACKAGES = r"""
+package main
+import (
+    "crypto/sha256"; "encoding/base32"; "encoding/binary"; "encoding/csv"
+    "encoding/xml"; "fmt"; "hash/adler32"; "hash/crc64"; "hash/fnv"
+    "html"; "index/suffixarray"; "math/cmplx"; "net/netip"; "net/url"
+    "path"; "regexp/syntax"; "strings"; "text/scanner"; "text/tabwriter"; "unicode/utf16"
+)
+func main() {
+    fmt.Printf("%x\n", sha256.Sum256([]byte("")))
+    fmt.Println(base32.StdEncoding.EncodeToString([]byte("f")))
+    fmt.Println(binary.BigEndian.Uint16([]byte{1, 2}))
+    fmt.Println(csv.NewReader(strings.NewReader("x,y")).Read())
+    data, err := xml.Marshal(23); fmt.Println(string(data), err)
+    fmt.Println(adler32.Checksum(nil), crc64.Checksum(nil, crc64.MakeTable(crc64.ECMA)), fnv.New32().Sum32())
+    fmt.Println(html.EscapeString("&"), suffixarray.New([]byte("aba")).Lookup([]byte("b"), 1), cmplx.Abs(6+8i))
+    fmt.Println(netip.ParseAddr("127.0.0.1"))
+    fmt.Println(url.QueryEscape("x y"), path.Join("a", "b"))
+    fmt.Println(syntax.Parse("[ab]", syntax.Perl))
+    var s scanner.Scanner; s.Init(strings.NewReader("word")); s.Scan(); fmt.Println(s.TokenText())
+    var w strings.Builder; t := tabwriter.NewWriter(&w, 0, 1, 1, ' ', 0); fmt.Fprintln(t, "x\ty"); t.Flush(); fmt.Print(w.String())
+    fmt.Println(utf16.Encode([]rune("😀")))
+}
+"""
+
+GO_LEGACY_PACKAGES = """
+package main
+import (
+    "bufio"; "bytes"; "container/list"; "container/ring"; "encoding"; "encoding/base64"
+    "encoding/hex"; "encoding/json"; "errors"; "fmt"; "hash"; "hash/crc32"; "io"
+    "maps"; "math"; "math/big"; "math/bits"; "math/rand"; "regexp"; "slices"
+    "sort"; "strconv"; "strings"; "sync"; "sync/atomic"; "unicode"; "unicode/utf8"
+)
+func main() {
+    reader := bufio.NewReader(bytes.NewBufferString("ok")); b, _ := io.ReadAll(reader); fmt.Println(string(b))
+    l := list.New(); l.PushBack(3); fmt.Println(l.Len(), ring.New(2).Len())
+    var e encoding.TextMarshaler; fmt.Println(e == nil, base64.StdEncoding.EncodeToString(b), hex.EncodeToString(b))
+    data, _ := json.Marshal(7); fmt.Println(string(data), errors.New("test"))
+    var h hash.Hash32 = crc32.NewIEEE(); fmt.Println(h.Sum32())
+    fmt.Println(math.Abs(-3), big.NewInt(9).String(), bits.OnesCount(7), rand.New(rand.NewSource(1)).Intn(1))
+    entries := map[string]int{"a":1}; maps.DeleteFunc(entries, func(k string, v int) bool { return v == 1 }); fmt.Println(len(entries))
+    fmt.Println(regexp.MustCompile("a+").MatchString("aaa"), slices.Contains([]int{1,2}, 2))
+    numbers := []int{3,1}; sort.Ints(numbers); fmt.Println(numbers, strconv.Itoa(2), strings.ToUpper("a"))
+    var m sync.Mutex; m.Lock(); m.Unlock(); var n int32; fmt.Println(atomic.AddInt32(&n, 2))
+    fmt.Println(unicode.IsLetter('a'), utf8.RuneCountInString("é"))
+}
+"""
+
+GO_HEAP = """
+package main
+import ("container/heap"; "fmt"; "cmp")
+type Queue []int
+func (q Queue) Len() int { return len(q) }
+func (q Queue) Less(i,j int) bool { return q[i]<q[j] }
+func (q Queue) Swap(i,j int) { q[i],q[j]=q[j],q[i] }
+func (q *Queue) Push(x interface{}) { *q=append(*q,x.(int)) }
+func (q *Queue) Pop() interface{} { a:=*q; x:=a[len(a)-1]; *q=a[:len(a)-1]; return x }
+func main() { q:=&Queue{4,2}; heap.Init(q); heap.Push(q,1); fmt.Println(heap.Pop(q),cmp.Compare(2,3)) }
+"""
+
+GO_SCANNER_ERROR = r'''package main
+import ("fmt"; "strings"; "text/scanner")
+func main() { var s scanner.Scanner; s.Init(strings.NewReader("\"oops")); s.Scan(); fmt.Println(s.ErrorCount) }
+'''
+
+
+def check_go_runtime(execute):
+    cases = (
+        (GO_CONTEXT, "context canceled\n17\ncontext deadline exceeded\n", ""),
+        (GO_SELECT, "42\n9 true\n0 false\n5 8\n8\n13\n13\n", ""),
+        (GO_PACKAGES, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n"
+         "MY======\n258\n[x y] <nil>\n<int>23</int> <nil>\n1 0 2166136261\n"
+         "&amp; [1] 10\n127.0.0.1 <nil>\nx+y a/b\n[ab] <nil>\nword\nx y\n[55357 56832]\n", ""),
+        (GO_LEGACY_PACKAGES, "ok\n1 2\ntrue b2s= 6f6b\n7 test\n0\n3 9 3 0\n0\ntrue true\n[1 3] 2 A\n2\ntrue 1\n", ""),
+        (GO_HEAP, "1 -1\n", ""),
+        (GO_SCANNER_ERROR, "1\n", "<input>:1:1: literal not terminated\n"),
+    )
+    for source, stdout, stderr in cases:
+        result = execute(source)
+        assert (result["status"], result["stdout"], result["stderr"]) == ("completed", stdout, stderr), result
+    unsupported = ("net", "net/http", "os", "os/exec", "syscall", "syscall/js", "unsafe", "plugin", "io/ioutil", "path/filepath")
+    for package in unsupported:
+        source = f'package main\nimport ("net/url"; _ `{package}`)\nfunc main() {{}}'
+        result = execute(source)
+        assert result["status"] == "error" and not result["stdout"], result
+        assert f'main.go:2:22: package "{package}" is unavailable in PotamPad Go (Yaegi)' in result["stderr"], result
+    for alias in ("httpAlias", "."):
+        result = execute(f'package main\nimport {alias} "net/http"\nfunc main() {{}}')
+        assert result["status"] == "error" and 'package "net/http" is unavailable' in result["stderr"], result
+    source = 'package main; import "fmt"; func main(){ch:=make(chan int); v:=0; select{case v = <-ch: default:}; fmt.Println(v, missing)}'
+    result = execute(source)
+    assert result["status"] == "error" and f'1:{source.index("missing") + 1}: undefined: missing' in result["stderr"], result
+    # A new worker remains usable after both a rejected import and a Go error.
+    result = execute('package main; import "fmt"; func main(){fmt.Println("clean")}')
+    assert result["status"] == "completed" and result["stdout"] == "clean\n" and not result["stderr"], result
+
+
 def test_isolation():
     base = os.environ.get("BASE_URL", "http://127.0.0.1:5173").rstrip("/")
     with sync_playwright() as playwright:
@@ -45,6 +199,12 @@ func main() {
         for source in (go, 'package main; import "syscall/js"; func main() { js.Global() }'):
             denied = page.evaluate("source => window.runSandbox('go', source)", source)
             assert denied["status"] == "error", denied
+        check_go_runtime(lambda source: page.evaluate("source => window.runSandbox('go', source)", source))
+        capped = page.evaluate("""source => window.runSandbox('go', source, {maxOutputBytes: 128})""",
+                               GO_SCANNER_ERROR.replace('s.Scan()', 's.Filename = strings.Repeat("x", 256); s.Scan()'))
+        assert capped["status"] == "output_limit" and len(capped["stderr"]) <= 128, capped
+        hanging_go = page.evaluate("""() => window.runSandbox('go', 'package main; func main(){for{}}', {executionTimeoutMs: 250})""")
+        assert hanging_go["status"] == "timed_out", hanging_go
         location = urlsplit(base)
         network = f"""
 try:
@@ -179,9 +339,7 @@ except (OSError, ImportError, NotImplementedError):
             else:
                 result = execute(go, check_frame=True)
                 assert result["status"] == "completed" and result["stdout"] == "Hello Go\n", result
-                for package in ("os", "net", "syscall/js"):
-                    result = execute(f'package main; import _ "{package}"; func main() {{}}')
-                    assert result["status"] == "error" and package in result["stderr"], result
+                check_go_runtime(execute)
             assert all(url.startswith((base + "/", "blob:null/")) for url in requests), requests
             assert page.url == f"{base}/r/{alias}"
             print(f"embedded isolation OK: {language}", flush=True)

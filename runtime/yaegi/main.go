@@ -3,10 +3,8 @@ package main
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
+	"path"
 	"strings"
 	"syscall/js"
 
@@ -26,41 +24,15 @@ func (o output) Write(p []byte) (int, error) {
 func interpreter(stdout, stderr io.Writer) (*interp.Interpreter, error) {
 	engine := interp.New(interp.Options{Stdin: strings.NewReader(""), Stdout: stdout, Stderr: stderr})
 	symbols := make(interp.Exports)
-	allowed := []string{
-		"bufio", "bytes", "cmp", "container/heap", "container/list", "container/ring",
-		"encoding", "encoding/base64", "encoding/hex", "encoding/json",
-		"errors", "fmt", "hash", "hash/crc32", "io", "maps", "math", "math/big",
-		"math/bits", "math/rand", "regexp", "slices", "sort", "strconv",
-		"strings", "sync", "sync/atomic", "time", "unicode", "unicode/utf8",
-	}
-	for _, path := range allowed {
-		_, name, found := strings.Cut(path, "/")
-		if !found {
-			name = path
+	for _, importPath := range allowedPackages {
+		key := importPath + "/" + path.Base(importPath)
+		pkg, ok := stdlib.Symbols[key]
+		if !ok {
+			return nil, fmt.Errorf("missing Yaegi standard library package %q", importPath)
 		}
-		key := path + "/" + name
-		if pkg, ok := stdlib.Symbols[key]; ok {
-			symbols[key] = pkg
-		}
+		symbols[key] = pkg
 	}
 	return engine, engine.Use(symbols)
-}
-
-func validateSource(source string) error {
-	file, err := parser.ParseFile(token.NewFileSet(), "main.go", source, 0)
-	if err != nil {
-		return err
-	}
-	if file.Name.Name == "main" {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Name.Name == "main" && fn.Recv == nil &&
-				fn.Type.TypeParams.NumFields() == 0 && fn.Type.Params.NumFields() == 0 && fn.Type.Results.NumFields() == 0 {
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("expected package main with func main()")
 }
 
 func main() {
@@ -71,7 +43,8 @@ func main() {
 		}
 		run := js.FuncOf(func(_ js.Value, args []js.Value) any {
 			source := args[0].String()
-			if err := validateSource(source); err != nil {
+			source, err := validateSource(source)
+			if err != nil {
 				return err.Error()
 			}
 			if _, err := engine.Eval(source); err != nil {
