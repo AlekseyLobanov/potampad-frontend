@@ -8,6 +8,13 @@ import type {
 import type { RoomDocument } from './contracts';
 import type { TimelineData } from './history/timeline';
 import type { ReviewData, ReviewPage, HistoryRun } from './history/model';
+import {
+  OperationPages,
+  type GroupAction,
+  type Operation,
+  type OperationItem,
+} from './group-management';
+import { CreationAttempt, localDateInput, utcInput } from './groups';
 
 export interface IntervalSummary {
   count: number;
@@ -15,10 +22,17 @@ export interface IntervalSummary {
   max_ms: number;
   current_ms: number;
   incomplete: boolean;
+  rate_per_10m: number | null;
+  fraction: number | null;
 }
 export interface GroupReviewRow {
   room_id: string;
   title: string;
+  notes: string;
+  admission_locked: boolean;
+  execution_enabled: boolean;
+  execution_available: boolean;
+  reviewer_can_toggle_execution: boolean;
   alias: string;
   status: string;
   first_join_at: string | null;
@@ -36,6 +50,7 @@ export interface GroupReviewRow {
   context_quality: string;
   hidden: IntervalSummary;
   unfocused: IntervalSummary;
+  outside_focus: IntervalSummary;
   disconnected: IntervalSummary;
   edits: (TimelineData['edits'][number] & {
     runs?: number;
@@ -43,6 +58,123 @@ export interface GroupReviewRow {
     unfocused?: boolean;
     disconnected?: boolean;
   })[];
+}
+export interface ReviewActionState {
+  busy: boolean;
+  settled: boolean;
+  operationId?: string;
+  operation?: Operation;
+  attempt?: CreationAttempt<GroupAction, { operation_id: string }>;
+  pendingInput?: GroupAction;
+  error?: string;
+  errorPhase?: 'submit' | 'status';
+  issues: OperationItem[];
+  labels: Record<string, string>;
+}
+export function newReviewActionState(): ReviewActionState {
+  return { busy: false, settled: true, issues: [], labels: {} };
+}
+export type ToggleState = 'on' | 'off' | 'mixed' | 'unavailable';
+export function reviewToggleState(values: boolean[]): ToggleState {
+  if (!values.length) return 'unavailable';
+  if (values.every(Boolean)) return 'on';
+  if (values.every((value) => !value)) return 'off';
+  return 'mixed';
+}
+export function reviewActionIssues(operation: Operation): OperationItem[] {
+  return operation.items.filter(
+    (item) =>
+      item.code === 'capped_by_window' ||
+      (item.status !== 'succeeded' &&
+        !(item.status === 'skipped' && item.code === 'closed')),
+  );
+}
+export function reviewActionReason(item: OperationItem): string {
+  const reasons: Record<string, string> = {
+    no_time_limit: 'No existing time limit',
+    capped_by_window: 'Existing window caps the deadline',
+    execution_unavailable: 'Code execution is unavailable or restricted',
+    out_of_scope: 'Room is no longer in this group',
+    deleted: 'Room was deleted',
+    version_conflict: 'Room changed during the operation',
+    begin_locked: 'The room has already started',
+    invalid_time: 'The time or deadline is invalid',
+    invalid_action: 'This action is invalid for the room',
+    authorization_revoked: 'Review access was revoked',
+    group_unavailable: 'Group is unavailable',
+  };
+  return (
+    reasons[item.code ?? ''] ??
+    (item.status === 'stopped'
+      ? 'Operation stopped'
+      : item.status === 'skipped'
+        ? 'Room was skipped'
+        : 'Could not apply the action')
+  );
+}
+export async function submitReviewOperation(
+  state: ReviewActionState,
+  start: (
+    input: GroupAction,
+    key: string,
+    signal: AbortSignal,
+  ) => Promise<{ operation_id: string }>,
+  signal: AbortSignal,
+  input: GroupAction,
+  labels: Record<string, string>,
+  roomID: string | undefined,
+  retry = false,
+) {
+  if (!retry) {
+    state.pendingInput = roomID ? { ...input, room_id: roomID } : input;
+    state.labels = labels;
+    state.operationId = undefined;
+    state.operation = undefined;
+    state.issues = [];
+  }
+  state.error = undefined;
+  state.errorPhase = undefined;
+  state.busy = true;
+  state.settled = false;
+  try {
+    state.attempt ??= new CreationAttempt(start, signal);
+    const accepted = await state.attempt.submit(state.pendingInput!);
+    state.attempt.reset();
+    state.operationId = accepted.operation_id;
+  } catch (error) {
+    state.settled = true;
+    throw error;
+  } finally {
+    state.busy = false;
+  }
+}
+
+export async function readReviewOperation(
+  pages: OperationPages,
+  operationId: string,
+  current: () => boolean,
+  continuePaging: () => boolean,
+  includeCapped = false,
+): Promise<{ operation: Operation; issues?: OperationItem[] } | undefined> {
+  await pages.refresh(operationId);
+  if (!current() || !pages.value) return;
+  const operation = pages.value;
+  if (!['completed', 'failed'].includes(operation.state)) return { operation };
+  const counters = operation.counters;
+  if (
+    !includeCapped &&
+    !counters.skipped &&
+    !counters.conflict &&
+    !counters.stopped &&
+    operation.state !== 'failed'
+  )
+    return { operation, issues: [] };
+  while (pages.value.next_cursor) {
+    if (!current() || !continuePaging()) return;
+    await pages.more(operationId);
+    if (!current() || !pages.value) return;
+  }
+  return { operation: pages.value, issues: reviewActionIssues(pages.value) };
 }
 export interface GroupContextAggregate {
   rooms: number;
@@ -87,10 +219,70 @@ export interface RoomDetail {
   can_close: boolean;
 }
 
+export function reviewRoomPatch(
+  old: ManagedRoom,
+  draft: {
+    title: string;
+    notes: string;
+    begin: string;
+    end: string;
+    limit?: number;
+    seats?: number;
+  },
+  metadata: boolean,
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = { expected_version: old.version };
+  if (metadata) {
+    if (draft.title !== old.title) patch.title = draft.title;
+    if (draft.notes !== old.notes) patch.notes = draft.notes;
+    return patch;
+  }
+  if (draft.begin !== localDateInput(old.begin_at))
+    patch.begin_at = utcInput(draft.begin);
+  if (draft.end !== localDateInput(old.end_at))
+    patch.end_at = utcInput(draft.end);
+  const ms = draft.limit === undefined ? null : draft.limit * 60000;
+  if (ms !== null && (!Number.isSafeInteger(ms) || ms <= 0 || ms > 31536000000))
+    throw new Error('Enter a positive personal limit of at most 365 days.');
+  if (ms !== old.time_limit_ms) patch.time_limit_ms = ms;
+  const max = draft.seats ?? null;
+  const allowed = Number(old.effective_policy.max_participants);
+  if (
+    max !== null &&
+    (!Number.isSafeInteger(max) ||
+      max < 1 ||
+      (Number.isFinite(allowed) && max > allowed))
+  )
+    throw new Error(
+      Number.isFinite(allowed)
+        ? `Maximum users must be an integer from 1 to ${allowed}.`
+        : 'Maximum users must be a positive integer.',
+    );
+  if (max !== old.max_users) patch.max_users = max;
+  return patch;
+}
+
 export function groupReviewAPI(id: string, admin: boolean) {
   const base = admin ? `/admin/groups/${id}` : `/group-review/${id}`;
+  const actions = admin ? `${base}/review-actions` : `${base}/actions`;
   const room = (id: string) => `${base}/rooms/${id}`;
   return {
+    startAction: (input: GroupAction, key: string, signal: AbortSignal) =>
+      request<{ operation_id: string }>(actions, {
+        method: 'POST',
+        signal,
+        ...jsonBody(input),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      }),
+    readOperation: (
+      id: string,
+      cursor: string | undefined,
+      signal: AbortSignal,
+    ) =>
+      request<Operation>(
+        `${actions}/${encodeURIComponent(id)}?${new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) })}`,
+        { signal },
+      ),
     exchange: (key: string, signal: AbortSignal) =>
       request(`${base}/session`, {
         method: 'POST',

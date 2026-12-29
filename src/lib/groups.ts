@@ -15,7 +15,16 @@ export interface CreationPolicy {
 }
 /** In-memory action state owned by the current administration page session. */
 export interface GroupActionState {
-  action: 'close' | 'extend' | 'extend_both' | 'window';
+  action:
+    | 'close'
+    | 'extend'
+    | 'extend_both'
+    | 'window'
+    | 'deadline'
+    | 'execution_enable'
+    | 'execution_disable'
+    | 'admission_enable'
+    | 'admission_disable';
   minutes: string;
   begin: string;
   end: string;

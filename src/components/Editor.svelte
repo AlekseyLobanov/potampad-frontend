@@ -43,6 +43,7 @@
     onExamStateChanged,
     onDurableEvent,
     onPeers,
+    highlightedParticipant,
     connect,
     canEdit = false,
   }: {
@@ -58,6 +59,7 @@
     onExamStateChanged?: () => void;
     onDurableEvent: (event: DurableEvent) => void;
     onPeers: (entries: PresenceEntry[], online: number) => void;
+    highlightedParticipant?: string;
     connect: boolean;
     canEdit?: boolean;
   } = $props();
@@ -65,6 +67,8 @@
   let host: HTMLDivElement;
   let liveController: SyncController | undefined;
   let closeLive: (() => void) | undefined;
+  let refreshPeers = $state.raw<() => void>();
+  let locatePeer: ((participantID: string) => void) | undefined;
   let view = $state.raw<EditorView>();
   const access = new Compartment();
   const keyboardHelpID = $props.id();
@@ -158,12 +162,17 @@
           snapshot.client_id,
           now,
           policy.cursor_idle_timeout_ms,
+          highlightedParticipant,
         );
         clearTimeout(cursorTimer);
         if (Number.isFinite(delay))
           cursorTimer = setTimeout(renderPeers, Math.min(2_147_483_647, delay));
         editor.dispatch({
-          effects: presenceEffect(remote, editor.state.doc.length),
+          effects: presenceEffect(
+            remote,
+            editor.state.doc.length,
+            highlightedParticipant,
+          ),
         });
         onPeers(visible, roster.online(now));
       });
@@ -186,7 +195,7 @@
         presence_seq: ++seq,
         revision: getSyncedVersion(state),
         cursor_idle_ms: Math.min(
-          policy.cursor_idle_timeout_ms,
+          Number.MAX_SAFE_INTEGER,
           Math.max(0, Math.floor(performance.now() - lastCursorActivity)),
         ),
       });
@@ -328,6 +337,21 @@
       ]),
     });
     view = editor;
+    refreshPeers = renderPeers;
+    locatePeer = (participantID) => {
+      if (lifetime.signal.aborted) return;
+      const now = performance.now();
+      const position = roster.cursorPosition(
+        roster.visible(sendableUpdates(editor.state), now),
+        participantID,
+        snapshot.client_id,
+        editor.state.doc.length,
+      );
+      if (position === undefined) return;
+      editor.dispatch({
+        effects: EditorView.scrollIntoView(position, { y: 'center' }),
+      });
+    };
     onSummary(editorSummary(editor.state));
     if (connect) {
       controller = new SyncController({
@@ -462,6 +486,8 @@
       clearTimeout(cursorTimer);
       if (authorRetry !== undefined) clearTimeout(authorRetry);
       closeLive = undefined;
+      refreshPeers = undefined;
+      locatePeer = undefined;
       controller?.dispose();
       if (liveController === controller) liveController = undefined;
       selector.dispose();
@@ -482,6 +508,15 @@
       ],
     });
   });
+
+  $effect(() => {
+    highlightedParticipant;
+    refreshPeers?.();
+  });
+
+  export function goToParticipant(participantID: string) {
+    locatePeer?.(participantID);
+  }
 
   export function close() {
     closeLive?.();

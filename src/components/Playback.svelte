@@ -65,7 +65,7 @@
   });
   onDestroy(pause);
 
-  async function next(from: PlaybackPoint, key: number) {
+  async function next(from: PlaybackPoint, key: number, started: number) {
     const following = () =>
       sequence.points.find(
         (point) =>
@@ -88,19 +88,23 @@
       speed,
       skipPauses ? 3000 : Infinity,
     );
+    // Fetching and rendering a frame consume part of its recorded interval.
+    // Account for that work without skipping any intermediate revisions.
+    const remaining = Math.max(0, gap - (performance.now() - started));
     timer = setTimeout(() => {
       timer = undefined;
       void render({ atMs, revision: targetRevision }, key);
-    }, gap);
+    }, remaining);
   }
 
   async function render(point: PlaybackPoint, key: number) {
+    const started = performance.now();
     loading = true;
     const shown = await select(point.revision);
     await tick();
     if (key !== run) return;
     loading = false;
-    if (shown) await next(point, key);
+    if (shown) await next(point, key, started);
     else pause();
   }
 
@@ -159,7 +163,7 @@
         >{playing ? 'Pause' : 'Play'}</button
       >
       <select aria-label="Playback speed" bind:value={speed}>
-        {#each [0.5, 1, 2, 4] as rate (rate)}<option value={rate}
+        {#each [0.5, 1, 2, 4, 8, 16] as rate (rate)}<option value={rate}
             >{rate}×</option
           >{/each}
       </select>

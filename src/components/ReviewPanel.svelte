@@ -1112,14 +1112,12 @@
         onclick={() => void load('more')}>Load more</button
       >{/if}
     {#if revision !== undefined && showDiff}
-      {#key `${revision}:${currentGroup?.first_revision}:${atFinal ? finalEvent : page?.through_event_seq}`}
-        <Diff
-          {alias}
-          {revision}
-          firstRevision={currentGroup?.first_revision}
-          through={atFinal ? finalEvent : page?.through_event_seq}
-        />
-      {/key}
+      <Diff
+        {alias}
+        {revision}
+        firstRevision={currentGroup?.first_revision}
+        through={atFinal ? finalEvent : page?.through_event_seq}
+      />
     {/if}
   </div>
   {#if noteDraft}

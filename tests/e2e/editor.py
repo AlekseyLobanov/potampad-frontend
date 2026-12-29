@@ -3,9 +3,50 @@
 import base64
 from uuid import uuid4
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError, expect, sync_playwright
 
 from river import need, wait_synced
+
+
+def create_response(page, base, button):
+    # A refused challenge prevents the room request altogether. Observe the
+    # first failed step instead of waiting for a request that cannot occur.
+    page_errors = []
+    requests = []
+
+    def record_request(request):
+        if request.method == "POST":
+            requests.append("challenge" if request.url == f"{base}/api/v1/protection/challenge"
+                            else "rooms" if request.url == f"{base}/api/v1/rooms" else "other")
+
+    def record_error(_error):
+        page_errors.append(True)
+
+    page.on("request", record_request)
+    page.on("pageerror", record_error)
+    try:
+        expect(button).to_be_enabled()
+        with page.expect_response(lambda response: response.request.method == "POST" and (
+            response.url == f"{base}/api/v1/rooms" or
+            (response.url == f"{base}/api/v1/protection/challenge" and not response.ok)
+        )) as reply:
+            button.click()
+        response = reply.value
+    except TimeoutError:
+        raise AssertionError(f"Room creation response missing: POST steps={requests}, page errors={len(page_errors)}") from None
+    finally:
+        page.remove_listener("request", record_request)
+        page.remove_listener("pageerror", record_error)
+    step = "challenge" if response.url.endswith("/challenge") else "room creation"
+    if response.status != 201 or step != "room creation":
+        try:
+            code = response.json().get("error", {}).get("code")
+        except (ValueError, AttributeError):
+            code = None
+        if code not in ("invalid_request", "forbidden", "rate_limited", "proof_required", "invalid_proof", "session_required"):
+            code = "unknown"
+        raise AssertionError(f"{step}: HTTP {response.status}, code={code}")
+    return response
 
 
 def create_suggested_room(page, base):
@@ -19,11 +60,9 @@ def create_suggested_room(page, base):
     page.get_by_label("Display name", exact=True).fill("Alex")
     create = page.get_by_role("button", name="Create room", exact=True)
     expect(create).to_be_enabled()
-    with page.expect_response(lambda response: response.url == f"{base}/api/v1/rooms") as created:
-        create.click()
-    assert created.value.status == 201
-    assert created.value.request.post_data_json["alias"] == alias
-    assert created.value.json()["room"]["alias"] == alias
+    created = create_response(page, base, create)
+    assert created.request.post_data_json["alias"] == alias
+    assert created.json()["room"]["alias"] == alias
     page.get_by_role("dialog", name="Room created").get_by_role("button", name="Done").click()
     expect(page).to_have_url(f"{base}/r/{alias}")
     wait_synced(page, "")
@@ -40,11 +79,9 @@ def create_room_without_suggestion(page, base):
     page.goto(base)
     expect(page.get_by_label("Room alias", exact=True)).to_have_value("")
     page.get_by_label("Display name", exact=True).fill("Alex")
-    with page.expect_response(lambda response: response.url == f"{base}/api/v1/rooms") as created:
-        page.get_by_role("button", name="Create room", exact=True).click()
-    assert created.value.status == 201
-    assert "alias" not in created.value.request.post_data_json
-    alias = created.value.json()["room"]["alias"]
+    created = create_response(page, base, page.get_by_role("button", name="Create room", exact=True))
+    assert "alias" not in created.request.post_data_json
+    alias = created.json()["room"]["alias"]
     page.get_by_role("dialog", name="Room created").get_by_role("button", name="Done").click()
     expect(page).to_have_url(f"{base}/r/{alias}")
 
@@ -236,12 +273,16 @@ def check_cursor_idle(browser, base):
         create_suggested_room(owner, base)
         guest.goto(owner.url)
         guest.get_by_label("Display name", exact=True).fill("Sam")
+        endpoint = owner.url.replace("/r/", "/api/v1/rooms/")
         with guest.expect_response(
-            lambda response: response.url == owner.url.replace("/r/", "/api/v1/rooms/") + "/clients"
-            and response.request.method == "POST"
-            and response.ok
+            lambda response: response.request.method == "POST" and (
+                response.url == endpoint + "/clients" or
+                (response.url == endpoint + "/join" and not response.ok)
+            )
         ) as registration:
             guest.get_by_role("button", name="Join room", exact=True).click()
+        step = "Join" if registration.value.url.endswith("/join") else "Client registration"
+        assert registration.value.url == endpoint + "/clients" and registration.value.status == 201, f"{step}: HTTP {registration.value.status}"
         wait_synced(guest, "")
         settings = registration.value.json()["settings"]["presence"]
         editor = guest.get_by_label("Code editor")
@@ -254,11 +295,64 @@ def check_cursor_idle(browser, base):
         owner.clock.fast_forward(settings["cursor_idle_timeout_ms"] + 100)
         expect(caret).to_have_count(0)
         expect(owner.get_by_text("2 online", exact=True)).to_be_visible()
+        avatar = owner.get_by_role("button", name="Go to cursor of Sam")
+        expect(avatar.locator("..")).to_have_attribute("title", "Sam")
+        avatar.hover()
+        expect(caret).to_have_class("remote-caret remote-caret-highlighted")
+        expect(caret).to_have_attribute("data-label", "Sam")
+        owner.mouse.move(10, 100)
+        expect(caret).to_have_count(0)
         owner.get_by_label("Code editor").fill("cursor test, peer edit")
         wait_synced(guest, "cursor test, peer edit")
         expect(caret).to_have_count(0)
         editor.press("Home")
         expect(caret).to_have_count(1)
+
+        # The target is beyond the observer's rendered viewport. Scrolling
+        # must preserve the observer's selection and reveal the idle target.
+        text = "\n".join(f"# line {index}" for index in range(1, 151))
+        editor.fill(text)
+        editor.press("Control+End")
+        expect(owner.get_by_text("150 lines", exact=False)).to_be_visible()
+        local_editor = owner.get_by_label("Code editor")
+        local_editor.press("Control+Home")
+        local_editor.press("Shift+ArrowRight")
+        expect(owner.get_by_text("Ln 1, Col 2", exact=True)).to_be_visible()
+        guest.clock.fast_forward(settings["cursor_idle_timeout_ms"] + 100)
+        owner.clock.fast_forward(settings["cursor_idle_timeout_ms"] + 100)
+        expect(caret).to_have_count(0)
+        avatar.click()
+        expect(caret).to_be_in_viewport()
+        expect(caret).to_have_class("remote-caret remote-caret-highlighted")
+        expect(owner.get_by_text("Ln 1, Col 2", exact=True)).to_be_visible()
+        owner.mouse.move(10, 100)
+        expect(caret).to_have_count(0)
+
+        # Keyboard activation also reveals and navigates to the target.
+        local_editor.press("Control+Home")
+        avatar.focus()
+        expect(avatar).to_be_focused()
+        avatar.press("Enter")
+        expect(caret).to_be_in_viewport()
+        expect(owner.get_by_text("Ln 1, Col 1", exact=True)).to_be_visible()
+
+        with browser.new_context() as another:
+            other = another.new_page()
+            other.goto(owner.url)
+            other.get_by_label("Display name", exact=True).fill("Casey")
+            other.get_by_role("button", name="Join room", exact=True).click()
+            casey = owner.get_by_role("button", name="Go to cursor of Casey")
+            expect(casey).to_be_visible()
+            local_editor.press("Control+Home")
+            casey.hover()
+            expect(owner.locator('.remote-caret-highlighted[data-label="Casey"]')).to_be_visible()
+            avatar.focus()
+            avatar.press("Enter")
+            expect(owner.locator('.remote-caret-highlighted[data-label="Sam"]')).to_be_in_viewport()
+            expect(owner.locator('.remote-caret-highlighted[data-label="Casey"]')).to_have_count(0)
+            casey.click()
+            expect(owner.locator('.remote-caret-highlighted[data-label="Casey"]')).to_be_in_viewport()
+            expect(owner.locator('.remote-caret-highlighted[data-label="Sam"]')).to_have_count(0)
 
 
 if __name__ == "__main__":

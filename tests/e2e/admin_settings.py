@@ -57,8 +57,12 @@ with sync_playwright() as pw:
     expect(metrics).to_contain_text('Configured on the server. Restart required to apply changes.')
     expect(metrics.locator('input, select, button')).to_have_count(0)
     save = admin.get_by_role('button',name=re.compile(r'^Save (changes|settings)'))
+    nav.get_by_role('button',name='History and analytics',exact=True).click()
+    expect(admin.get_by_label('Track tab visibility and connection loss',exact=True)).not_to_be_checked()
     nav.get_by_role('button',name='Protection',exact=True).click()
     verification = admin.get_by_label('Require verification to create rooms',exact=True)
+    expect(verification).not_to_be_checked()
+    expect(admin.get_by_label('Require verification to export history',exact=True)).not_to_be_checked()
     if admin.evaluate('isSecureContext'):
         verification.check()
         with admin.expect_response(lambda response: response.url.endswith('/admin/settings') and response.request.method == 'PATCH') as rejected:

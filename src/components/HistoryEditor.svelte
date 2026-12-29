@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Compartment, EditorState } from '@codemirror/state';
+  import { Compartment, EditorState, Transaction } from '@codemirror/state';
   import { EditorView } from '@codemirror/view';
   import { basicSetup } from 'codemirror';
+  import { historicalChange } from '../lib/history/playback';
   import type { RoomDocument } from '../lib/contracts';
   import { loadLanguage, riverHighlighting } from '../lib/editor/languages';
   import {
@@ -14,11 +15,18 @@
   let {
     document,
     preferences,
-  }: { document: RoomDocument; preferences: LocalEditorSettings } = $props();
+    busy,
+  }: {
+    document: RoomDocument;
+    preferences: LocalEditorSettings;
+    busy: boolean;
+  } = $props();
   let host: HTMLDivElement;
   let editor = $state.raw<EditorView>();
   const language = new Compartment();
   const display = new Compartment();
+  const syntax = $derived(document.language);
+  const text = $derived(document.text.replace(/\r\n?/g, '\n'));
 
   onMount(() => {
     const view = new EditorView({
@@ -33,6 +41,7 @@
           display.of([]),
           EditorState.readOnly.of(true),
           EditorView.editable.of(false),
+          EditorView.theme({ '.cm-cursor': { display: 'block' } }),
           EditorView.contentAttributes.of({
             'aria-label': 'Historical code',
             tabindex: '0',
@@ -41,17 +50,39 @@
       }),
     });
     editor = view;
-    let mounted = true;
-    void loadLanguage(document.language)
+    return () => view.destroy();
+  });
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    const id = syntax;
+    let current = true;
+    void loadLanguage(id)
       .then((extension) => {
-        if (mounted)
+        if (current)
           view.dispatch({ effects: language.reconfigure(extension) });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (current) view.dispatch({ effects: language.reconfigure([]) });
+      });
     return () => {
-      mounted = false;
-      view.destroy();
+      current = false;
     };
+  });
+
+  $effect(() => {
+    const view = editor;
+    if (!view) return;
+    const change = historicalChange(view.state.doc.toString(), text);
+    if (!change) return;
+    const head = change.from + change.insert.length;
+    view.dispatch({
+      changes: change,
+      selection: { anchor: head },
+      effects: EditorView.scrollIntoView(head, { y: 'nearest', x: 'nearest' }),
+      annotations: Transaction.addToHistory.of(false),
+    });
   });
 
   $effect(() => {
@@ -64,6 +95,7 @@
 <div
   class="editor-host"
   bind:this={host}
+  aria-busy={busy}
   style:--editor-font-size={`${preferences.fontSize}px`}
   style:--editor-font-family={`"${preferences.fontFamily}", var(--mono)`}
 ></div>

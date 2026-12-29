@@ -204,6 +204,17 @@ async function prepareGo(
   stderr: (bytes: Uint8Array) => number,
 ) {
   await memoryModule(loader);
+  // Native standard-library code (for example text/scanner) may write to
+  // the WASM host's file descriptors instead of Yaegi's virtual streams.
+  const { fs } = globalThis as unknown as {
+    fs: { writeSync(fd: number, bytes: Uint8Array): number };
+  };
+  const writeSync = fs.writeSync.bind(fs);
+  fs.writeSync = (fd, bytes) => {
+    if (fd === 1) return stdout(bytes);
+    if (fd === 2) return stderr(bytes);
+    return writeSync(fd, bytes);
+  };
   const go = new worker.Go();
   const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
   void go.run(instance).catch(() => undefined);

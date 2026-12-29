@@ -1,5 +1,6 @@
 import {
   collab,
+  getClientID,
   getSyncedVersion,
   receiveUpdates,
   sendableUpdates,
@@ -197,8 +198,13 @@ export function simulate(profile: Profile, accept: Authority): RunReport {
     let next = client.inbox.get(revision + 1);
     while (next) {
       client.inbox.delete(next.firstRevision);
-      // CodeMirror keeps the originating transaction identity when rebasing pending edits.
-      const pending = sendableUpdates(client.state);
+      // Only a canonical update from this client can confirm its local
+      // transactions. Avoid copying/scanning the whole pending queue for
+      // remote-only events, particularly in the strict starvation case.
+      const own = next.updates.some(
+        (update) => update.clientID === getClientID(client.state),
+      );
+      const pending = own ? sendableUpdates(client.state) : [];
       client.state =
         profile.mode === 'rebase_revisions'
           ? next.updates.reduce(

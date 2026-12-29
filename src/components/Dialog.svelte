@@ -17,8 +17,11 @@
 
   onMount(() => {
     const trigger = document.activeElement;
+    const close = () => onClose();
+    element.addEventListener('close', close);
     element.showModal();
     return () => {
+      element.removeEventListener('close', close);
       element.close();
       if (trigger instanceof HTMLElement && trigger.isConnected)
         trigger.focus();
@@ -26,12 +29,7 @@
   });
 </script>
 
-<dialog
-  bind:this={element}
-  aria-labelledby={titleID}
-  onclose={onClose}
-  class:wide-dialog={wide}
->
+<dialog bind:this={element} aria-labelledby={titleID} class:wide-dialog={wide}>
   <h2 id={titleID}>{title}</h2>
   {@render children()}
 </dialog>

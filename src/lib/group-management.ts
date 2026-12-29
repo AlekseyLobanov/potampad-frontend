@@ -1,11 +1,69 @@
 import { ApiError, jsonBody, request } from './api';
-import { utcInput, utcBefore } from './groups';
+import { utcInput, utcBefore, type GroupActionState } from './groups';
 import type { RoomMetadata } from './classroom';
 export type Scope = 'groups' | 'rooms';
-export type GroupAction =
+export type GroupAction = { room_id?: string } & (
   | { action: 'close' }
   | { action: 'extend' | 'extend_both'; delta_ms: number }
-  | { action: 'window'; begin_at: string | null; end_at: string | null };
+  | { action: 'window'; begin_at: string | null; end_at: string | null }
+  | { action: 'deadline'; deadline_at: string }
+  | { action: 'execution' | 'admission'; enabled: boolean }
+);
+export function groupActionInput(
+  state: Pick<GroupActionState, 'action' | 'minutes' | 'begin' | 'end'>,
+  roomID?: string,
+  now = Date.now(),
+): GroupAction {
+  let input: GroupAction;
+  switch (state.action) {
+    case 'close':
+      input = { action: 'close' };
+      break;
+    case 'extend':
+    case 'extend_both': {
+      const delta = Number(state.minutes) * 60000;
+      if (!Number.isSafeInteger(delta) || delta <= 0 || delta > 31536000000)
+        throw new Error('Choose a positive extension of at most 365 days.');
+      input = { action: state.action, delta_ms: delta };
+      break;
+    }
+    case 'deadline': {
+      const deadline_at = utcInput(state.end);
+      if (!deadline_at || Date.parse(deadline_at) <= now)
+        throw new Error('Choose a future deadline.');
+      input = { action: 'deadline', deadline_at };
+      break;
+    }
+    case 'execution_enable':
+    case 'execution_disable':
+      input = {
+        action: 'execution',
+        enabled: state.action === 'execution_enable',
+      };
+      break;
+    case 'admission_enable':
+    case 'admission_disable':
+      input = {
+        action: 'admission',
+        enabled: state.action === 'admission_enable',
+      };
+      break;
+    case 'window': {
+      const begin_at = utcInput(state.begin);
+      const end_at = utcInput(state.end);
+      if (
+        (begin_at === null) !== (end_at === null) ||
+        (begin_at && end_at && !utcBefore(begin_at, end_at))
+      )
+        throw new Error(
+          'Provide both window edges in chronological order, or clear both.',
+        );
+      input = { action: 'window', begin_at, end_at };
+      break;
+    }
+  }
+  return roomID ? { ...input, room_id: roomID } : input;
+}
 export interface OperationItem {
   room_id: string;
   status: 'pending' | 'succeeded' | 'skipped' | 'conflict' | 'stopped';

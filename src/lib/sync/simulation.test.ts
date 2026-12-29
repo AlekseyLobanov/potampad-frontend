@@ -50,7 +50,8 @@ describe('M0 simulation', () => {
       staleDuringInput: 360,
     });
     expect(report.converged).toBe(true);
-  });
+    // The strict profile intentionally accumulates hundreds of pending edits.
+  }, 15_000);
 
   it.each([50, 150, 500, 1500])(
     'confirms every operation with mixed RTT 50/%i ms',
@@ -74,6 +75,9 @@ describe('M0 simulation', () => {
         expect(client.maxPendingAgeMs).toBeLessThanOrEqual(5_000);
       }
     },
+    // Each case simulates 1,800 edits with revision-wise rebasing. Under
+    // concurrent coverage instrumentation the default 5 s can be exceeded.
+    15_000,
   );
 
   it('carries a cursor through a canonical deletion with pending Unicode input', () => {

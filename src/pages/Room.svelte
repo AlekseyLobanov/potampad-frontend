@@ -235,6 +235,7 @@
       : execution.enabled,
   );
   let peers = $state.raw<PresenceEntry[]>([]);
+  let highlightedParticipant = $state<string>();
   let online = $state(0);
   let reviewOpen = $state(matchMedia('(min-width: 651px)').matches);
   let noteDraft = $state<ReviewNoteDraft>();
@@ -243,10 +244,15 @@
   let compactFinal = $state(false);
   let reviewReset = $state(0);
   let review = $state.raw<HistoryView>({ kind: 'live' });
+  // Keep the entire displayed frame stable while the next snapshot is fetched.
+  let displayedReview = $state.raw<HistoryView>({ kind: 'live' });
+  const canLocatePeer = $derived(
+    review.kind === 'live' && room?.room.status === 'open',
+  );
   let finalVersion = $state<{ revision: number; event: number }>();
   const atFinal = $derived(
     room?.room.status === 'closed' &&
-      isFinalReview(review, finalVersion?.event),
+      isFinalReview(displayedReview, finalVersion?.event),
   );
   let loadingLastVersion = $state(false);
   let showClose = $state(false);
@@ -286,7 +292,7 @@
     entryPreparation = entryState.preparation;
   });
   const selectedReviewRun = $derived(
-    review.kind === 'revision' ? review.run : undefined,
+    displayedReview.kind === 'revision' ? displayedReview.run : undefined,
   );
   const historyView = new HistoryModel(
     {
@@ -298,7 +304,11 @@
       readRunSummary: (run, cut, signal) =>
         historyRunSummaryAt(alias, signal, cut, run),
     },
-    (value) => (review = value),
+    (value) => {
+      review = value;
+      if (value.kind !== 'loading' || displayedReview.kind !== 'revision')
+        displayedReview = value;
+    },
   );
 
   async function toggleAdmission() {
@@ -704,7 +714,7 @@
   function downloadVisible(close: () => void) {
     close();
     if (!room) return;
-    if (review.kind === 'revision') {
+    if (review.kind !== 'live' && review.document) {
       downloadCode({
         alias,
         language: review.document.language,
@@ -1193,7 +1203,12 @@
         />
       {/key}
     {/if}
-    <Participants entries={peers} />
+    <Participants
+      entries={peers}
+      ownClientID={room?.client_id}
+      onHighlight={(id) => (highlightedParticipant = id)}
+      onLocate={canLocatePeer ? (id) => editor?.goToParticipant(id) : undefined}
+    />
     {#if role === 'reviewer' || role === 'delegated_reviewer'}
       <span class="review-role"
         >{role === 'reviewer' ? 'Reviewer' : 'Review only'}</span
@@ -1333,9 +1348,9 @@
               ? startLiveNote
               : undefined}
             showSeek={review.kind !== 'live'}
-            revision={review.kind === 'revision'
-              ? review.document.revision
-              : undefined}
+            revision={displayedReview.kind === 'live'
+              ? undefined
+              : displayedReview.document?.revision}
             runs={timelineRuns}
             notes={timelineExtra?.notes}
             changes={timelineExtra?.note_changes}
@@ -1409,6 +1424,9 @@
             <Editor
               bind:this={editor}
               snapshot={room}
+              highlightedParticipant={canLocatePeer
+                ? highlightedParticipant
+                : undefined}
               language={room.document.language}
               {preferences}
               onSummary={(value) => {
@@ -1467,18 +1485,18 @@
               >Copy local code</button
             >
           </div>
-        {:else if review.kind !== 'live'}
-          {#if !compactFinal || review.kind !== 'revision'}<div
+        {:else if displayedReview.kind !== 'live'}
+          {#if !compactFinal || displayedReview.kind !== 'revision'}<div
               class="recording-notice"
             >
               <span
-                >{review.kind === 'revision'
-                  ? `Revision ${review.document.revision} · Read-only`
-                  : review.kind === 'error'
+                >{displayedReview.kind === 'revision'
+                  ? `Revision ${displayedReview.document.revision} · Read-only`
+                  : displayedReview.kind === 'error'
                     ? 'Revision is unavailable.'
                     : loadingLastVersion
                       ? 'Loading last version…'
-                      : `Loading revision ${review.revision}…`}</span
+                      : `Loading revision ${displayedReview.revision}…`}</span
               >
               {#if reviewOpen && room.room.status === 'open'}<button
                   type="button"
@@ -1486,21 +1504,22 @@
                   onclick={latest}>Back to live</button
                 >{/if}
             </div>{/if}
-          {#if review.document}
-            {#key `${review.document.revision}:${review.document.event_seq}`}<HistoryEditor
-                document={review.document}
-                {preferences}
-              />{/key}
+          {#if displayedReview.document}
+            <HistoryEditor
+              document={displayedReview.document}
+              {preferences}
+              busy={review.kind === 'loading'}
+            />
           {:else}<span class="spacer"></span>{/if}
         {/if}
         {#if selectedReviewRun}
           <RunOutput
             running={!selectedReviewRun.finished_at}
             recordedStatus={selectedReviewRun.status}
-            outputPending={review.kind === 'revision' &&
-              !!review.runOutputPending}
-            outputUnavailable={review.kind === 'revision' &&
-              !review.runOutputPending &&
+            outputPending={displayedReview.kind === 'revision' &&
+              !!displayedReview.runOutputPending}
+            outputUnavailable={displayedReview.kind === 'revision' &&
+              !displayedReview.runOutputPending &&
               !!selectedReviewRun.finished_at &&
               !selectedReviewRun.result}
             result={selectedReviewRun.result && selectedReviewRun.finished_at
@@ -1648,7 +1667,7 @@
           showClock={(status) =>
             (reviewClock = { status, receivedAt: performance.now() })}
           canWriteNotes={role === 'reviewer'}
-          canCreateNote={review.kind === 'revision'}
+          canCreateNote={displayedReview.kind === 'revision'}
           {timelineSelectionCut}
           acceptCut={(cut, signal, runs) =>
             void historyView.refreshSelectedRun(cut, signal, runs)}
@@ -1660,11 +1679,12 @@
             timelineRuns = runs;
           }}
           closed={room.room.status === 'closed'}
-          revision={review.kind === 'revision'
-            ? review.document.revision
-            : review.kind === 'live'
+          revision={displayedReview.kind === 'revision'
+            ? displayedReview.document.revision
+            : displayedReview.kind === 'live'
               ? undefined
-              : review.revision}
+              : (displayedReview.document?.revision ??
+                displayedReview.revision)}
           authors={new Map(
             peers.map(({ participant_id, display_name }) => [
               participant_id,
@@ -1672,8 +1692,8 @@
             ]),
           )}
           selectedRunID={selectedReviewRun?.run_id}
-          selectedEvent={review.kind === 'revision'
-            ? review.document.event_seq
+          selectedEvent={displayedReview.kind === 'revision'
+            ? displayedReview.document.event_seq
             : undefined}
           select={(revision, event) =>
             historyView.selectRevision(revision, event, true)}

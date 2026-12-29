@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 // The script is runnable with node --test and participates in the normal Vitest gate.
 const { test } = await import(process.env.VITEST ? 'vitest' : 'node:test');
 
@@ -227,11 +228,6 @@ test('manifest binds core assets and package bytes to a deterministic digest', a
 });
 
 test('default build publishes approved profiles while base contains no ML payload', async () => {
-  const { execFileSync } = await import('node:child_process');
-  execFileSync(process.execPath, ['scripts/build-runtime.mjs'], {
-    cwd: new URL('../', import.meta.url),
-    stdio: 'pipe',
-  });
   const directory = new URL('../public/runtime/', import.meta.url);
   const index = JSON.parse(
     await readFile(new URL('manifest.json', directory), 'utf8'),
@@ -323,11 +319,6 @@ test('content-addressed wheel URLs preserve Pyodide distribution and version ide
 });
 
 test('Go build manifest binds its worker and core bytes to a deterministic full digest', async () => {
-  const { execFileSync } = await import('node:child_process');
-  execFileSync(process.execPath, ['scripts/build-runtime.mjs'], {
-    cwd: new URL('../', import.meta.url),
-    stdio: 'pipe',
-  });
   const directory = new URL('../public/runtime/', import.meta.url);
   const index = JSON.parse(
     await readFile(new URL('manifest.json', directory), 'utf8'),
@@ -431,3 +422,78 @@ for (const scenario of [
     );
   });
 }
+
+// Only the lifecycle hook publishes the shared runtime used by other tests.
+test('isolated rebuild retains prior runtime manifests and assets', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const shared = fileURLToPath(new URL('../public/runtime/', import.meta.url));
+  const temporary = await mkdtemp(join(tmpdir(), 'runtime-rebuild-'));
+  try {
+    const directory = join(temporary, 'runtime');
+    await cp(shared, directory, { recursive: true });
+    const index = JSON.parse(
+      await readFile(join(directory, 'manifest.json'), 'utf8'),
+    );
+    const current = JSON.parse(
+      await readFile(join(directory, index.profiles['python-base']), 'utf8'),
+    );
+    const { digest: _, ...body } = current;
+    const worker = Buffer.concat([
+      await readFile(join(directory, body.assets.worker.file)),
+      Buffer.from('\n// prior build\n'),
+    ]);
+    const sha256 = createHash('sha256').update(worker).digest('hex');
+    const file = `worker-${sha256.slice(0, 16)}.js`;
+    body.assets.worker = { file, sha256, bytes: worker.length };
+    const digest = createHash('sha256')
+      .update(JSON.stringify(body))
+      .digest('hex');
+    const manifest = JSON.stringify({ ...body, digest });
+    await writeFile(join(directory, file), worker);
+    await writeFile(join(directory, 'manifests', `${digest}.json`), manifest);
+    execFileSync(
+      process.execPath,
+      ['scripts/build-runtime.mjs', '--test-output', directory],
+      {
+        cwd: new URL('../', import.meta.url),
+        stdio: 'pipe',
+      },
+    );
+    assert.deepEqual(await readFile(join(directory, file)), worker);
+    assert.deepEqual(
+      JSON.parse(
+        await readFile(join(directory, 'manifests', `${digest}.json`), 'utf8'),
+      ),
+      JSON.parse(manifest),
+    );
+    assert.deepEqual(
+      JSON.parse(await readFile(join(shared, 'manifest.json'), 'utf8')),
+      index,
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+}, 30000);
+
+test('test output cannot replace an unrelated directory', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const directory = await mkdtemp(join(tmpdir(), 'other-build-'));
+  try {
+    await writeFile(join(directory, 'sentinel'), 'preserve');
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          ['scripts/build-runtime.mjs', '--test-output', directory],
+          { cwd: new URL('../', import.meta.url), stdio: 'pipe' },
+        ),
+      /dedicated temporary runtime directory/,
+    );
+    assert.equal(
+      await readFile(join(directory, 'sentinel'), 'utf8'),
+      'preserve',
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

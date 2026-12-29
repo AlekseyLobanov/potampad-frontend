@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import Shell from '../components/Shell.svelte';
-  import GroupActions from '../components/GroupActions.svelte';
-  import { newGroupActionState } from '../lib/groups';
+  import ReviewActions from '../components/ReviewActions.svelte';
+  import { managementError } from '../lib/group-management';
   import Dialog from '../components/Dialog.svelte';
   import Timeline from '../components/Timeline.svelte';
   import HistoryEditor from '../components/HistoryEditor.svelte';
@@ -11,6 +11,9 @@
   import { ApiError } from '../lib/api';
   import {
     groupReviewAPI,
+    reviewRoomPatch,
+    newReviewActionState,
+    type ReviewActionState,
     miniTimeline,
     type GroupOverview,
     type GroupReviewRow,
@@ -46,7 +49,9 @@
   );
   const prefs = loadEditorSettings();
   const lifetime = new AbortController();
-  let groupActionState = $state(newGroupActionState());
+  let actionStates = $state<Record<string, ReviewActionState>>({
+    [untrack(() => id)]: newReviewActionState(),
+  });
   let ready = false;
   let order = $state<string[]>([]);
   const pageSize = 50;
@@ -73,12 +78,18 @@
     denied = $state(false),
     busy = $state(false),
     stale = $state(false),
-    pinned = $state(false);
+    pinned = $state(false),
+    historyBusy = $state(false);
   let timer: ReturnType<typeof setTimeout>,
     polling = false,
+    pollPending = false,
+    overviewWindow: string | undefined,
     requestController: AbortController | undefined,
+    historyRequest: AbortController | undefined,
     selected: string | undefined,
     scroll = 0;
+  let dialogRequest = $state.raw<AbortController>();
+  let dialogError = $state('');
   let modal = $state(''),
     target = $state<GroupReviewRow>(),
     draft = $state<RoomDetail>(),
@@ -87,8 +98,8 @@
     notes = $state(''),
     begin = $state(''),
     end = $state(''),
-    limit = $state(''),
-    seats = $state('');
+    limit = $state<number | undefined>(),
+    seats = $state<number | undefined>();
   let admissions = $state<Admission[]>([]),
     links = $state<ReviewLink[]>([]),
     label = $state(''),
@@ -229,7 +240,13 @@
         : k === 'Disconnected'
           ? r.disconnected.count
           : 0;
-    return `${count ? count + ' · ' : ''}${duration(Number(v))}`;
+    const summary =
+      k === 'Hidden'
+        ? r.hidden
+        : k === 'Disconnected'
+          ? r.disconnected
+          : undefined;
+    return `${count ? count + ' · ' : ''}${duration(Number(v))}${summary?.incomplete ? ' · Incomplete' : ''}`;
   }
   function reorder(k: string) {
     ascending =
@@ -238,9 +255,14 @@
         : k === 'Room' || k === 'Status' || k === 'Remaining';
     sort = k;
   }
-  function fail(e: unknown) {
+  function fail(e: unknown, groupUnavailable = false) {
     if (lifetime.signal.aborted) return;
-    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+    if (
+      e instanceof ApiError &&
+      (e.status === 401 ||
+        e.status === 403 ||
+        (groupUnavailable && e.status === 404))
+    ) {
       denied = true;
       overview = undefined;
       detail = undefined;
@@ -248,41 +270,52 @@
       context = undefined;
       runs = [];
       code = undefined;
-      modal = '';
-      target = undefined;
-      draft = undefined;
-      conflict = undefined;
-      admissions = [];
-      links = [];
-      issued = '';
+      closeDialog();
       requestController?.abort();
+      cancelHistory();
       lifetime.abort();
     }
     error = e instanceof Error ? e.message : 'Request failed';
+  }
+  function clearRoom() {
+    cancelHistory();
+    closeDialog();
+    detail = undefined;
+    chart = undefined;
+    context = undefined;
+    runs = [];
+    code = undefined;
+    pinned = false;
+    onNavigate(path);
   }
   async function loadDetail(signal: AbortSignal) {
     const r = roomID;
     if (!r) return;
     const d = await api.detail(r, signal);
     if (signal.aborted || roomID !== r) return;
-    const changed =
-      detail?.document.event_seq !== d.document.event_seq ||
-      detail?.through_review_seq !== d.through_review_seq;
     detail = d;
-    if (!pinned) code = d.document;
-    if (changed || !chart) {
-      const [a, b, runData] = await Promise.all([
-        api.analytics(r, d.document.event_seq, signal),
-        api.review(r, d.document.event_seq, d.through_review_seq, signal),
-        api.runs(r, d.document.event_seq, d.through_review_seq, signal),
-      ]);
-      if (!signal.aborted && roomID === r && !pinned) {
-        chart = a;
-        context = b;
-        runs = runData;
-      }
+    if (pinned || historyBusy) return;
+    const changed =
+      chart?.through_event_seq !== d.document.event_seq ||
+      context?.through_event_seq !== d.document.event_seq ||
+      context?.through_review_seq !== d.through_review_seq;
+    if (!changed) {
+      code = d.document;
+      return;
+    }
+    const [a, b, runData] = await Promise.all([
+      api.analytics(r, d.document.event_seq, signal),
+      api.review(r, d.document.event_seq, d.through_review_seq, signal),
+      api.runs(r, d.document.event_seq, d.through_review_seq, signal),
+    ]);
+    if (!signal.aborted && roomID === r && !pinned && !historyBusy) {
+      chart = a;
+      context = b;
+      runs = runData;
+      code = d.document;
     }
   }
+
   async function poll() {
     if (
       !ready ||
@@ -293,22 +326,30 @@
     )
       return;
     polling = true;
+    pollPending = false;
+    const requestedWindow = windowSize;
     requestController = new AbortController();
     const signal = requestController.signal;
     let delay = 5000;
+    let overviewLoaded = false;
     try {
-      const next = await api.overview(windowSize, signal);
-      if (signal.aborted) return;
-      if (!overview || Date.parse(next.as_of) >= Date.parse(overview.as_of))
+      const next = await api.overview(requestedWindow, signal);
+      if (signal.aborted || requestedWindow !== windowSize) return;
+      overviewLoaded = true;
+      if (
+        !overview ||
+        overviewWindow !== requestedWindow ||
+        Date.parse(next.as_of) >= Date.parse(overview.as_of)
+      ) {
         overview = next;
-      else {
+        overviewWindow = requestedWindow;
+      } else {
         const allowed = new Set(next.rows.map((r) => r.room_id));
         overview = {
           ...overview,
           rights: next.rights,
           rows: overview.rows.filter((r) => allowed.has(r.room_id)),
         };
-        delay = 0;
       }
       if (!order.length) updateOrder();
       else {
@@ -318,33 +359,47 @@
           ...ranked.filter((r) => !known.has(r.room_id)).map((r) => r.room_id),
         ];
       }
+      if (target && !next.rows.some((r) => r.room_id === target?.room_id))
+        closeDialog();
       if (roomID && !next.rows.some((r) => r.room_id === roomID)) {
-        detail = undefined;
-        chart = undefined;
-        context = undefined;
-        code = undefined;
-        onNavigate(path);
+        clearRoom();
       }
       if (roomID && next.rows.some((r) => r.room_id === roomID))
         await loadDetail(signal);
-      stale = Date.now() - Date.parse(next.as_of) > 15000;
+      stale = Date.now() - Date.parse(overview!.as_of) > 15000;
       error = '';
-      if (delay !== 0) delay = next.refresh_ms;
+      delay = next.refresh_ms;
     } catch (e) {
       if (!signal.aborted) {
-        fail(e);
+        if (
+          overviewLoaded &&
+          roomID &&
+          e instanceof ApiError &&
+          e.status === 404
+        ) {
+          clearRoom();
+          pollPending = true;
+        } else fail(e, !overviewLoaded);
         stale = true;
         delay = e instanceof ApiError ? (e.retryAfterMs ?? 10000) : 10000;
       }
     } finally {
       polling = false;
-      if (!denied && !lifetime.signal.aborted && !document.hidden)
-        timer = setTimeout(poll, delay + Math.random() * 200);
+      if (!denied && !lifetime.signal.aborted && !document.hidden) {
+        const nextDelay = pollPending ? 0 : delay + Math.random() * 200;
+        timer = setTimeout(poll, nextDelay);
+      }
     }
   }
   function refresh() {
     clearTimeout(timer);
-    if (!polling) void poll();
+    if (polling) pollPending = true;
+    else void poll();
+  }
+  function changeWindow() {
+    stale = true;
+    requestController?.abort();
+    refresh();
   }
   function checkAge() {
     if (overview && Date.now() - Date.parse(overview.as_of) >= 15000)
@@ -375,6 +430,8 @@
     return () => {
       lifetime.abort();
       requestController?.abort();
+      cancelHistory();
+      closeDialog();
       clearTimeout(timer);
       clearInterval(ageTimer);
       document.removeEventListener('visibilitychange', visibility);
@@ -383,6 +440,11 @@
   $effect(() => {
     if (roomID !== selected) {
       selected = roomID;
+      if (roomID && !actionStates[roomID])
+        actionStates[roomID] = newReviewActionState();
+      requestController?.abort();
+      cancelHistory();
+      closeDialog();
       detail = undefined;
       chart = undefined;
       context = undefined;
@@ -400,154 +462,209 @@
     scroll = document.querySelector('.review')?.scrollTop ?? 0;
     onNavigate(`${path}/rooms/${r.room_id}`);
   }
-  async function choose(revision: number, at: number | undefined = undefined) {
-    if (!roomID || !chart) return;
+  function cancelHistory() {
+    historyRequest?.abort();
+    historyRequest = undefined;
+    historyBusy = false;
+  }
+  async function selectHistory(
+    load: (
+      room: string,
+      cut: number,
+      signal: AbortSignal,
+    ) => Promise<RoomDocument>,
+  ) {
+    if (!roomID || !chart || denied) return;
+    const room = roomID;
+    const cut = chart.through_event_seq;
+    cancelHistory();
+    const request = new AbortController();
+    historyRequest = request;
+    historyBusy = true;
     try {
-      const r = roomID;
-      const value = await api.revision(
-        r,
-        chart.through_event_seq,
-        revision,
-        at,
-        lifetime.signal,
-      );
-      if (roomID === r && !denied) {
+      const value = await load(room, cut, request.signal);
+      if (!request.signal.aborted && roomID === room && !denied) {
         code = value;
         pinned = true;
       }
     } catch (e) {
-      fail(e);
+      if (!request.signal.aborted) {
+        fail(e);
+        if (e instanceof ApiError && e.status === 404) refresh();
+      }
+    } finally {
+      if (historyRequest === request) {
+        historyRequest = undefined;
+        historyBusy = false;
+      }
     }
   }
-  async function eventAt(at: string) {
-    if (!roomID || !chart) return;
-    try {
-      const id = roomID;
-      const document = await api.atTime(
-        id,
-        chart.through_event_seq,
-        at,
-        lifetime.signal,
-      );
-      if (roomID === id && !denied) {
-        code = document;
-        pinned = true;
-      }
-    } catch (e) {
-      fail(e);
-    }
+  function choose(revision: number, at: number | undefined = undefined) {
+    return selectHistory((room, cut, signal) =>
+      api.revision(room, cut, revision, at, signal),
+    );
+  }
+  function eventAt(at: string) {
+    return selectHistory((room, cut, signal) =>
+      api.atTime(room, cut, at, signal),
+    );
   }
 
-  async function manage(r: GroupReviewRow, kind: string) {
-    target = r;
-    modal = kind;
+  function closeDialog(request = dialogRequest) {
+    if (request !== dialogRequest) return;
+    request?.abort();
+    dialogRequest = undefined;
+    modal = '';
+    target = undefined;
+    draft = undefined;
+    admissions = [];
+    links = [];
     conflict = undefined;
-    busy = true;
-    try {
-      draft = await api.detail(r.room_id, lifetime.signal);
-      title = draft.room.title;
-      notes = draft.room.notes;
-      begin = localDateInput(draft.room.begin_at);
-      end = localDateInput(draft.room.end_at);
-      limit =
-        draft.room.time_limit_ms === null
-          ? ''
-          : String(draft.room.time_limit_ms / 60000);
-      seats = draft.room.max_users === null ? '' : String(draft.room.max_users);
-      if (kind === 'Manage room')
-        admissions = await api.admissions(r.room_id, lifetime.signal);
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = false;
-    }
+    issued = '';
+    dialogError = '';
+    busy = false;
   }
-  async function save() {
-    if (!target || !draft || stale || denied) return;
+  function openDialog(
+    kind: string,
+    room: GroupReviewRow | undefined = undefined,
+  ) {
+    closeDialog();
+    const request = new AbortController();
+    dialogRequest = request;
+    target = room;
+    modal = kind;
+    return request;
+  }
+  function currentDialog(request: AbortController) {
+    return dialogRequest === request && !request.signal.aborted && !denied;
+  }
+  async function performDialog(
+    request: AbortController,
+    action: (signal: AbortSignal) => Promise<void>,
+  ) {
+    if (!currentDialog(request) || busy) return;
     busy = true;
+    dialogError = '';
     try {
-      const d = draft.room;
-      const patch: Record<string, unknown> = { expected_version: d.version };
-      if (modal === 'Metadata') {
-        if (title !== d.title) patch.title = title;
-        if (notes !== d.notes) patch.notes = notes;
-      } else {
-        if (begin !== localDateInput(d.begin_at))
-          patch.begin_at = begin ? new Date(begin).toISOString() : null;
-        if (end !== localDateInput(d.end_at))
-          patch.end_at = end ? new Date(end).toISOString() : null;
-        const ms = limit ? Number(limit) * 60000 : null;
-        if (ms !== d.time_limit_ms) patch.time_limit_ms = ms;
-        const max = seats ? Number(seats) : null;
-        if (max !== d.max_users) patch.max_users = max;
-      }
-      if (Object.keys(patch).length > 1)
-        await api.patch(target.room_id, patch, lifetime.signal);
-      modal = '';
-      refresh();
+      await action(request.signal);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && target && draft) {
-        try {
-          const old = draft.room;
-          const fresh = await api.detail(target.room_id, lifetime.signal);
-          if (lifetime.signal.aborted) return;
-          // Refresh untouched fields while preserving only the user's edits.
-          if (title === old.title) title = fresh.room.title;
-          if (notes === old.notes) notes = fresh.room.notes;
-          if (begin === localDateInput(old.begin_at))
-            begin = localDateInput(fresh.room.begin_at);
-          if (end === localDateInput(old.end_at))
-            end = localDateInput(fresh.room.end_at);
-          if ((limit ? Number(limit) * 60000 : null) === old.time_limit_ms)
-            limit =
-              fresh.room.time_limit_ms === null
-                ? ''
-                : String(fresh.room.time_limit_ms / 60000);
-          if ((seats ? Number(seats) : null) === old.max_users)
-            seats =
-              fresh.room.max_users === null ? '' : String(fresh.room.max_users);
-          draft = fresh;
-          conflict = fresh;
-        } catch (refreshError) {
-          fail(refreshError);
+      if (currentDialog(request)) {
+        if (target && e instanceof ApiError && e.status === 404) {
+          closeDialog(request);
+          refresh();
+        } else {
+          dialogError =
+            e instanceof ApiError && e.code === 'deadline_in_past'
+              ? 'The resulting deadline has already passed. Choose a longer personal limit or a future end time.'
+              : e instanceof ApiError && e.code === 'invalid_request'
+                ? 'Check the room limits and window. A started room’s beginning cannot be changed.'
+                : e instanceof ApiError && e.code === 'room_closed'
+                  ? managementError(e)
+                  : e instanceof Error
+                    ? e.message
+                    : 'Request failed';
+          fail(e);
         }
-      } else fail(e);
+      }
     } finally {
-      busy = false;
+      if (currentDialog(request)) busy = false;
     }
   }
-  async function endRoom() {
-    if (!target || stale || denied) return;
-    busy = true;
-    try {
-      await api.close(target.room_id, lifetime.signal);
-      modal = '';
+  function manage(r: GroupReviewRow, kind: string) {
+    const request = openDialog(kind, r);
+    return performDialog(request, async (signal) => {
+      const [d, list] = await Promise.all([
+        api.detail(r.room_id, signal),
+        kind === 'Room settings' ? api.admissions(r.room_id, signal) : [],
+      ]);
+      if (!currentDialog(request) || d.room.id !== r.room_id) return;
+      draft = d;
+      admissions = list;
+      title = d.room.title;
+      notes = d.room.notes;
+      begin = localDateInput(d.room.begin_at);
+      end = localDateInput(d.room.end_at);
+      limit =
+        d.room.time_limit_ms === null
+          ? undefined
+          : d.room.time_limit_ms / 60000;
+      seats = d.room.max_users ?? undefined;
+    });
+  }
+  function save() {
+    const request = dialogRequest;
+    const room = target;
+    const old = draft?.room;
+    if (!request || !room || !old || old.id !== room.room_id || stale || denied)
+      return;
+    return performDialog(request, async (signal) => {
+      const patch = reviewRoomPatch(
+        old,
+        { title, notes, begin, end, limit, seats },
+        modal === 'Metadata',
+      );
+      try {
+        if (Object.keys(patch).length > 1)
+          await api.patch(room.room_id, patch, signal);
+        if (currentDialog(request)) closeDialog(request);
+        refresh();
+      } catch (e) {
+        if (
+          !(e instanceof ApiError) ||
+          e.code !== 'version_conflict' ||
+          !currentDialog(request)
+        )
+          throw e;
+        const fresh = await api.detail(room.room_id, signal);
+        if (!currentDialog(request)) return;
+        // Refresh untouched fields while preserving only the user's edits.
+        if (title === old.title) title = fresh.room.title;
+        if (notes === old.notes) notes = fresh.room.notes;
+        if (begin === localDateInput(old.begin_at))
+          begin = localDateInput(fresh.room.begin_at);
+        if (end === localDateInput(old.end_at))
+          end = localDateInput(fresh.room.end_at);
+        if ((limit === undefined ? null : limit * 60000) === old.time_limit_ms)
+          limit =
+            fresh.room.time_limit_ms === null
+              ? undefined
+              : fresh.room.time_limit_ms / 60000;
+        if ((seats ?? null) === old.max_users)
+          seats = fresh.room.max_users ?? undefined;
+        draft = fresh;
+        conflict = fresh;
+      }
+    });
+  }
+  function endRoom() {
+    const request = dialogRequest;
+    const room = target;
+    if (!request || !room || stale || denied) return;
+    return performDialog(request, async (signal) => {
+      await api.close(room.room_id, signal);
+      if (currentDialog(request)) closeDialog(request);
       refresh();
-    } catch (e) {
-      fail(e);
-    } finally {
-      busy = false;
-    }
+    });
   }
-  async function revokeAdmission(a: Admission) {
+  function revokeAdmission(a: Admission) {
+    const request = dialogRequest;
+    const room = target;
     if (
-      !target ||
+      !request ||
+      !room ||
+      draft?.room.id !== room.room_id ||
       stale ||
       denied ||
+      busy ||
       !confirm(`Revoke admission for ${a.display_name}?`)
     )
       return;
-    try {
-      await api.revokeAdmission(
-        target.room_id,
-        a.participant_id,
-        lifetime.signal,
-      );
-      admissions = await api.admissions(target.room_id, lifetime.signal);
+    return performDialog(request, async (signal) => {
+      await api.revokeAdmission(room.room_id, a.participant_id, signal);
+      const next = await api.admissions(room.room_id, signal);
+      if (currentDialog(request)) admissions = next;
       refresh();
-    } catch (e) {
-      fail(e);
-    }
+    });
   }
   async function copy(value: string) {
     try {
@@ -569,39 +686,39 @@
       fail(e);
     }
   }
-  async function showLinks() {
-    modal = 'Review links';
-    issued = '';
-    try {
-      links = await api.links(lifetime.signal);
-    } catch (e) {
-      fail(e);
-    }
+  function showLinks() {
+    const request = openDialog('Review links');
+    return performDialog(request, async (signal) => {
+      const next = await api.links(signal);
+      if (currentDialog(request)) links = next;
+    });
   }
-  async function issue() {
-    if (stale || denied) return;
-    try {
+  function issue() {
+    const request = dialogRequest;
+    if (!request || stale || denied) return;
+    return performDialog(request, async (signal) => {
       const l = await api.issue(
         label,
         canClose,
         expiry ? new Date(expiry).toISOString() : null,
-        lifetime.signal,
+        signal,
       );
+      if (!currentDialog(request)) return;
       issued = new URL(l.url, location.origin).href;
-      links = await api.links(lifetime.signal);
       label = '';
-    } catch (e) {
-      fail(e);
-    }
+      const next = await api.links(signal);
+      if (currentDialog(request)) links = next;
+    });
   }
-  async function revoke(l: ReviewLink) {
-    if (stale || denied || !confirm(`Revoke ${l.label}?`)) return;
-    try {
-      await api.revoke(l.id, lifetime.signal);
-      links = await api.links(lifetime.signal);
-    } catch (e) {
-      fail(e);
-    }
+  function revoke(l: ReviewLink) {
+    const request = dialogRequest;
+    if (!request || stale || denied || busy || !confirm(`Revoke ${l.label}?`))
+      return;
+    return performDialog(request, async (signal) => {
+      await api.revoke(l.id, signal);
+      const next = await api.links(signal);
+      if (currentDialog(request)) links = next;
+    });
   }
 </script>
 
@@ -609,22 +726,58 @@
   <div class="actions">
     <button
       disabled={stale || r.status === 'closed'}
-      onclick={() => manage(r, 'Manage room')}>⚙ Manage</button
+      aria-label="Room settings"
+      title="Room settings"
+      onclick={() => manage(r, 'Room settings')}
+      ><svg
+        class="icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        aria-hidden="true"
+        ><circle cx="12" cy="12" r="3" /><path
+          d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17m10-10 2.1-2.1"
+        /><circle cx="12" cy="12" r="7" /></svg
+      > Settings</button
     ><button
       disabled={stale || r.status === 'closed'}
       onclick={() => manage(r, 'Metadata')}>Metadata</button
     ><button
       onclick={() => copy(new URL(`/r/${r.alias}`, location.origin).href)}
-      >Copy link</button
-    ><button disabled={admin && stale} onclick={() => copyReview(r)}
-      >{admin ? 'Copy reviewer link' : 'Copy review URL'}</button
-    >{#if overview?.rights.can_close}<button
+      aria-label="Copy room link"
+      title="Copy room link"
+      ><svg
+        class="icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        aria-hidden="true"
+        ><path
+          d="M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2"
+        /></svg
+      > Copy room link</button
+    ><button
+      disabled={admin && stale}
+      onclick={() => copyReview(r)}
+      aria-label="Copy review link"
+      title="Copy review link"
+      ><svg
+        class="icon"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.7"
+        aria-hidden="true"
+        ><circle cx="8" cy="8" r="4" /><path
+          d="m11 11 9 9m-4-4 3-3m-1 5 3-3"
+        /></svg
+      > Copy review link</button
+    >{#if overview?.rights.can_close && !roomID}<button
         class="danger"
         disabled={stale || r.status === 'closed'}
-        onclick={() => {
-          target = r;
-          modal = 'End Room?';
-        }}>End Room</button
+        onclick={() => openDialog('End Room?', r)}>End Room</button
       >{/if}
   </div>
 {/snippet}
@@ -666,12 +819,65 @@
           ).toLocaleTimeString()}</span
         >
       </header>
+      {#key roomID ?? id}
+        {#if actionStates[roomID ?? id]}
+          <ReviewActions
+            rows={roomID ? (current ? [current] : []) : overview.rows}
+            {roomID}
+            {admin}
+            bind:actionState={actionStates[roomID ?? id]}
+            actionSignal={lifetime.signal}
+            startAction={api.startAction}
+            readOperation={api.readOperation}
+            canClose={overview.rights.can_close}
+            onExpired={() =>
+              fail(
+                new ApiError(401, 'session_required', 'Review session expired'),
+              )}
+            onChanged={refresh}
+            disabled={stale}
+          />
+        {/if}
+      {/key}
       {#if roomID}
         {#if current}{@render actions(current)}
           <section class="totals room-totals panel">
             {#each columns.slice(2) as k}<div>
                 <small>{k}</small><strong>{show(current, k)}</strong>
               </div>{/each}
+          </section>
+          <section class="totals context-totals panel">
+            {#each [['Hidden', current.hidden], ['Unfocused', current.unfocused], ['Outside focus', current.outside_focus], ['Connection loss', current.disconnected]] as [kind, stats]}
+              {#if typeof stats !== 'string'}
+                <div>
+                  <small>{kind}</small>
+                  {#if current.context_quality === 'disabled' || current.context_quality === 'unavailable'}
+                    <strong
+                      >{current.context_quality === 'disabled'
+                        ? 'Disabled'
+                        : 'Unavailable'}</strong
+                    >
+                  {:else}
+                    <strong
+                      >{stats.count} · {duration(
+                        stats.duration_ms,
+                      )}{stats.incomplete ? ' · Incomplete' : ''}</strong
+                    >
+                    <small
+                      >Max {duration(stats.max_ms)} · Current {duration(
+                        stats.current_ms,
+                      )}</small
+                    >
+                    {#if stats.rate_per_10m !== null}<small
+                        >{stats.rate_per_10m.toFixed(1)} / 10 min</small
+                      >{/if}
+                    {#if stats.fraction !== null}<small
+                        >{(stats.fraction * 100).toFixed(1)}%</small
+                      >{/if}
+                  {/if}
+                </div>
+              {/if}
+            {/each}
           </section>{/if}
         {#if detail?.room.notes}<p class="panel room-notes">
             {detail.room.notes}
@@ -679,15 +885,17 @@
         {#if detail && code}<div class="room-layout">
             <section class="panel editor">
               <header>Revision {code.revision} · Read only</header>
-              {#key `${roomID}:${code.revision}:${code.event_seq}`}<HistoryEditor
-                  document={code}
-                  preferences={prefs}
-                />{/key}
+              <HistoryEditor
+                document={code}
+                preferences={prefs}
+                busy={historyBusy}
+              />
             </section>
             <section class="panel">
               <header class="top">
                 History <button
                   onclick={() => {
+                    cancelHistory();
                     pinned = false;
                     code = detail?.document;
                     chart = undefined;
@@ -702,6 +910,8 @@
                 notes={context?.notes ?? []}
                 select={choose}
                 selectRun={(run) => choose(run.revision, run.start_seq)}
+                selectContext={(interval) =>
+                  eventAt(interval.started_at ?? interval.observed_at)}
                 revision={code.revision}
                 showSeek={true}
               />
@@ -710,7 +920,7 @@
                 {#each context?.intervals ?? [] as i}<button
                     onclick={() => eventAt(i.started_at ?? i.observed_at)}
                     >{contextLabel(i.kind)} · {contextTimeRange(i, contextTime)}
-                    · {i.display_name}</button
+                    · {i.display_name} · {i.source}</button
                   >{/each}
               </div>
             </section>
@@ -725,24 +935,9 @@
                   overview!.rows
                     .map((r) => new URL(`/r/${r.alias}`, location.origin).href)
                     .join('\n'),
-                )}>Copy URLs</button
+                )}>Copy room links</button
             >
           </section>
-          <GroupActions
-            {id}
-            bind:actionState={groupActionState}
-            actionSignal={lifetime.signal}
-            onExpired={() =>
-              fail(
-                new ApiError(
-                  401,
-                  'session_required',
-                  'Administrator session expired',
-                ),
-              )}
-            onChanged={refresh}
-            commandsDisabled={stale}
-          />
         {/if}
         <section class="totals panel">
           {#each [['Rooms', overview.totals.rooms], ['Started', overview.totals.started], ['Edited in 2 min', overview.totals.active], ['Connection lost', overview.totals.disconnected], ['Closed', overview.totals.closed]] as item}<div
@@ -757,7 +952,9 @@
             {#if typeof stats !== 'string' && stats.measured > 0}<small
                 >{kind}: {stats.rooms} of {stats.measured} rooms · median {duration(
                   stats.median_duration_ms,
-                )}</small
+                )}{stats.fraction !== null
+                  ? ` · ${(stats.fraction * 100).toFixed(1)}%`
+                  : ''}</small
               >{/if}
           {/each}
         </section>
@@ -775,7 +972,7 @@
             ><select
               aria-label="Observation window"
               bind:value={windowSize}
-              onchange={refresh}
+              onchange={changeWindow}
               ><option value="15m">Last 15 min</option><option value="60m"
                 >Last 60 min</option
               ><option value="all">From start</option></select
@@ -808,7 +1005,11 @@
                       ><td
                         ><button class="room-name" onclick={() => open(r)}
                           >{r.title || r.alias}</button
-                        ><small>{r.alias}</small></td
+                        ><small>{r.alias}</small>{#if r.notes}<p
+                            class="row-notes"
+                          >
+                            {r.notes}
+                          </p>{/if}</td
                       ><td>{show(r, 'Status')}</td><td class="mini"
                         ><Timeline
                           data={miniTimeline(r)}
@@ -836,7 +1037,11 @@
               {#each pageRows as r (r.room_id)}<article class="panel">
                   <button class="room-name" onclick={() => open(r)}
                     >{r.title || r.alias}</button
-                  ><small>{r.alias} · {show(r, 'Status')}</small>
+                  ><small>{r.alias} · {show(r, 'Status')}</small>{#if r.notes}<p
+                      class="row-notes"
+                    >
+                      {r.notes}
+                    </p>{/if}
                   <div class="mini">
                     <Timeline
                       data={miniTimeline(r)}
@@ -880,115 +1085,136 @@
     {#if notice}<p role="status">{notice}</p>{/if}
   </main>
 </Shell>
-{#if modal}<Dialog
-    title={modal}
-    onClose={() => {
-      modal = '';
-      issued = '';
-      conflict = undefined;
-    }}
-    wide
-  >
-    {#if modal === 'Review links'}<p>
-        All current and future rooms in this group, including code and notes.
-        Reviewers can change admission and deadlines. Use separate links for
-        individual reviewers. The secret is shown once.
-      </p>
-      <div class="form">
-        <label>Label<input bind:value={label} /></label><label
-          >Expires at<input type="datetime-local" bind:value={expiry} /></label
-        ><label
-          ><input type="checkbox" bind:checked={canClose} /> Can end individual rooms</label
-        ><button disabled={stale || !label.trim()} onclick={issue}
-          >Create link</button
-        >
-      </div>
-      {#if issued}<input
-          readonly
-          value={issued}
-          aria-label="Issued review link"
-        /><button onclick={() => copy(issued)}>Copy link</button
-        >{/if}{#each links as l (l.id)}<div class="link-row">
-          <strong>{l.label}</strong><small
-            >Created {new Date(l.created_at).toLocaleString()}</small
+{#if modal && dialogRequest}
+  {@const request = dialogRequest}
+  {#key request}<Dialog title={modal} onClose={() => closeDialog(request)} wide>
+      {#if dialogError}<p role="alert" class="error">{dialogError}</p>{/if}
+      {#if modal === 'Review links'}<p>
+          All current and future rooms in this group, including code and notes.
+          Reviewers can change admission and deadlines. Use separate links for
+          individual reviewers. The secret is shown once.
+        </p>
+        <div class="form">
+          <label>Label<input disabled={busy} bind:value={label} /></label><label
+            >Expires at<input
+              type="datetime-local"
+              disabled={busy}
+              bind:value={expiry}
+            /></label
+          ><label
+            ><input type="checkbox" disabled={busy} bind:checked={canClose} /> Can
+            end individual rooms</label
+          ><button disabled={busy || stale || !label.trim()} onclick={issue}
+            >Create link</button
           >
-          <small
-            >Expires {new Date(l.expires_at).toLocaleString()} · {l.revoked_at
-              ? 'Revoked'
-              : Date.parse(l.expires_at) <=
-                  Date.parse(overview?.as_of ?? new Date().toISOString())
-                ? 'Expired'
-                : 'Active'} · {l.can_close
-              ? 'Can end rooms'
-              : 'Review and manage'}</small
-          >
-          <small
-            >Last used {l.last_used_at
-              ? new Date(l.last_used_at).toLocaleString()
-              : 'Never'}</small
-          >
-          <button disabled={stale || !!l.revoked_at} onclick={() => revoke(l)}
-            >Revoke</button
-          >
-        </div>{/each}
-    {:else if modal === 'End Room?'}<p>
-        End {target?.title || target?.alias} ({target?.alias})? This cannot be
-        undone.
-      </p>
-      <button class="danger" disabled={busy || stale} onclick={endRoom}
-        >End Room</button
-      >
-    {:else if draft}<div class="form">
-        {#if conflict}<div role="alert" class="panel">
-            <strong
-              >Room changed while you were editing. Review the current values
-              before applying your changes.</strong
+        </div>
+        {#if issued}<input
+            readonly
+            value={issued}
+            aria-label="Issued review link"
+          /><button onclick={() => copy(issued)}>Copy link</button
+          >{/if}{#each links as l (l.id)}<div class="link-row">
+            <strong>{l.label}</strong><small
+              >Created {new Date(l.created_at).toLocaleString()}</small
             >
-            {#if modal === 'Metadata'}<p>
-                Current title: {conflict.room.title}
-              </p>
-              <p>Current notes: {conflict.room.notes || '—'}</p>
-            {:else}<p>
-                Current window: {localDateInput(conflict.room.begin_at) || '—'} –
-                {localDateInput(conflict.room.end_at) || '—'}
-              </p>
-              <p>
-                Current personal limit: {duration(conflict.room.time_limit_ms)} ·
-                Maximum users: {conflict.room.max_users ?? '—'}
-              </p>{/if}
-          </div>{/if}
-        {#if modal === 'Metadata'}<label
-            >Title<input bind:value={title} /></label
-          ><label>Notes<textarea bind:value={notes}></textarea></label
-          >{:else}<label
-            >Begin<input type="datetime-local" bind:value={begin} /></label
-          ><label>End<input type="datetime-local" bind:value={end} /></label
-          ><label
-            >Personal limit (minutes)<input
-              type="number"
-              min="1"
-              bind:value={limit}
-            /></label
-          ><label
-            >Maximum users<input
-              type="number"
-              min="1"
-              bind:value={seats}
-            /></label
-          >
-          <h3>Admissions</h3>
-          {#each admissions as a}<div>
-              {a.display_name}
-              <button
-                disabled={stale || !!a.revoked_at}
-                onclick={() => revokeAdmission(a)}>Revoke</button
-              >
-            </div>{/each}{/if}<button disabled={busy || stale} onclick={save}
-          >{conflict ? 'Apply reviewed changes' : 'Save'}</button
+            <small
+              >Expires {new Date(l.expires_at).toLocaleString()} · {l.revoked_at
+                ? 'Revoked'
+                : Date.parse(l.expires_at) <=
+                    Date.parse(overview?.as_of ?? new Date().toISOString())
+                  ? 'Expired'
+                  : 'Active'} · {l.can_close
+                ? 'Can end rooms'
+                : 'Review and manage'}</small
+            >
+            <small
+              >Last used {l.last_used_at
+                ? new Date(l.last_used_at).toLocaleString()
+                : 'Never'}</small
+            >
+            <button
+              disabled={busy || stale || !!l.revoked_at}
+              onclick={() => revoke(l)}>Revoke</button
+            >
+          </div>{/each}
+      {:else if modal === 'End Room?'}<p>
+          End {target?.title || target?.alias} ({target?.alias})? This cannot be
+          undone.
+        </p>
+        <button class="danger" disabled={busy || stale} onclick={endRoom}
+          >End Room</button
         >
-      </div>{:else}<p>Loading room…</p>{/if}
-    <button onclick={() => (modal = '')}>Cancel</button>
-  </Dialog>{/if}
+      {:else if draft}<div class="form">
+          {#if conflict}<div role="alert" class="panel">
+              <strong
+                >Room changed while you were editing. Review the current values
+                before applying your changes.</strong
+              >
+              {#if modal === 'Metadata'}<p>
+                  Current title: {conflict.room.title}
+                </p>
+                <p>Current notes: {conflict.room.notes || '—'}</p>
+              {:else}<p>
+                  Current window: {localDateInput(conflict.room.begin_at) ||
+                    '—'} –
+                  {localDateInput(conflict.room.end_at) || '—'}
+                </p>
+                <p>
+                  Current personal limit: {duration(
+                    conflict.room.time_limit_ms,
+                  )} · Maximum users: {conflict.room.max_users ?? '—'}
+                </p>{/if}
+            </div>{/if}
+          {#if modal === 'Metadata'}<label
+              >Title<input disabled={busy} bind:value={title} /></label
+            ><label
+              >Notes<textarea disabled={busy} bind:value={notes}
+              ></textarea></label
+            >{:else}<label
+              >Begin<input
+                type="datetime-local"
+                disabled={busy}
+                bind:value={begin}
+              /></label
+            ><label
+              >End<input
+                type="datetime-local"
+                disabled={busy}
+                bind:value={end}
+              /></label
+            ><label
+              >Personal limit (minutes)<input
+                type="number"
+                min="1"
+                disabled={busy}
+                bind:value={limit}
+              /><small
+                >Measured from first admission. A blank limit removes the
+                personal time limit.</small
+              ></label
+            ><label
+              >Maximum users<input
+                type="number"
+                min="1"
+                disabled={busy}
+                bind:value={seats}
+                max={Number(draft.room.effective_policy.max_participants) ||
+                  undefined}
+              /><small>Leave blank to use the room policy limit.</small></label
+            >
+            <h3>Admissions</h3>
+            {#each admissions as a}<div>
+                {a.display_name}
+                <button
+                  disabled={busy || stale || !!a.revoked_at}
+                  onclick={() => revokeAdmission(a)}>Revoke</button
+                >
+              </div>{/each}{/if}<button disabled={busy || stale} onclick={save}
+            >{conflict ? 'Apply reviewed changes' : 'Save'}</button
+          >
+        </div>{:else if busy}<p>Loading room…</p>{/if}
+      <button onclick={() => closeDialog(request)}>Cancel</button>
+    </Dialog>{/key}{/if}
 
 <style>
   .review {
@@ -1068,8 +1294,31 @@
     padding: 14px;
     border-right: 1px solid var(--border);
   }
+  .row-notes {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 24rem;
+    color: var(--muted);
+    margin: 6px 0 0;
+  }
+  .room-notes {
+    padding: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .icon {
+    width: 15px;
+    height: 15px;
+    vertical-align: middle;
+  }
+  .context-totals {
+    grid-template-columns: repeat(4, 1fr);
+  }
   .room-totals {
     grid-template-columns: repeat(6, 1fr);
+  }
+  .totals > small {
+    padding: 10px 14px;
   }
   .totals strong {
     font-size: 24px;

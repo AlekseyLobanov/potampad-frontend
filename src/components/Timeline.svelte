@@ -27,6 +27,7 @@
     changes = [],
     intervals = [],
     selectRun,
+    selectContext,
     select,
     revision,
     showSeek,
@@ -41,6 +42,7 @@
     changes?: readonly ReviewNote[];
     intervals?: readonly ContextInterval[];
     selectRun: (run: HistoryRun) => void;
+    selectContext?: (interval: ContextInterval) => void;
     select: (revision: number, atEvent?: number) => void;
     revision?: number;
     showSeek: boolean;
@@ -488,7 +490,7 @@
         {#each contextTracks as [key, track] (key)}
           <div class="context-row">
             {#each track as { interval, start, end } (`${interval.id}:${start}`)}
-              {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)}`}
+              {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)} · ${interval.source}`}
               <button
                 type="button"
                 class="context"
@@ -504,8 +506,10 @@
                 onfocus={(event) => showTip(event, description)}
                 onblur={hideTip}
                 onkeydown={tipKey}
-                onclick={(event) => showTip(event, description)}
-                >{interval.display_name}</button
+                onclick={(event) => {
+                  showTip(event, description);
+                  selectContext?.(interval);
+                }}>{interval.display_name}</button
               >
             {/each}
           </div>

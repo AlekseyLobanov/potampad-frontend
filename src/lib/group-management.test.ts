@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Operation } from './group-management';
 import {
   temporalPatch,
+  groupActionInput,
   startAction,
   readOperation,
   deleteGroup,
@@ -364,3 +365,63 @@ it.each(['completed', 'running', 'error'] as const)(
     }
   },
 );
+
+it('validates every review action and encodes the optional room target', () => {
+  const state = {
+    minutes: '5',
+    begin: '2027-01-01T10:00Z',
+    end: '2027-01-01T11:00Z',
+  };
+  const now = Date.parse('2026-12-29T00:00Z');
+  expect(groupActionInput({ ...state, action: 'close' })).toEqual({
+    action: 'close',
+  });
+  expect(groupActionInput({ ...state, action: 'extend' }, 'room')).toEqual({
+    action: 'extend',
+    delta_ms: 300000,
+    room_id: 'room',
+  });
+  expect(groupActionInput({ ...state, action: 'extend_both' })).toEqual({
+    action: 'extend_both',
+    delta_ms: 300000,
+  });
+  expect(
+    groupActionInput({ ...state, action: 'deadline' }, undefined, now),
+  ).toEqual({ action: 'deadline', deadline_at: '2027-01-01T11:00:00.000Z' });
+  expect(groupActionInput({ ...state, action: 'window' })).toEqual({
+    action: 'window',
+    begin_at: '2027-01-01T10:00:00.000Z',
+    end_at: '2027-01-01T11:00:00.000Z',
+  });
+  expect(
+    groupActionInput({ ...state, action: 'window', begin: '', end: '' }),
+  ).toEqual({ action: 'window', begin_at: null, end_at: null });
+  expect(groupActionInput({ ...state, action: 'execution_enable' })).toEqual({
+    action: 'execution',
+    enabled: true,
+  });
+  expect(groupActionInput({ ...state, action: 'execution_disable' })).toEqual({
+    action: 'execution',
+    enabled: false,
+  });
+  expect(groupActionInput({ ...state, action: 'admission_enable' })).toEqual({
+    action: 'admission',
+    enabled: true,
+  });
+  expect(groupActionInput({ ...state, action: 'admission_disable' })).toEqual({
+    action: 'admission',
+    enabled: false,
+  });
+  for (const minutes of ['0', '-1', 'abc', '600000'])
+    expect(() =>
+      groupActionInput({ ...state, action: 'extend', minutes }),
+    ).toThrow();
+  for (const end of ['', '2026-12-01T00:00Z'])
+    expect(() =>
+      groupActionInput({ ...state, action: 'deadline', end }, undefined, now),
+    ).toThrow();
+  for (const end of ['', state.begin])
+    expect(() =>
+      groupActionInput({ ...state, action: 'window', end }),
+    ).toThrow();
+});
