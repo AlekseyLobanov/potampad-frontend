@@ -38,10 +38,21 @@
   let history = $state.raw<MetricsHistory>();
   let diagnosis = $state.raw<InstanceHealth>();
   let healthError = $state('');
+  let healthReceivedAt = $state<number>();
+  let healthNow = $state(performance.now());
+  const healthTimeoutMs = 5000;
+  const metricsTimeoutMs = 10000;
+  const healthStale = $derived(
+    !!healthError ||
+      (healthReceivedAt !== undefined &&
+        healthNow - healthReceivedAt > refreshSeconds * 1000 + healthTimeoutMs),
+  );
   let busy = $state(false);
   let error = $state('');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: AbortController | undefined;
+  let healthTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeHealth: AbortController | undefined;
   let mounted = false;
 
   const availableFrom = $derived(
@@ -177,83 +188,140 @@
     updateInputs();
   }
 
-  function schedule() {
+  function scheduleMetrics() {
     clearTimeout(timer);
-    if (mounted && !paused)
-      timer = setTimeout(() => void refresh(), refreshSeconds * 1000);
+    if (mounted && !paused && !active)
+      timer = setTimeout(() => void refreshMetrics(), refreshSeconds * 1000);
   }
 
-  async function refresh() {
+  function scheduleHealth() {
+    clearTimeout(healthTimer);
+    if (mounted && !paused && !activeHealth)
+      healthTimer = setTimeout(
+        () => void refreshHealth(),
+        refreshSeconds * 1000,
+      );
+  }
+
+  async function refreshHealth() {
+    clearTimeout(healthTimer);
+    activeHealth?.abort();
+    const controller = new AbortController();
+    activeHealth = controller;
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(healthTimeoutMs),
+    ]);
+    try {
+      const result = await getHealth(signal);
+      if (signal.aborted || activeHealth !== controller) return;
+      diagnosis = result;
+      healthReceivedAt = performance.now();
+      healthNow = healthReceivedAt;
+      healthError = '';
+    } catch (failure) {
+      if (controller.signal.aborted || activeHealth !== controller) return;
+      if (failure instanceof ApiError && failure.status === 401) {
+        expireSession();
+        return;
+      }
+      if (failure instanceof ApiError && failure.status === 404) {
+        diagnosis = undefined;
+        healthReceivedAt = undefined;
+        healthError = 'Diagnostics unavailable on this server.';
+      } else {
+        healthError =
+          'Health refresh failed. Last available data may be stale.';
+      }
+    } finally {
+      if (activeHealth === controller) {
+        activeHealth = undefined;
+        scheduleHealth();
+      }
+    }
+  }
+
+  async function refreshMetrics() {
     clearTimeout(timer);
     active?.abort();
     const controller = new AbortController();
     active = controller;
     busy = true;
     error = '';
-    const healthRequest = getHealth(
-      AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
-    )
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          diagnosis = result;
-          healthError = '';
-        }
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && failure.status === 401) {
-          diagnosis = undefined;
-          onExpired();
-          return;
-        }
-        if (failure instanceof ApiError && failure.status === 404)
-          diagnosis = undefined;
-        healthError =
-          failure instanceof ApiError && failure.status === 404
-            ? 'Diagnostics unavailable on this server.'
-            : 'Health refresh failed. Last available data may be stale.';
-      });
     try {
-      const next = await getMetrics(controller.signal);
-      if (controller.signal.aborted) return;
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(metricsTimeoutMs),
+      ]);
+      const next = await getMetrics(signal);
+      if (signal.aborted || active !== controller) return;
       status = next;
       now = Date.now();
       if (next.enabled && next.history_enabled) {
         setMovingRange(next);
+        const historySignal = AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(metricsTimeoutMs),
+        ]);
         const result = await getMetricsHistory(
           range,
           next.sample_interval_ms,
-          controller.signal,
+          historySignal,
         );
-        if (controller.signal.aborted) return;
+        if (historySignal.aborted || active !== controller) return;
         history = result;
       } else {
         history = undefined;
       }
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || active !== controller) return;
       if (failure instanceof ApiError && failure.status === 401) {
-        onExpired();
+        expireSession();
         return;
       }
       error =
         'Metrics could not be refreshed. Showing the last available data.';
     } finally {
-      await healthRequest;
       if (active === controller) {
+        active = undefined;
         busy = false;
-        schedule();
+        scheduleMetrics();
       }
     }
   }
 
+  function stopPolling() {
+    mounted = false;
+    clearTimeout(timer);
+    clearTimeout(healthTimer);
+    active?.abort();
+    activeHealth?.abort();
+  }
+
+  function expireSession() {
+    if (!mounted) return;
+    stopPolling();
+    diagnosis = undefined;
+    healthReceivedAt = undefined;
+    onExpired();
+  }
+
+  function refresh() {
+    void refreshHealth();
+    void refreshMetrics();
+  }
+
   onMount(() => {
     mounted = true;
-    void refresh();
+    refresh();
+    // Freshness advances even when metrics are blocked or polling is paused.
+    const ageTimer = setInterval(() => {
+      now = Date.now();
+      healthNow = performance.now();
+    }, 1000);
     return () => {
-      mounted = false;
-      clearTimeout(timer);
-      active?.abort();
+      stopPolling();
+      clearInterval(ageTimer);
     };
   });
 
@@ -288,13 +356,16 @@
 
   function togglePause() {
     paused = !paused;
-    if (paused) clearTimeout(timer);
-    else void refresh();
+    if (paused) {
+      clearTimeout(timer);
+      clearTimeout(healthTimer);
+    } else refresh();
   }
 
   function changeRefresh(event: Event) {
     refreshSeconds = Number((event.currentTarget as HTMLSelectElement).value);
-    schedule();
+    scheduleMetrics();
+    scheduleHealth();
   }
 
   function timeLabel(timestamp: number | undefined) {
@@ -314,10 +385,10 @@
       {#if diagnosis}
         <span
           class="health-pill"
-          class:good={diagnosis.status === 'ok' && !healthError}
-          class:bad={diagnosis.status !== 'ok' || !!healthError}
+          class:good={diagnosis.status === 'ok' && !healthStale}
+          class:bad={diagnosis.status !== 'ok' || healthStale}
         >
-          <span class="dot"></span>{healthError
+          <span class="dot"></span>{healthStale
             ? 'Health data stale'
             : diagnosis.status}
         </span>
@@ -338,7 +409,11 @@
           ? 'yes'
           : 'no'}</strong
       >
-      <p>Checked {new Date(diagnosis.checked_at).toLocaleString()}</p>
+      <p>
+        Checked {new Date(diagnosis.checked_at).toLocaleString()}{healthStale
+          ? ' · stale'
+          : ''}
+      </p>
       <ul class="health-checks">
         {#each Object.entries(diagnosis.checks) as [name, check] (name)}
           <li>
