@@ -57,7 +57,7 @@ def create_suggested_room(page, base):
     assert len(alias.split("-")) == rules["alias"]["word_count"]
     field = page.get_by_label("Room alias", exact=True)
     expect(field).to_have_value(alias)
-    expect(page.get_by_text("We picked a room name for you. You can change it.", exact=True)).to_be_visible()
+    expect(page.locator("#alias-hint")).to_contain_text("We picked a room name for you. You can change it.")
     page.get_by_label("Display name", exact=True).fill("Alex")
     create = page.get_by_role("button", name="Create room", exact=True)
     expect(create).to_be_enabled()
