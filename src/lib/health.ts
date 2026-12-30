@@ -38,3 +38,34 @@ const reasonLabels: Record<string, string> = {
 export function healthReason(reason: string): string {
   return reasonLabels[reason] ?? 'Unknown reason';
 }
+
+// Keep the report inside the viewport without extending the dashboard's scroll area.
+export function healthDetailsPosition(
+  anchor: Pick<DOMRect, 'top' | 'bottom' | 'right'>,
+  viewportWidth: number,
+  viewportHeight: number,
+): string | undefined {
+  const edge = 12;
+  if (
+    viewportWidth <= edge * 2 ||
+    viewportHeight <= edge * 2 ||
+    anchor.bottom <= 0 ||
+    anchor.top >= viewportHeight
+  )
+    return undefined;
+  const width = Math.min(390, viewportWidth - edge * 2);
+  const desiredHeight = Math.min(500, viewportHeight - edge * 2);
+  const below = viewportHeight - anchor.bottom - edge;
+  const above = anchor.top - edge;
+  const downward = below >= desiredHeight || below >= above;
+  const maxHeight = Math.min(desiredHeight, downward ? below : above);
+  if (maxHeight <= 0) return undefined;
+  const left = Math.max(
+    edge,
+    Math.min(anchor.right - width, viewportWidth - edge - width),
+  );
+  const vertical = downward
+    ? `top:${anchor.bottom}px`
+    : `bottom:${viewportHeight - anchor.top}px`;
+  return `${vertical};left:${left}px;width:${width}px;max-height:${maxHeight}px`;
+}

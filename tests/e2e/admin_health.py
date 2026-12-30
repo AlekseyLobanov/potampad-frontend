@@ -135,5 +135,33 @@ with sync_playwright() as pw:
         expect(region).to_have_count(0)
         assert not errors, errors
         page.close()
+    # A short viewport must scroll the report itself, never extend the dashboard.
+    for width, height, touch in ((761, 500, False), (760, 500, False), (320, 480, True), (390, 320, True)):
+        page = browser.new_page(viewport={"width": width, "height": height}, has_touch=touch)
+        page.goto(BASE + "/admin")
+        page.get_by_label("Administration token").fill(TOKEN)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        trigger = page.get_by_role("button", name="Instance health details")
+        region = page.get_by_role("region", name="Instance health")
+        expect(trigger).to_be_visible()
+        trigger.scroll_into_view_if_needed()
+        layout = page.locator(".admin-layout")
+        before = layout.evaluate("(e) => [e.scrollHeight, e.scrollTop]")
+        if touch:
+            trigger.tap()
+        else:
+            trigger.hover()
+        expect(region).to_be_visible()
+        box = region.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
+        assert box["y"] >= 0 and box["y"] + box["height"] <= height + 1
+        assert layout.evaluate("(e) => [e.scrollHeight, e.scrollTop]") == before
+        region.evaluate("(e) => e.scrollTop = e.scrollHeight")
+        last = region.get_by_text("runtime settings", exact=True)
+        expect(last).to_be_in_viewport()
+        assert layout.evaluate("(e) => [e.scrollHeight, e.scrollTop]") == before
+        page.keyboard.press("Escape")
+        expect(region).to_have_count(0)
+        page.close()
     browser.close()
     print("Admin health desktop/mobile, metrics off, states, stale, old backend, logout: PASS")

@@ -1,12 +1,39 @@
 <script lang="ts">
-  import { healthReason, type InstanceHealth } from '../lib/health';
+  import { onMount } from 'svelte';
+  import {
+    healthDetailsPosition,
+    healthReason,
+    type InstanceHealth,
+  } from '../lib/health';
 
   let { diagnosis, stale }: { diagnosis: InstanceHealth; stale: boolean } =
     $props();
   let wrapper = $state<HTMLDivElement>();
   let trigger = $state<HTMLButtonElement>();
   let open = $state(false);
+  let detailsStyle = $state('');
   const detailsID = $props.id();
+
+  function positionDetails() {
+    if (!open || !trigger?.parentElement) return;
+    const position = healthDetailsPosition(
+      trigger.parentElement.getBoundingClientRect(),
+      document.documentElement.clientWidth,
+      document.documentElement.clientHeight,
+    );
+    if (position === undefined) open = false;
+    else detailsStyle = position;
+  }
+
+  function showDetails() {
+    open = true;
+    positionDetails();
+  }
+
+  onMount(() => {
+    window.addEventListener('scroll', positionDetails, true);
+    return () => window.removeEventListener('scroll', positionDetails, true);
+  });
 
   function outside(event: MouseEvent) {
     if (
@@ -25,7 +52,11 @@
   }
 </script>
 
-<svelte:window onclick={outside} onkeydown={dismiss} />
+<svelte:window
+  onclick={outside}
+  onkeydown={dismiss}
+  onresize={positionDetails}
+/>
 
 <div
   class="health-status"
@@ -64,12 +95,12 @@
       aria-expanded={open}
       aria-controls={open ? detailsID : undefined}
       onpointerenter={(event) => {
-        if (event.pointerType === 'mouse') open = true;
+        if (event.pointerType === 'mouse') showDetails();
       }}
       onfocus={() => {
-        if (trigger?.matches(':focus-visible')) open = true;
+        if (trigger?.matches(':focus-visible')) showDetails();
       }}
-      onclick={() => (open = true)}
+      onclick={showDetails}
     >
       <svg
         viewBox="0 0 20 20"
@@ -90,6 +121,7 @@
       id={detailsID}
       aria-label="Instance health"
       class="health-details"
+      style={detailsStyle}
       tabindex="0"
     >
       <strong
@@ -174,12 +206,8 @@
     height: 17px;
   }
   .health-details {
-    position: absolute;
+    position: fixed;
     z-index: 20;
-    inset-block-start: 100%;
-    inset-inline-end: 0;
-    width: min(390px, calc(100vw - 32px));
-    max-height: min(65vh, 500px);
     overflow: auto;
     overscroll-behavior: contain;
     padding: 12px 14px;
@@ -231,11 +259,6 @@
   @media (max-width: 760px) {
     .health-status {
       width: 100%;
-    }
-    .health-details {
-      inset-inline-start: 0;
-      inset-inline-end: auto;
-      width: min(390px, 100%);
     }
   }
 </style>

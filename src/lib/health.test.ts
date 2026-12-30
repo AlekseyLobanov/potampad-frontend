@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { getHealth, healthReason, type InstanceHealth } from './health';
+import {
+  getHealth,
+  healthDetailsPosition,
+  healthReason,
+  type InstanceHealth,
+} from './health';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -32,4 +37,43 @@ it('requests authenticated diagnosis independently of metrics', async () => {
     'Scheduled operation has not completed recently',
   );
   expect(healthReason('unrecognized')).toBe('Unknown reason');
+});
+
+it('places health details below the status when the report fits', () => {
+  expect(
+    healthDetailsPosition({ top: 198, bottom: 231, right: 1404 }, 1440, 900),
+  ).toBe('top:231px;left:1014px;width:390px;max-height:500px');
+});
+
+it('flips health details above the status in a short viewport', () => {
+  expect(
+    healthDetailsPosition({ top: 286, bottom: 319, right: 90 }, 390, 320),
+  ).toBe('bottom:34px;left:12px;width:366px;max-height:274px');
+});
+
+it('limits health details to the larger available space and clamps to the viewport', () => {
+  expect(
+    healthDetailsPosition({ top: 186, bottom: 219, right: 755 }, 761, 500),
+  ).toBe('top:219px;left:359px;width:390px;max-height:269px');
+  expect(
+    healthDetailsPosition({ top: 286, bottom: 319, right: 90 }, 320, 480),
+  ).toBe('bottom:194px;left:12px;width:296px;max-height:274px');
+});
+
+it('closes the report if the anchor is outside the viewport or no space is available', () => {
+  expect(
+    healthDetailsPosition({ top: -50, bottom: 0, right: 90 }, 390, 320),
+  ).toBeUndefined();
+  expect(
+    healthDetailsPosition({ top: 320, bottom: 353, right: 90 }, 390, 320),
+  ).toBeUndefined();
+  expect(
+    healthDetailsPosition({ top: 12, bottom: 40, right: 90 }, 20, 320),
+  ).toBeUndefined();
+  expect(
+    healthDetailsPosition({ top: 12, bottom: 40, right: 90 }, 390, 20),
+  ).toBeUndefined();
+  expect(
+    healthDetailsPosition({ top: 10, bottom: 310, right: 90 }, 390, 320),
+  ).toBeUndefined();
 });
