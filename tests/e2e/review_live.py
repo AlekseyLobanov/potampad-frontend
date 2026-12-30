@@ -3,6 +3,7 @@ import os
 import re
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Error, expect, sync_playwright
@@ -231,7 +232,7 @@ class ReviewLive(unittest.TestCase):
             expect(self.panel.get_by_label("Playback time")).to_have_count(0)
             expect(self.timeline).to_have_attribute("data-last-revision", "3")
         else:
-            expect(self.timeline.get_by_role("img")).to_have_count(0)
+            expect(self.timeline.locator(".plot > svg")).to_have_count(0)
             expect(self.timeline.get_by_label("Timeline revision")).to_have_count(0)
             expect(self.panel.get_by_label("Playback time")).to_have_attribute("aria-valuetext", "Revision 2")
             self.button("Play").click()
@@ -630,7 +631,7 @@ class ReviewLive(unittest.TestCase):
 
         self.reviewer.route("**/history/analytics?*", analytics)
         self.first_edit()
-        chart = self.timeline.get_by_role("img", name="Characters edited by time")
+        chart = self.timeline.get_by_role("group", name="Characters edited by time")
         tip = self.timeline.get_by_role("tooltip")
         chart.get_by_role("group", name=re.compile("Total: 10 · Added: 8 · Removed: 2")).locator("rect").first.hover()
         expect(tip).to_contain_text("Total: 10 · Added: 8 · Removed: 2")
@@ -655,6 +656,36 @@ class ReviewLive(unittest.TestCase):
         expect(tip.filter(has_text="Total:")).to_have_count(0)
         expect(tip).to_have_text("Code size")
 
+    def test_edit_activity_clips_exceptional_peaks(self):
+        start = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+        def analytics(route):
+            response = route.fetch()
+            data = response.json()
+            if data["size"]:
+                stamp = lambda i: (start + timedelta(minutes=i)).isoformat()
+                data["range_start_at"], data["range_end_at"] = stamp(0), stamp(10)
+                data["edits"] = [
+                    dict(started_at=stamp(i), ended_at=stamp(i + 1), added=added, deleted=deleted)
+                    for i, (added, deleted) in enumerate([(100, 0)] * 9 + [(200, 100)])
+                ]
+            route.fulfill(response=response, json=data)
+
+        self.reviewer.route("**/history/analytics?*", analytics)
+        self.first_edit()
+        chart = self.timeline.get_by_role("group", name="Characters edited by time")
+        peak = chart.get_by_role("group", name=re.compile("Total: 300 · Added: 200 · Removed: 100"))
+        expect(self.timeline.locator(".peak-labels")).to_have_text("↑300")
+        heights = peak.locator("rect").evaluate_all("(rects) => rects.map(rect => Number(rect.getAttribute('height')))")
+        self.assertAlmostEqual(sum(heights), 36)
+        self.assertAlmostEqual(heights[0] / heights[1], 2)
+        peak.focus()
+        expect(self.timeline.get_by_role("tooltip")).to_contain_text("Total: 300 · Added: 200 · Removed: 100")
+        peak.press("Escape")
+        expect(self.timeline.get_by_role("tooltip")).to_have_count(0)
+        self.timeline.get_by_role("button", name="Code size", exact=True).click()
+        expect(self.timeline.locator(".peak-labels")).to_have_count(0)
+
     def test_metric_survives_live_update(self):
         self.first_edit()
         metric = self.timeline.get_by_role("button", name="Code size", exact=True)
@@ -666,10 +697,12 @@ class ReviewLive(unittest.TestCase):
             expect(self.timeline).to_have_attribute("data-last-revision", str(revision))
             expect(metric).to_have_attribute("aria-pressed", "true")
             expect(metric).to_be_focused()
-        expect(self.timeline.get_by_role("img", name="Document size by time")).to_be_visible()
-        metric.press("Enter")
+        expect(self.timeline.get_by_role("group", name="Document size by time")).to_be_visible()
+        edits = self.timeline.get_by_role("button", name="Edit activity", exact=True)
+        edits.press("Enter")
+        expect(edits).to_have_attribute("aria-pressed", "true")
         expect(metric).to_have_attribute("aria-pressed", "false")
-        expect(self.timeline.get_by_role("img", name="Characters edited by time")).to_be_visible()
+        expect(self.timeline.get_by_role("group", name="Characters edited by time")).to_be_visible()
 
     def test_keep_visible_revision_after_many_edits(self):
         self.editor.press_sequentially("x" * 200)

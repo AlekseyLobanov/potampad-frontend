@@ -329,3 +329,22 @@ export function markerLabel(type: string): string {
       return type.replace(/_/g, ' ');
   }
 }
+
+type EditCounts = Pick<TimelineBucket, 'added' | 'deleted'>;
+
+export function editActivityLimit(buckets: readonly EditCounts[]): number {
+  const values = buckets
+    .map(({ added, deleted }) => added + deleted)
+    .filter((value) => value > 0)
+    .sort((a, b) => a - b);
+  const max = values.at(-1) ?? 1;
+  if (values.length < 10) return max;
+  const p90 = values[Math.ceil((9 * values.length) / 10) - 1];
+  return 2 * max > 5 * p90 ? Math.ceil((7 * p90) / 5) : max;
+}
+
+export function editActivityHeight(bucket: EditCounts, limit: number) {
+  const value = bucket.added + bucket.deleted;
+  const total = Math.min(value, limit);
+  return { total, added: value ? (total * bucket.added) / value : 0 };
+}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HistoryIcon from './HistoryIcon.svelte';
   import { onDestroy, tick, untrack } from 'svelte';
   import {
     nextDelayMs,
@@ -160,7 +161,8 @@
   <div class="playback">
     <div class="play-row">
       <button type="button" onclick={playing ? pausePlayback : play}
-        >{playing ? 'Pause' : 'Play'}</button
+        ><HistoryIcon kind={playing ? 'pause' : 'play'} />
+        {playing ? 'Pause' : 'Play'}</button
       >
       <select aria-label="Playback speed" bind:value={speed}>
         {#each [0.5, 1, 2, 4, 8, 16] as rate (rate)}<option value={rate}

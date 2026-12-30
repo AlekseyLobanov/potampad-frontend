@@ -1,7 +1,10 @@
 <script lang="ts">
+  import HistoryIcon from './HistoryIcon.svelte';
   import { onDestroy, onMount } from 'svelte';
   import { runStatusLabels } from '../lib/execution/model';
   import {
+    editActivityLimit,
+    editActivityHeight,
     formatInterviewElapsed,
     compactContextBands,
     timelineContextTracks,
@@ -54,9 +57,10 @@
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
-  const metricLabel = $derived(
-    metric === 'edits' ? 'Edit activity' : 'Code size',
-  );
+  const modes = [
+    { value: 'edits', label: 'Edit activity' },
+    { value: 'size', label: 'Code size' },
+  ] as const;
   let legend = $state(false);
   let tip = $state.raw<{
     anchor: Element;
@@ -93,12 +97,30 @@
   );
   const maximum = $derived(
     metric === 'edits'
-      ? Math.max(
-          1,
-          ...(data?.edits.map((bucket) => bucket.added + bucket.deleted) ?? []),
-        )
+      ? editActivityLimit(data?.edits ?? [])
       : Math.max(1, ...(data?.size.map((point) => point.char_count) ?? [])),
   );
+  const peaks = $derived.by(() => {
+    if (metric !== 'edits' || !graphWidth) return [];
+    const rows: number[] = [];
+    return (data?.edits ?? [])
+      .filter((bucket) => bucket.added + bucket.deleted > maximum)
+      .map((bucket) => {
+        const total = bucket.added + bucket.deleted;
+        const center =
+          (x(Date.parse(bucket.started_at)) + x(Date.parse(bucket.ended_at))) /
+          2;
+        const half = Math.min(graphWidth / 2, (String(total).length + 2) * 4);
+        const left = Math.max(
+          half,
+          Math.min(graphWidth - half, (center * graphWidth) / 100),
+        );
+        let row = rows.findIndex((last) => left - half >= last + 4);
+        if (row === -1) row = rows.length;
+        rows[row] = left + half;
+        return { bucket, total, left, row };
+      });
+  });
   const laterChanges = $derived(
     changes.filter(
       (note) => !Number.isFinite(last) || Date.parse(note.recorded_at) > last,
@@ -147,7 +169,7 @@
       ...runs.map((run) => ({
         key: `run-${run.run_id}`,
         at: Date.parse(run.started_at),
-        symbol: '▶',
+        symbol: 'run',
         label: `Run · ${run.author_display_name ?? 'Participant'} · ${(run.status ?? run.result?.status) ? runStatusLabels[(run.status ?? run.result?.status)!] : 'Running'}`,
         select: () => selectRun(run),
       })),
@@ -157,7 +179,7 @@
             .map((bucket) => ({
               key: `run-bucket-${bucket.started_at}`,
               at: Date.parse(bucket.started_at),
-              symbol: '▶',
+              symbol: 'run',
               label: `${bucket.runs} run${bucket.runs === 1 ? '' : 's'} in bucket`,
               select: () => select(0),
             }))
@@ -165,14 +187,14 @@
       ...notes.map((note) => ({
         key: `note-${note.id}`,
         at: Date.parse(note.anchor_at),
-        symbol: '◆',
+        symbol: 'note',
         label: `Review note · ${note.text}`,
         select: () => select(note.revision, note.event_seq),
       })),
       ...changes.map((note) => ({
         key: `change-${note.review_seq}`,
         at: Date.parse(note.recorded_at),
-        symbol: '✎',
+        symbol: 'edit-note',
         label: `Note edited · ${note.editor_name} · ${note.before} → ${note.text}`,
         select: () => select(note.revision, note.event_seq),
       })),
@@ -298,6 +320,42 @@
   data-last-revision={data?.size.at(-1)?.revision}
 >
   <div class="timeline-head">
+    <div class="metric-group" role="group" aria-label="Timeline metric">
+      {#each modes as mode (mode.value)}
+        <button
+          type="button"
+          class="metric"
+          aria-label={mode.label}
+          aria-pressed={metric === mode.value}
+          onpointerenter={(event) => showTip(event, mode.label)}
+          onpointerleave={hideTip}
+          onfocus={(event) => showTip(event, mode.label)}
+          onblur={hideTip}
+          onkeydown={tipKey}
+          onclick={(event) => {
+            metric = mode.value;
+            showTip(event, mode.label);
+          }}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            {#if mode.value === 'edits'}
+              <path d="M3 20h18M5 17v-6h3v6m3 0V4h3v13m3 0V8h3v9" />
+            {:else}
+              <path d="M3 19h6v-6h6V6h6" />
+            {/if}
+          </svg>
+          <span>{mode.label}</span>
+        </button>
+      {/each}
+    </div>
     <div class="legend">
       <button
         type="button"
@@ -327,12 +385,14 @@
           <strong>Timeline legend</strong>
           <dl>
             <dt>Edit activity</dt>
-            <dd>Characters added and removed</dd>
+            <dd>
+              <i class="added"></i> Added · <i class="removed"></i> Removed
+            </dd>
             <dt>Code size</dt>
             <dd>Total characters in each revision</dd>
-            <dt><span aria-hidden="true">▶ </span>Run</dt>
+            <dt><HistoryIcon kind="run" /> Run</dt>
             <dd>Code execution</dd>
-            <dt><span aria-hidden="true">◆ </span>Review note</dt>
+            <dt><HistoryIcon kind="note" /> Review note</dt>
             <dd>Note attached to a revision</dd>
             <dt>Named bar</dt>
             <dd>Participant context</dd>
@@ -344,23 +404,14 @@
         </div>
       {/if}
     </div>
-    <button
-      type="button"
-      class="metric"
-      aria-label="Code size"
-      aria-pressed={metric === 'size'}
-      onpointerenter={(event) => showTip(event, metricLabel)}
-      onpointerleave={hideTip}
-      onfocus={(event) => showTip(event, metricLabel)}
-      onblur={hideTip}
-      onkeydown={tipKey}
-      onclick={(event) => {
-        metric = metric === 'edits' ? 'size' : 'edits';
-        showTip(event, metric === 'edits' ? 'Edit activity' : 'Code size');
-      }}
-    >
-      <span class="metric-icon {metric}" aria-hidden="true"></span>
-    </button>
+    <div class="metric-key" aria-hidden="true">
+      {#if metric === 'edits'}
+        <span><i class="added"></i>Added</span>
+        <span><i class="removed"></i>Removed</span>
+      {:else}
+        <span><i class="added"></i>Code size</span>
+      {/if}
+    </div>
     <span class="spacer"></span>
     {#if addNote}
       <button
@@ -368,14 +419,15 @@
         class="ghost add-note"
         aria-label="Add note"
         title="Add note"
-        onclick={addNote}><span aria-hidden="true">＋</span></button
+        onclick={addNote}
+        ><HistoryIcon kind="add-note" /><span>Add note</span></button
       >
     {/if}
     <strong
       class="duration"
-      aria-label="Interview duration"
-      title="Elapsed time since the first candidate joined"
-      >{durationLabel}</strong
+      aria-label="Room duration"
+      title="Elapsed time since the first participant joined"
+      ><HistoryIcon kind="clock" /> {durationLabel}</strong
     >
   </div>
   {#if data && Number.isFinite(first)}
@@ -384,137 +436,169 @@
       bind:clientWidth={graphWidth}
       style:--context-rows={contextTracks.length + compactTracks.length}
     >
-      <svg
-        viewBox="0 0 100 44"
-        preserveAspectRatio="none"
-        role="img"
-        aria-label={metric === 'edits'
-          ? 'Characters edited by time'
-          : 'Document size by time'}
-      >
-        <path
-          d="M2 40H98"
-          stroke="var(--border)"
-          vector-effect="non-scaling-stroke"
-        />
-        {#each ticks as tick (tick.at)}
-          <path
-            d={`M${x(tick.at)} 0V44`}
-            stroke="var(--muted)"
-            stroke-opacity={tick.bold ? 0.55 : 0.32}
-            stroke-width={tick.bold ? 1.4 : 1}
-            stroke-dasharray="2 3"
-            vector-effect="non-scaling-stroke"
-          />
-        {/each}
-        {#if metric === 'size'}
-          <path
-            d={sizePath}
-            fill="none"
-            stroke="var(--accent)"
-            stroke-width="2"
-            vector-effect="non-scaling-stroke"
-          />
-        {:else}
-          {#each data.edits as bucket (bucket.started_at)}
-            {@const value = bucket.added + bucket.deleted}
-            {@const left = x(Date.parse(bucket.started_at))}
-            {@const right = x(Date.parse(bucket.ended_at))}
-            {#if value}
-              {@const width = Math.max(0.5, right - left - 0.3)}
-              {@const description = editDescription(bucket)}
-              <g
-                role="group"
-                aria-label={description}
-                onpointerenter={(event) =>
-                  showTip(event, description, bucket.started_at)}
-                onpointerleave={hideTip}
-              >
-                {#if bucket.added}
-                  <rect
-                    class="edit-added"
-                    x={left}
-                    y={y(bucket.added)}
-                    {width}
-                    height={40 - y(bucket.added)}
-                  />
-                {/if}
-                {#if bucket.deleted}
-                  <rect
-                    class="edit-deleted"
-                    x={left}
-                    y={y(value)}
-                    {width}
-                    height={y(bucket.added) - y(value)}
-                  />
-                {/if}
-              </g>
-            {/if}
+      {#if peaks.length}
+        <div
+          class="peak-labels"
+          style:height={`${(Math.max(...peaks.map((peak) => peak.row)) + 1) * 15}px`}
+        >
+          {#each peaks as peak (peak.bucket.started_at)}
+            <span style:left={`${peak.left}px`} style:top={`${peak.row * 15}px`}
+              >↑{peak.total}</span
+            >
           {/each}
-        {/if}
-      </svg>
-      <div
-        class="context-overlay"
-        class:scrollable={contextTracks.length > 6}
-        role="group"
-        aria-label="Participant context"
-        onscroll={() => {
-          tip =
-            tip && document.activeElement === tip.anchor
-              ? {
-                  ...tip,
-                  ...timelineTooltipPosition(
-                    tip.anchor.getBoundingClientRect(),
-                  ),
-                }
-              : undefined;
-        }}
-      >
-        {#each compactTracks as track (track.kind)}
-          <div class="context-row">
-            {#each track.buckets as bucket (bucket.started_at)}
-              {@const description = `${track.label} · at least one client in each of ${bucket.buckets} marked time bucket${bucket.buckets === 1 ? '' : 's'}; exact interval boundaries unavailable`}
-              <button
-                type="button"
-                class="context"
-                class:connection={track.kind === 'disconnected'}
-                aria-label={description}
-                style:--context-color={contextColor(track.kind)}
-                style:left={`${x(Date.parse(bucket.started_at))}%`}
-                style:width={`${Math.max(0.5, x(Date.parse(bucket.ended_at)) - x(Date.parse(bucket.started_at)))}%`}
-                title={description}
-                onclick={() => select(0)}>{track.label}</button
-              >
+        </div>
+      {/if}
+      <div class="plot">
+        <svg
+          viewBox="0 0 100 44"
+          preserveAspectRatio="none"
+          role="group"
+          aria-label={metric === 'edits'
+            ? 'Characters edited by time'
+            : 'Document size by time'}
+        >
+          <path
+            d="M2 40H98"
+            stroke="var(--border)"
+            vector-effect="non-scaling-stroke"
+          />
+          {#each ticks as tick (tick.at)}
+            <path
+              d={`M${x(tick.at)} 0V44`}
+              stroke="var(--muted)"
+              stroke-opacity={tick.bold ? 0.55 : 0.32}
+              stroke-width={tick.bold ? 1.4 : 1}
+              stroke-dasharray="2 3"
+              vector-effect="non-scaling-stroke"
+            />
+          {/each}
+          {#if metric === 'size'}
+            <path
+              d={sizePath}
+              fill="none"
+              stroke="var(--accent)"
+              stroke-width="2"
+              vector-effect="non-scaling-stroke"
+            />
+          {:else}
+            {#each data.edits as bucket (bucket.started_at)}
+              {@const value = bucket.added + bucket.deleted}
+              {@const left = x(Date.parse(bucket.started_at))}
+              {@const right = x(Date.parse(bucket.ended_at))}
+              {#if value}
+                {@const width = Math.max(0.5, right - left - 0.3)}
+                {@const description = editDescription(bucket)}
+                {@const height = editActivityHeight(bucket, maximum)}
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Expose exact values of chart data on keyboard focus.) -->
+                <g
+                  role="group"
+                  aria-label={description}
+                  tabindex="0"
+                  onfocus={(event) =>
+                    showTip(event, description, bucket.started_at)}
+                  onblur={hideTip}
+                  onkeydown={tipKey}
+                  onpointerdown={(event) =>
+                    showTip(event, description, bucket.started_at)}
+                  onpointerenter={(event) =>
+                    showTip(event, description, bucket.started_at)}
+                  onpointerleave={hideTip}
+                >
+                  {#if bucket.added}
+                    <rect
+                      class="edit-added"
+                      x={left}
+                      y={y(height.added)}
+                      {width}
+                      height={40 - y(height.added)}
+                    />
+                  {/if}
+                  {#if bucket.deleted}
+                    <rect
+                      class="edit-deleted"
+                      x={left}
+                      y={y(height.total)}
+                      {width}
+                      height={y(height.added) - y(height.total)}
+                    />
+                  {/if}
+                  {#if value > maximum}
+                    <path
+                      d={`M${left} 3L${left + width / 2} 0L${left + width} 3`}
+                      fill="none"
+                      stroke="var(--text)"
+                      stroke-width="1.5"
+                      vector-effect="non-scaling-stroke"
+                    />
+                  {/if}
+                </g>
+              {/if}
             {/each}
-          </div>
-        {/each}
-        {#each contextTracks as [key, track] (key)}
-          <div class="context-row">
-            {#each track as { interval, start, end } (`${interval.id}:${start}`)}
-              {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)} · ${interval.source}`}
-              <button
-                type="button"
-                class="context"
-                class:connection={interval.kind === 'room_connection_lost'}
-                class:uncertain={!interval.started_at ||
-                  (interval.finished && !interval.ended_at)}
-                aria-label={description}
-                style:--context-color={contextColor(interval.participant_id)}
-                style:left={`${x(start)}%`}
-                style:width={`${Math.max(0.5, x(end) - x(start))}%`}
-                onpointerenter={(event) => showTip(event, description)}
-                onpointerleave={hideTip}
-                onfocus={(event) => showTip(event, description)}
-                onblur={hideTip}
-                onkeydown={tipKey}
-                onclick={(event) => {
-                  showTip(event, description);
-                  selectContext?.(interval);
-                }}>{interval.display_name}</button
-              >
-            {/each}
-          </div>
-        {/each}
+          {/if}
+        </svg>
+        <div
+          class="context-overlay"
+          class:scrollable={contextTracks.length > 6}
+          role="group"
+          aria-label="Participant context"
+          onscroll={() => {
+            tip =
+              tip && document.activeElement === tip.anchor
+                ? {
+                    ...tip,
+                    ...timelineTooltipPosition(
+                      tip.anchor.getBoundingClientRect(),
+                    ),
+                  }
+                : undefined;
+          }}
+        >
+          {#each compactTracks as track (track.kind)}
+            <div class="context-row">
+              {#each track.buckets as bucket (bucket.started_at)}
+                {@const description = `${track.label} · at least one client in each of ${bucket.buckets} marked time bucket${bucket.buckets === 1 ? '' : 's'}; exact interval boundaries unavailable`}
+                <button
+                  type="button"
+                  class="context"
+                  class:connection={track.kind === 'disconnected'}
+                  aria-label={description}
+                  style:--context-color={contextColor(track.kind)}
+                  style:left={`${x(Date.parse(bucket.started_at))}%`}
+                  style:width={`${Math.max(0.5, x(Date.parse(bucket.ended_at)) - x(Date.parse(bucket.started_at)))}%`}
+                  title={description}
+                  onclick={() => select(0)}>{track.label}</button
+                >
+              {/each}
+            </div>
+          {/each}
+          {#each contextTracks as [key, track] (key)}
+            <div class="context-row">
+              {#each track as { interval, start, end } (`${interval.id}:${start}`)}
+                {@const description = `${interval.display_name} · ${contextLabel(interval.kind)} · ${contextTimeRange(interval, tooltipTime)} · ${interval.source}`}
+                <button
+                  type="button"
+                  class="context"
+                  class:connection={interval.kind === 'room_connection_lost'}
+                  class:uncertain={!interval.started_at ||
+                    (interval.finished && !interval.ended_at)}
+                  aria-label={description}
+                  style:--context-color={contextColor(interval.participant_id)}
+                  style:left={`${x(start)}%`}
+                  style:width={`${Math.max(0.5, x(end) - x(start))}%`}
+                  onpointerenter={(event) => showTip(event, description)}
+                  onpointerleave={hideTip}
+                  onfocus={(event) => showTip(event, description)}
+                  onblur={hideTip}
+                  onkeydown={tipKey}
+                  onclick={(event) => {
+                    showTip(event, description);
+                    selectContext?.(interval);
+                  }}>{interval.display_name}</button
+                >
+              {/each}
+            </div>
+          {/each}
+        </div>
       </div>
     </div>
     {#if markerRows.length}
@@ -540,7 +624,8 @@
                   style:left={`${x(marker.at)}%`}
                   title={`${tooltipTime.format(new Date(marker.at))} · ${marker.label}`}
                   aria-label={marker.label}
-                  onclick={marker.select}>{marker.symbol}</button
+                  onclick={marker.select}
+                  ><HistoryIcon kind={marker.symbol} /></button
                 >
               {/each}
             </div>
@@ -607,10 +692,38 @@
     padding: 5px 12px;
   }
   .timeline-head {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 5px;
     font-size: 11px;
+  }
+  .metric-key {
+    display: flex;
+    gap: 8px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .metric-key span {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  i.added,
+  i.removed {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  i.removed {
+    background: var(--danger);
+  }
+  @container (max-width: 580px) {
+    .metric-key {
+      display: none;
+    }
   }
   .timeline-head button {
     font-size: 11px;
@@ -618,60 +731,73 @@
     padding: 2px 6px;
   }
   .timeline-head .add-note {
+    white-space: nowrap;
+    display: flex;
+    gap: 4px;
+    align-items: center;
     font-weight: 700;
-    font-size: 15px;
     min-width: 28px;
   }
+  .timeline {
+    container-type: inline-size;
+  }
+  .metric-group {
+    display: flex;
+    gap: 2px;
+    min-width: 0;
+  }
   .metric {
-    width: 52px;
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    white-space: nowrap;
   }
-  .metric-icon {
-    height: 12px;
-    background: currentColor;
+  .metric svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
   }
-  .metric-icon.edits {
-    width: 13px;
-    clip-path: polygon(
-      0 100%,
-      0 46%,
-      24% 46%,
-      24% 100%,
-      37% 100%,
-      37% 0,
-      62% 0,
-      62% 100%,
-      75% 100%,
-      75% 23%,
-      100% 23%,
-      100% 100%
-    );
+  .metric[aria-pressed='true'] {
+    color: var(--accent);
+    border-color: var(--accent);
   }
-  .metric-icon.size {
-    width: 19px;
-    clip-path: polygon(
-      0 87%,
-      34% 87%,
-      34% 49%,
-      67% 49%,
-      67% 9%,
-      100% 9%,
-      100% 24%,
-      80% 24%,
-      80% 64%,
-      47% 64%,
-      47% 100%,
-      0 100%
-    );
+  @container (max-width: 410px) {
+    .metric span,
+    .add-note span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+  .peak-labels {
+    position: relative;
+    font: 650 10px/15px var(--mono);
+    color: var(--text);
+    pointer-events: none;
+  }
+  .peak-labels span {
+    position: absolute;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  g:focus-visible {
+    outline: none;
+    stroke: var(--text);
+    stroke-width: 0.4;
   }
   .duration {
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
     font-family: var(--mono);
     margin-left: 5px;
   }
-  .graph,
+  .plot,
   .marker-track,
   .marker-rail,
-  .axis,
-  .legend {
+  .axis {
     position: relative;
   }
   .legend-popup {
@@ -679,7 +805,7 @@
     z-index: 4;
     left: 0;
     top: calc(100% + 5px);
-    width: min(340px, calc(100vw - 28px));
+    width: min(340px, 100%);
     padding: 10px 12px;
     background: var(--surface);
     color: var(--text);
@@ -739,7 +865,7 @@
   .timeline-tooltip.above {
     transform: translateY(-100%);
   }
-  .graph {
+  .plot {
     height: clamp(66px, calc(18px + 15px * var(--context-rows)), 108px);
   }
   svg {
