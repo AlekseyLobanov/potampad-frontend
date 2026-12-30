@@ -14,8 +14,25 @@
   import { parseInvite } from '../lib/links';
   import { normalizeAlias, roomPath } from '../lib/route';
 
-  const frontendHash = import.meta.env.VITE_FRONTEND_BUILD_HASH || 'unknown';
-  const backendHash = import.meta.env.VITE_BACKEND_BUILD_HASH || 'unknown';
+  import Dialog from '../components/Dialog.svelte';
+  import { copyText } from '../lib/clipboard';
+  import { buildInfo } from '../lib/build-info';
+
+  const build = buildInfo(
+    import.meta.env.VITE_APP_VERSION,
+    import.meta.env.VITE_FRONTEND_BUILD_HASH,
+    import.meta.env.VITE_BACKEND_BUILD_HASH,
+  );
+  let details = $state(false);
+  let copyStatus = $state('');
+  async function copyRevisions() {
+    try {
+      await copyText(`Web ${build.frontend}\nServer ${build.backend}`);
+      copyStatus = 'Copied';
+    } catch {
+      copyStatus = 'Select and copy the revisions manually.';
+    }
+  }
 
   let {
     onNavigate,
@@ -230,13 +247,28 @@
     </section>
   </div>
   <footer class="home-footer">
-    PotamPad
-    {#if frontendHash !== 'unknown'}· Web {frontendHash}{/if}
-    {#if backendHash !== 'unknown'}· Server {backendHash}{/if}
+    <button
+      onclick={() => {
+        copyStatus = '';
+        details = true;
+      }}>{build.label}</button
+    >
+    {#if details}
+      <Dialog title="Build information" onClose={() => (details = false)}>
+        <p>Web <code>{build.frontend}</code></p>
+        <p>Server <code>{build.backend}</code></p>
+        <button onclick={copyRevisions}>Copy revisions</button>
+        <button onclick={() => (details = false)}>Close</button>
+        <p role="status">{copyStatus}</p>
+      </Dialog>
+    {/if}
   </footer>
 </main>
 
 <style>
+  .home-footer code {
+    overflow-wrap: anywhere;
+  }
   h2 + form {
     margin-top: 16px;
   }
