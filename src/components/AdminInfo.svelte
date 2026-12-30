@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getHealth, healthReason, type InstanceHealth } from '../lib/health';
+  import { getHealth, type InstanceHealth } from '../lib/health';
   import { ApiError } from '../lib/api';
   import {
     currentValue,
@@ -21,6 +21,7 @@
     type ChartPanel,
   } from '../lib/metrics';
   import MetricsChart from './MetricsChart.svelte';
+  import InstanceHealthStatus from './InstanceHealthStatus.svelte';
 
   let { onExpired }: { onExpired: () => void } = $props();
   const defaultPreset = '15m';
@@ -381,17 +382,9 @@
         Current instance · {status?.enabled ? 'Prometheus metrics' : 'Metrics'}
       </p>
     </div>
-    <div class="health" aria-live="polite">
+    <div class="health">
       {#if diagnosis}
-        <span
-          class="health-pill"
-          class:good={diagnosis.status === 'ok' && !healthStale}
-          class:bad={diagnosis.status !== 'ok' || healthStale}
-        >
-          <span class="dot"></span>{healthStale
-            ? 'Health data stale'
-            : diagnosis.status}
-        </span>
+        <InstanceHealthStatus {diagnosis} stale={healthStale} />
       {/if}
       {#if collected !== undefined}<small
           >Last sample {timeLabel(collected)}{stale ? ' · stale' : ''} ({formatMetric(
@@ -402,34 +395,6 @@
     </div>
   </div>
   {#if healthError}<p role="status">{healthError}</p>{/if}
-  {#if diagnosis}
-    <section aria-label="Instance health" class="notice">
-      <strong
-        >Live: {diagnosis.live ? 'yes' : 'no'} · Ready: {diagnosis.ready
-          ? 'yes'
-          : 'no'}</strong
-      >
-      <p>
-        Checked {new Date(diagnosis.checked_at).toLocaleString()}{healthStale
-          ? ' · stale'
-          : ''}
-      </p>
-      <ul class="health-checks">
-        {#each Object.entries(diagnosis.checks) as [name, check] (name)}
-          <li>
-            <strong>{name.replace(/_/g, ' ')}</strong> · {check.status}
-            {#if check.reason}
-              · {healthReason(check.reason)}{/if}
-            {#if check.last_success_at}<small>
-                · Last success {new Date(
-                  check.last_success_at,
-                ).toLocaleString()}</small
-              >{/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
   {#if error}<p class="error-banner" role="alert">{error}</p>{/if}
   {#if !status && busy}<p role="status">Loading metrics…</p>
   {:else if !status}<button type="button" onclick={() => void refresh()}
@@ -616,10 +581,6 @@
 </section>
 
 <style>
-  .health-checks {
-    overflow-wrap: anywhere;
-    padding-left: 1.25rem;
-  }
   .info {
     display: grid;
     gap: 16px;
@@ -648,29 +609,6 @@
     display: grid;
     gap: 6px;
     justify-items: end;
-  }
-  .health-pill {
-    display: inline-flex;
-    gap: 7px;
-    align-items: center;
-    padding: 5px 9px;
-    border-radius: 6px;
-    background: var(--soft);
-    font-weight: 650;
-    color: var(--muted);
-  }
-  .health-pill.good {
-    color: var(--live);
-  }
-  .health-pill.bad {
-    color: var(--danger);
-    background: var(--danger-bg);
-  }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
   }
   .health small {
     color: var(--muted);
@@ -791,10 +729,13 @@
     margin: 8px 0;
     color: var(--muted);
   }
-  @media (max-width: 640px) {
+  @media (max-width: 760px) {
     .health {
+      flex-basis: 100%;
       justify-items: start;
     }
+  }
+  @media (max-width: 640px) {
     .absolute-range label {
       flex-wrap: wrap;
     }
