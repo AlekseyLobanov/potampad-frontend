@@ -1,0 +1,66 @@
+"""Health diagnosis on a disposable instance with metrics disabled.
+
+BASE_URL and POTAMPAD_E2E_ADMIN_TOKEN are required.
+"""
+import os
+from datetime import datetime, timezone
+
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.environ["BASE_URL"].rstrip("/")
+TOKEN = os.environ["POTAMPAD_E2E_ADMIN_TOKEN"]
+PATH = "**/api/v1/admin/health"
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    for width in (1440, 390):
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(BASE + "/admin")
+        page.get_by_label("Administration token").fill(TOKEN)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        region = page.get_by_role("region", name="Instance health")
+        expect(region).to_contain_text("Live: yes · Ready: yes")
+        expect(page.get_by_text("Metrics are disabled", exact=True)).to_be_visible()
+        expect(region).to_contain_text("database writable")
+        expect(region).to_contain_text("unsupported for this database")
+        assert region.evaluate("(element) => element.scrollWidth <= element.clientWidth + 1")
+        refresh = page.get_by_role("button", name="Refresh", exact=True)
+        for state, ready, checks, text in (
+            ("degraded", True, {"archive": {"status": "degraded", "reason": "last_run_failed",
+                                            "last_success_at": "2026-12-30T12:00:00Z"}}, "Last scheduled operation failed"),
+            ("unavailable", False, {"database": {"status": "failed", "reason": "timeout"}}, "Check timed out"),
+            ("ok", True, {"history": {"status": "unknown"}}, "unknown"),
+        ):
+            payload = {"status": state, "live": True, "ready": ready,
+                       "checked_at": datetime.now(timezone.utc).isoformat(), "checks": checks}
+            page.route(PATH, lambda route: route.fulfill(json=payload))
+            refresh.click()
+            expect(region).to_contain_text(text)
+            expect(region).to_contain_text("Ready: " + ("yes" if ready else "no"))
+            expect(page.locator(".health-pill")).to_have_text(state)
+            if state == "degraded":
+                expect(region).to_contain_text("Last success")
+            expect(refresh).to_be_enabled()
+            page.unroute(PATH)
+        page.route(PATH, lambda route: route.abort())
+        refresh.click()
+        expect(page.get_by_text("Health data stale", exact=True)).to_be_visible()
+        expect(refresh).to_be_enabled()
+        page.unroute(PATH)
+        page.route(PATH, lambda route: route.fulfill(status=404, json={}))
+        refresh.click()
+        expect(page.get_by_text("Diagnostics unavailable on this server.", exact=True)).to_be_visible()
+        expect(region).to_have_count(0)
+        expect(refresh).to_be_enabled()
+        page.unroute(PATH)
+        refresh.click()
+        expect(region).to_contain_text("Ready: yes")
+        page.get_by_role("button", name="Sign out").click()
+        expect(region).to_have_count(0)
+        expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+        assert not errors, errors
+        page.close()
+    browser.close()
+    print("Admin health desktop/mobile, metrics off, states, stale, old backend, logout: PASS")

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { getHealth, healthReason, type InstanceHealth } from '../lib/health';
   import { ApiError } from '../lib/api';
   import {
     currentValue,
@@ -35,6 +36,8 @@
   let rangeError = $state('');
   let status = $state.raw<MetricsStatus>();
   let history = $state.raw<MetricsHistory>();
+  let diagnosis = $state.raw<InstanceHealth>();
+  let healthError = $state('');
   let busy = $state(false);
   let error = $state('');
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -63,7 +66,7 @@
       status?.history_enabled &&
       age > status.sample_interval_ms * 3,
   );
-  const ready = $derived(currentValue(status, 'potampad_database_ready'));
+
   const databaseSizeAt = $derived(
     currentValue(
       status,
@@ -187,6 +190,29 @@
     active = controller;
     busy = true;
     error = '';
+    const healthRequest = getHealth(
+      AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          diagnosis = result;
+          healthError = '';
+        }
+      })
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) {
+          diagnosis = undefined;
+          onExpired();
+          return;
+        }
+        if (failure instanceof ApiError && failure.status === 404)
+          diagnosis = undefined;
+        healthError =
+          failure instanceof ApiError && failure.status === 404
+            ? 'Diagnostics unavailable on this server.'
+            : 'Health refresh failed. Last available data may be stale.';
+      });
     try {
       const next = await getMetrics(controller.signal);
       if (controller.signal.aborted) return;
@@ -213,6 +239,7 @@
       error =
         'Metrics could not be refreshed. Showing the last available data.';
     } finally {
+      await healthRequest;
       if (active === controller) {
         busy = false;
         schedule();
@@ -284,30 +311,50 @@
       </p>
     </div>
     <div class="health" aria-live="polite">
-      {#if status?.enabled}
+      {#if diagnosis}
         <span
           class="health-pill"
-          class:good={ready === 1 && !stale && !error}
-          class:bad={ready === 0 || stale || !!error}
-          ><span class="dot"></span>{ready === 0
-            ? 'Database unavailable'
-            : error
-              ? 'Refresh failed'
-              : stale
-                ? 'Data stale'
-                : ready === 1
-                  ? 'Healthy'
-                  : 'Readiness unknown'}</span
+          class:good={diagnosis.status === 'ok' && !healthError}
+          class:bad={diagnosis.status !== 'ok' || !!healthError}
         >
+          <span class="dot"></span>{healthError
+            ? 'Health data stale'
+            : diagnosis.status}
+        </span>
       {/if}
       {#if collected !== undefined}<small
-          >Last sample {timeLabel(collected)} ({formatMetric(
+          >Last sample {timeLabel(collected)}{stale ? ' · stale' : ''} ({formatMetric(
             (age ?? 0) / 1000,
             'duration',
           )} ago)</small
         >{/if}
     </div>
   </div>
+  {#if healthError}<p role="status">{healthError}</p>{/if}
+  {#if diagnosis}
+    <section aria-label="Instance health" class="notice">
+      <strong
+        >Live: {diagnosis.live ? 'yes' : 'no'} · Ready: {diagnosis.ready
+          ? 'yes'
+          : 'no'}</strong
+      >
+      <p>Checked {new Date(diagnosis.checked_at).toLocaleString()}</p>
+      <ul class="health-checks">
+        {#each Object.entries(diagnosis.checks) as [name, check] (name)}
+          <li>
+            <strong>{name.replace(/_/g, ' ')}</strong> · {check.status}
+            {#if check.reason}
+              · {healthReason(check.reason)}{/if}
+            {#if check.last_success_at}<small>
+                · Last success {new Date(
+                  check.last_success_at,
+                ).toLocaleString()}</small
+              >{/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
   {#if error}<p class="error-banner" role="alert">{error}</p>{/if}
   {#if !status && busy}<p role="status">Loading metrics…</p>
   {:else if !status}<button type="button" onclick={() => void refresh()}
@@ -494,6 +541,10 @@
 </section>
 
 <style>
+  .health-checks {
+    overflow-wrap: anywhere;
+    padding-left: 1.25rem;
+  }
   .info {
     display: grid;
     gap: 16px;
