@@ -25,6 +25,11 @@
   );
   let details = $state(false);
   let copyStatus = $state('');
+  function openBuildDetails() {
+    copyStatus = '';
+    details = true;
+  }
+
   async function copyRevisions() {
     try {
       await copyText(`Web ${build.frontend}\nServer ${build.backend}`);
@@ -247,11 +252,19 @@
     </section>
   </div>
   <footer class="home-footer">
-    <button
-      onclick={() => {
-        copyStatus = '';
-        details = true;
-      }}>{build.label}</button
+    <span
+      role="button"
+      tabindex="0"
+      onclick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.detail === 0)
+          openBuildDetails();
+      }}
+      onkeydown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openBuildDetails();
+        }
+      }}>{build.label}</span
     >
     {#if details}
       <Dialog title="Build information" onClose={() => (details = false)}>
