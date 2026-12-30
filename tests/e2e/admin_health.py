@@ -5,7 +5,7 @@ BASE_URL and POTAMPAD_E2E_ADMIN_TOKEN are required.
 import os
 from datetime import datetime, timezone
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error, expect, sync_playwright
 
 BASE = os.environ["BASE_URL"].rstrip("/")
 TOKEN = os.environ["POTAMPAD_E2E_ADMIN_TOKEN"]
@@ -57,9 +57,31 @@ with sync_playwright() as pw:
         page.unroute(PATH)
         refresh.click()
         expect(region).to_contain_text("Ready: yes")
+        # Hold a refresh until the session has changed. Its late response must
+        # never replace a fresh report or reappear after logout.
+        expect(refresh).to_be_enabled()
+        pending = []
+        page.route(PATH, lambda route: pending.append(route), times=1)
+        with page.expect_request(lambda request: request.url.endswith("/admin/health")):
+            refresh.click()
         page.get_by_role("button", name="Sign out").click()
         expect(region).to_have_count(0)
         expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+        page.get_by_label("Administration token").fill(TOKEN)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+        expect(region).to_contain_text("Ready: yes")
+        assert pending, "Health refresh was not intercepted"
+        try:
+            pending[0].fulfill(json={"status": "unavailable", "live": True, "ready": False,
+                                     "checked_at": "2026-12-30T12:00:00Z",
+                                     "checks": {"database": {"status": "failed", "reason": "timeout"}}})
+        except Error:
+            # Aborting the earlier request on unmount is also a valid outcome.
+            pass
+        expect(region).to_contain_text("Ready: yes")
+        expect(region).not_to_contain_text("Check timed out")
+        page.get_by_role("button", name="Sign out").click()
+        expect(region).to_have_count(0)
         assert not errors, errors
         page.close()
     browser.close()
