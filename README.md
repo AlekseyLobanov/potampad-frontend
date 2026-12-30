@@ -17,6 +17,8 @@ It builds one executable containing the server and this editor.
 
 ## Development
 
+See the [UI language guide](docs/ui-language.md) for product terms and interface copy.
+
 Clone both repositories side by side. Install Go 1.27.5, GNU Make and
 Node.js 22.12+ with npm. Use two terminals.
 
