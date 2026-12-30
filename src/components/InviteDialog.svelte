@@ -8,10 +8,12 @@
     alias,
     secret,
     requestReviewer,
+    managementAccess = false,
     onClose,
   }: {
     alias: string;
     secret?: string;
+    managementAccess?: boolean;
     requestReviewer?: (signal: AbortSignal) => Promise<string>;
     onClose: () => void;
   } = $props();
@@ -64,9 +66,14 @@
 </script>
 
 <Dialog title="Room created" {onClose}>
-  <p>
-    Save the reviewer link{secret ? ' or secret' : ''} to access the room history.
-  </p>
+  {#if reviewerSecret}
+    <p>
+      {managementAccess
+        ? 'Keep your reviewer link private. It gives access to room history and management.'
+        : 'Keep your reviewer link private. Save it to access room history.'}
+    </p>
+    {#if secret}<p>Save the reviewer link or secret for later.</p>{/if}
+  {/if}
   {#each items as item, index (item.label)}
     <label for={`${baseID}-${index}`}>{item.label}</label>
     <div class="copy-field">

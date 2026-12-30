@@ -223,7 +223,8 @@
           </div>
           <p class="alias-hint" id="alias-hint">
             The alias is part of the room link.
-            {#if !caps.suggested_room_alias}Leave it blank to generate one.{/if}
+            {#if caps.suggested_room_alias}We picked a room name for you. You
+              can change it.{:else}Leave it blank to generate one.{/if}
           </p>
         {/if}
         <button class="wide" type="submit" disabled={!canSubmit}

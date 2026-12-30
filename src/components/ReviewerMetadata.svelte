@@ -321,9 +321,9 @@
               type="button"
               bind:this={titleButton}
               class="title-value inline-value"
-              aria-label="Edit title"
+              aria-label={view.metadata.title ? 'Edit title' : 'Add task title'}
               onclick={() => void begin('title')}
-              >{view.metadata.title || 'Untitled task'}
+              >{view.metadata.title || 'Add task title'}
               <span aria-hidden="true">✎</span></button
             >
           {:else}<h3>{view.metadata.title || 'Untitled task'}</h3>{/if}

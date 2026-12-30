@@ -757,7 +757,8 @@
   async function copy(title: string, value: string, multiline = false) {
     try {
       await copyText(value);
-      if (!lifetime.signal.aborted) showNotice(`${title} copied`);
+      if (!lifetime.signal.aborted)
+        showNotice(`${title} copied${multiline ? '' : '.'}`);
     } catch {
       if (!lifetime.signal.aborted) share = { title, value, multiline };
     }
