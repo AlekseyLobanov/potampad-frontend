@@ -80,6 +80,7 @@
   import type { DurableEvent } from '../lib/sync/consumer';
   import type { SyncStatus } from '../lib/sync/controller';
 
+  let cursorFallback = $state<string[]>([]);
   let {
     alias,
     initialReviewerSecret = $bindable(),
@@ -1463,6 +1464,22 @@
             )}</span
           >
           <span class="spacer"></span>
+          {#if review.kind === 'live' && cursorFallback.length}
+            <details class="cursor-fallback">
+              <summary
+                onkeydown={(event) => {
+                  if (event.key === 'Escape')
+                    event.currentTarget.closest('details')!.open = false;
+                }}
+                title={cursorFallback.join(', ')}
+                aria-label="Remote cursors"
+                >{cursorFallback.length} cursors</summary
+              >
+              <ul>
+                {#each cursorFallback as label}<li>{label}</li>{/each}
+              </ul>
+            </details>
+          {/if}
           {#if !reviewOpen && room.rights.can_review && review.kind !== 'live' && !compactFinal && !finalUnavailable}
             <button
               type="button"
@@ -1532,6 +1549,7 @@
               {onSyncStatus}
               onAccessLost={() => executionController?.cancel()}
               {onDurableEvent}
+              onCursorFallback={(labels) => (cursorFallback = labels)}
               onPeers={(entries, count) => {
                 peers = entries;
                 online = count;

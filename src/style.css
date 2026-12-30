@@ -511,23 +511,51 @@ select.field {
   height: 1em;
   width: 0;
   border-left: 2px solid var(--peer-color);
+  margin-right: -2px;
   pointer-events: none;
 }
 .remote-caret-highlighted {
   z-index: 1;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--peer-color) 38%, transparent);
 }
-.remote-caret[data-label]::after {
-  content: attr(data-label);
+.remote-label-overlay {
   position: absolute;
-  left: -2px;
-  bottom: 1em;
-  padding: 0 5px;
-  background: var(--peer-color);
-  color: var(--surface);
-  border-radius: 3px 3px 3px 0;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
   font: 650 10px/16px var(--font);
+}
+.remote-label-overlay span {
+  position: absolute;
+  padding: 0 5px;
+  background: color-mix(in srgb, var(--peer-color) 15%, var(--surface));
+  color: var(--peer-color);
+  border-radius: 3px;
   white-space: nowrap;
+}
+.cursor-fallback {
+  position: relative;
+  flex: none;
+  font: 600 11px var(--font);
+}
+.cursor-fallback summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.cursor-fallback ul {
+  position: absolute;
+  z-index: 4;
+  right: 0;
+  top: 100%;
+  width: max-content;
+  max-width: min(230px, 60vw);
+  margin: 4px 0;
+  padding: 8px 8px 8px 24px;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 .admin-card {
   min-width: 0;
