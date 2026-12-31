@@ -223,6 +223,13 @@ def test_live_review(browser, base):
         history = reviewer.get_by_role("complementary", name="Room history")
         if not history.is_visible():
             reviewer.get_by_role("button", name="History", exact=True).click()
+        expect(history.get_by_role("link", name="Open viewer", exact=True)).to_have_count(0)
+        expect(history.get_by_role("button", name="Copy viewer link", exact=True)).to_have_count(0)
+        export = history.get_by_role("button", name="Export JSON", exact=True)
+        refresh = history.get_by_role("button", name="Refresh", exact=True)
+        expect(export).to_be_visible()
+        expect(refresh).to_be_visible()
+        assert abs(export.bounding_box()["y"] - refresh.bounding_box()["y"]) < 1
         participant.get_by_label("Code editor").fill("print('live')")
         item = history.get_by_text("Sam · Episode", exact=True)
         expect(item).to_be_visible(timeout=8000)

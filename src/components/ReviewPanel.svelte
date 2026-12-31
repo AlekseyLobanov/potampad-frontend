@@ -27,7 +27,6 @@
     sameReviewCut,
   } from '../lib/history/review-state';
   import { exportHistory } from '../lib/history/download';
-  import HistoryViewerLinks from './HistoryViewerLinks.svelte';
   import {
     authorLabel,
     contextColor,
@@ -1183,23 +1182,24 @@
           ? 'Updating history details…'
           : 'Loading history details…'}
       </p>{/if}
-    <button type="button" disabled={exporting} onclick={() => void download()}
-      >{verifyingExport
-        ? 'Verifying…'
-        : exporting
-          ? 'Exporting…'
-          : 'Export JSON'}</button
-    >
-    <HistoryViewerLinks />
+    <div class="review-primary-actions">
+      <button type="button" disabled={exporting} onclick={() => void download()}
+        >{verifyingExport
+          ? 'Verifying…'
+          : exporting
+            ? 'Exporting…'
+            : 'Export JSON'}</button
+      >
+      <button
+        type="button"
+        disabled={busy || writing}
+        onclick={() => void load('refresh')}>Refresh</button
+      >
+    </div>
     {#if verifyingExport}<button
         type="button"
         onclick={() => exportOperation?.abort()}>Cancel verification</button
       >{/if}
-    <button
-      type="button"
-      disabled={busy || writing}
-      onclick={() => void load('refresh')}>Refresh</button
-    >
     {#if revision !== undefined}<button
         type="button"
         aria-pressed={showDiff}
@@ -1415,6 +1415,11 @@
     border-bottom: 0;
     border-top: 1px solid var(--border);
     background: var(--surface);
+  }
+  .review-primary-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
   }
   .review-foot p {
     margin: 0;
