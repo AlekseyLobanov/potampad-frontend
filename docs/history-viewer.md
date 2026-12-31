@@ -9,7 +9,7 @@ or persists its contents in browser storage.
 Use the timeline or history rows to select a revision. The playback position
 can lie between recorded events while the code shows the last applied revision.
 Play or pause at that exact position, adjust speed without losing progress,
-step between revisions, or select Final. Skip long pauses compresses gaps
+step between revisions, or select Final. The Skip long pauses checkbox next to playback speed compresses gaps
 longer than three seconds at 1×. Select a run
 to inspect its recorded output and code. Notes includes saved versions where
 the file contains them. Summary is computed locally from the journal. Calendar
@@ -19,7 +19,7 @@ sizes are stored on your device.
 
 ## Offline use and trust
 
-On the installation's viewer page choose **Download offline viewer**. Keep the
+Download the standalone viewer from `/history-viewer.html` on the installation. Keep the
 resulting HTML and the original JSON files. Open the HTML directly from disk,
 even without a network connection. Language support, fonts and the installation's
 trusted public keys are included in the downloaded HTML. The normal build also

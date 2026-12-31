@@ -13,6 +13,7 @@
     loadLanguage,
   } from '../lib/editor/languages';
   import { downloadCode } from '../lib/history/code-download';
+  import { buildInfo } from '../lib/build-info';
   import {
     openHistory,
     type LocalHistory,
@@ -39,6 +40,11 @@
     onHome = () => {},
     standalone = false,
   }: { onHome?: () => void; standalone?: boolean } = $props();
+  const build = buildInfo(
+    import.meta.env.VITE_APP_VERSION,
+    import.meta.env.VITE_FRONTEND_BUILD_HASH,
+    import.meta.env.VITE_BACKEND_BUILD_HASH,
+  );
   let preferences = $state.raw(loadEditorSettings());
   let layout = $state.raw(loadViewerLayout());
   let viewportWidth = $state(innerWidth);
@@ -481,7 +487,6 @@
 
 <Shell
   label="History viewer"
-  showSource={false}
   onHome={standalone ? resetViewer : onHome}
   homeHref={standalone ? '#' : '/'}
 >
@@ -514,14 +519,6 @@
       ><HistoryIcon kind="settings" /><span>Editor</span></button
     >
   {/snippet}
-  {#snippet actions()}
-    <button
-      type="button"
-      class="primary open-json"
-      disabled={assetsPending || busy}
-      onclick={() => fileInput?.click()}>Open JSON</button
-    >
-  {/snippet}
 
   <input
     type="file"
@@ -551,12 +548,14 @@
         {#if assetsPending}<p role="status">
             Preparing viewer…
           </p>{:else if busy}<p role="status">Opening history…</p>{/if}
-        {#if !standalone && location.protocol !== 'file:'}<a
-            class="offline-link"
-            href="/history-viewer.html"
-            download="potampad-history-viewer.html">Download offline viewer</a
-          >{/if}
       </section>
+      <footer class="viewer-footer open-footer">
+        <a
+          href="https://github.com/AlekseyLobanov/potampad"
+          target="_blank"
+          rel="noopener noreferrer">{build.label}</a
+        >
+      </footer>
     </main>
   {:else}
     <main class="viewer" class:mobile>
@@ -889,20 +888,19 @@
                     >{rate}×</option
                   >{/each}
               </select>
+              <label class="skip-pauses"
+                ><input
+                  type="checkbox"
+                  bind:checked={skipPauses}
+                  onchange={playbackOptionsChanged}
+                /> Skip long pauses</label
+              >
               <details class="play-options">
-                <summary
-                  title="Playback and layout settings"
-                  aria-label="Playback and layout settings"
+                <summary title="Layout settings" aria-label="Layout settings"
                   ><HistoryIcon kind="settings" /></summary
                 >
                 <div>
-                  <label
-                    ><input
-                      type="checkbox"
-                      bind:checked={skipPauses}
-                      onchange={playbackOptionsChanged}
-                    /> Skip long pauses</label
-                  ><button type="button" onclick={resetLayout}
+                  <button type="button" onclick={resetLayout}
                     >Reset layout</button
                   >
                 </div>
@@ -918,12 +916,19 @@
         </section>
       </div>
       <footer class="viewer-footer">
-        <span title={filename}>{filename}</span><span
-          >Local only · Read-only</span
-        >{#if !standalone && location.protocol !== 'file:'}<a
-            href="/history-viewer.html"
-            download="potampad-history-viewer.html">Download offline viewer</a
-          >{/if}
+        <button
+          type="button"
+          class="filename"
+          title={`Open another history file · ${filename}`}
+          aria-label="Open another history file"
+          disabled={assetsPending || busy}
+          onclick={() => fileInput?.click()}>{filename}</button
+        >
+        <a
+          href="https://github.com/AlekseyLobanov/potampad"
+          target="_blank"
+          rel="noopener noreferrer">{build.label}</a
+        >
       </footer>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </main>
@@ -984,11 +989,20 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 9vh 20px 30px;
+    padding: 9vh 20px 12px;
+    display: flex;
+    flex-direction: column;
+  }
+  .open-footer {
+    justify-content: flex-end;
+    margin-top: auto;
+    padding-top: 20px;
   }
   .open-card {
     max-width: 560px;
-    margin: auto;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0 auto;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -1014,13 +1028,6 @@
   .drop-zone p {
     color: var(--text);
     margin-bottom: 10px;
-  }
-  .offline-link {
-    display: block;
-    width: fit-content;
-    margin: 20px auto 0;
-    color: var(--accent);
-    font-weight: 600;
   }
   .open-card .error {
     color: var(--danger);
@@ -1416,11 +1423,12 @@
     box-shadow: var(--shadow);
     white-space: nowrap;
   }
-  .play-options label {
+  .skip-pauses {
     display: flex;
     align-items: center;
     gap: 5px;
     font-size: 12px;
+    white-space: nowrap;
   }
   .viewer-footer {
     display: flex;
@@ -1430,18 +1438,25 @@
     font-size: 12px;
     min-width: 0;
   }
-  .viewer-footer span:first-child {
+  .filename {
     margin-right: auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
   }
-  .viewer-footer span:nth-child(2) {
-    white-space: nowrap;
+  .filename:hover {
+    text-decoration: underline;
   }
   .viewer-footer a {
-    color: var(--accent);
-    font-weight: 650;
+    color: var(--muted);
+    white-space: nowrap;
   }
   @media (max-width: 719px) {
     .viewer {
@@ -1480,6 +1495,10 @@
     }
     .player-controls {
       gap: 3px;
+      flex-wrap: wrap;
+    }
+    .skip-pauses {
+      font-size: 11px;
     }
     .player-controls time {
       font-size: 11px;
@@ -1496,20 +1515,16 @@
     .open-card {
       padding: 20px;
     }
-    .open-json {
-      white-space: nowrap;
-      padding-inline: 6px;
-    }
     .verification.invalid span {
       font-size: 11px;
       white-space: normal;
     }
-    :global(.top:has(.open-json)) {
+    :global(.top:has(.editor-settings)) {
       padding-inline: 8px;
       gap: 4px;
     }
-    :global(.top:has(.open-json) .roomname),
-    :global(.top:has(.open-json) .crumb) {
+    :global(.top:has(.editor-settings) .roomname),
+    :global(.top:has(.editor-settings) .crumb) {
       display: none;
     }
   }

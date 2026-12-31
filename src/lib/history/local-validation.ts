@@ -262,6 +262,19 @@ export function validateClosure(
   }
 }
 
+// Keep the classification order in sync with backend/internal/history/groups.go.
+export function groupType(
+  inputKind: string,
+  added: number,
+  deleted: number,
+): string {
+  if (inputKind === 'paste') return 'Pasted content';
+  if (added && deleted) return 'Replaced text';
+  if (added) return 'Inserted code';
+  if (deleted) return 'Deleted code';
+  return 'Empty change';
+}
+
 export function parseGroup(value: unknown, pending: boolean) {
   const group = object(value);
   const common = [
@@ -313,6 +326,7 @@ export function parseGroup(value: unknown, pending: boolean) {
         ? undefined
         : string(group.author_display_name),
     label: string(group.type),
+    endReason: pending ? undefined : string(group.end_reason),
     added: number(group.added),
     deleted: number(group.deleted),
   };

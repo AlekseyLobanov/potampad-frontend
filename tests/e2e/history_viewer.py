@@ -138,6 +138,9 @@ def exercise(context, url, *, home=False, screenshot_dir=None, touch=False):
         page.get_by_role("link", name="Open history file").click()
         assert page.url.endswith("/history")
     expect(page.get_by_role("heading", name="Open a history file")).to_be_visible()
+    expect(page.get_by_role("button", name="Open JSON", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="Download offline viewer", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="PotamPad source on GitHub (opens in a new tab)")).to_be_visible()
     expect(page.get_by_role("button", name="Choose JSON file")).to_be_enabled(timeout=20000)
     page.wait_for_load_state("networkidle")
     if screenshot_dir:
@@ -153,6 +156,11 @@ def exercise(context, url, *, home=False, screenshot_dir=None, touch=False):
     assert local_start in ("3:00:00", "03:00:00")
     expect(page.locator(".room-summary p")).to_contain_text(local_start)
     expect(page.get_by_role("heading", name=ALIAS)).to_be_visible()
+    expect(page.get_by_role("checkbox", name="Skip long pauses")).to_be_visible()
+    expect(page.locator(".player-controls").get_by_role("checkbox", name="Skip long pauses")).to_be_visible()
+    expect(page.locator(".viewer-footer").get_by_role("link")).to_have_attribute("href", "https://github.com/AlekseyLobanov/potampad")
+    expect(page.get_by_text("Local only · Read-only", exact=True)).to_have_count(0)
+    expect(page.get_by_role("link", name="Download offline viewer", exact=True)).to_have_count(0)
     supported = page.evaluate("""async () => {
       try { await crypto.subtle.importKey('raw', new Uint8Array(32), 'Ed25519', false, ['verify']); return true; }
       catch { return false; }

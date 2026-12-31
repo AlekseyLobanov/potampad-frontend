@@ -348,6 +348,69 @@ it('rejects closure, group and duration contradictions individually and together
   await expect(open(invalidDate)).rejects.toThrow('before interview start');
 });
 
+it('rejects v2 group timestamps and types that disagree with the journal', async () => {
+  const future = v2Sample();
+  future.groups[0].started_at = '2030-01-01T10:00:10Z';
+  future.groups[0].ended_at = '2030-01-01T10:00:11Z';
+  await expect(open(future)).rejects.toThrow('group start');
+  const long = v2Sample();
+  long.groups[0].ended_at = time(19);
+  await expect(open(long)).rejects.toThrow('group end');
+  const wrong = v2Sample();
+  wrong.groups[0].type = 'Deleted code';
+  await expect(open(wrong)).rejects.toThrow('group type');
+});
+
+it('accepts a group clock clamped by the preceding open group', async () => {
+  const h = v2Sample();
+  const first = h.events[1];
+  const second = structuredClone(first);
+  first.updates = [
+    {
+      revision: 1,
+      input_kind: 'typing',
+      input_kind_source: 'client',
+      changes: [{ from: 1, to: 1, insert: 'x' }],
+    },
+  ];
+  second.updates = [
+    {
+      revision: 2,
+      input_kind: 'paste',
+      input_kind_source: 'client',
+      changes: [{ from: 2, to: 2, insert: '!' }],
+    },
+  ];
+  second.recorded_at = time(9);
+  h.events.splice(2, 0, second);
+  h.events.forEach((event, i) => {
+    event.seq = i + 1;
+  });
+  h.events[5].payload!.final_event_seq = 6;
+  h.initial_document.text = 'a';
+  h.final_document.text = 'ax!';
+  h.cut.through_event_seq = 6;
+  h.review.through_event_seq = 6;
+  h.summary.event_count = 6;
+  Object.assign(h.groups[0], { type: 'Inserted code', deleted: 0 });
+  Object.assign(h.groups[1], {
+    type: 'Pasted content',
+    end_reason: 'operation',
+  });
+  expect((await open(h)).documentAt(2, 6).text).toBe('ax!');
+  h.groups[1].started_at = time(9);
+  h.groups[1].ended_at = time(9);
+  await expect(open(h)).rejects.toThrow('group start');
+  h.groups[1].started_at = time(10);
+  h.groups[1].ended_at = time(10);
+  // An independently sealed group does not carry its clock forward.
+  h.groups[0].end_reason = 'cursor_move';
+  await expect(open(h)).rejects.toThrow('group start');
+  h.groups[1].started_at = time(9);
+  h.groups[1].ended_at = time(9);
+  expect((await open(h)).documentAt(2, 6).text).toBe('ax!');
+});
+
 it('preserves legacy v1 note changes without inventing the missing initial version', async () => {
   const { review, room, ...value } = v2Sample();
   const { note_versions: _, ...legacyReview } = review;

@@ -17,6 +17,7 @@ import {
   number,
   object,
   parseGroup,
+  groupType,
   parseInterval,
   parseNote,
   requireValue,
@@ -53,7 +54,12 @@ type Item = Point & {
   interval?: ContextInterval;
 };
 type Change = { from: number; to: number; insert: string };
-type Revision = { changes: Change[]; point: Point; participantID: string };
+type Revision = {
+  changes: Change[];
+  point: Point;
+  participantID: string;
+  inputKind: string;
+};
 type LocalDocument = RoomDocument & { author: string };
 
 export interface LocalHistory {
@@ -369,7 +375,12 @@ export async function openHistory(
                 : 'Edit',
         };
         points.push(editPoint);
-        revisions.push({ changes, point: editPoint, participantID: id });
+        revisions.push({
+          changes,
+          point: editPoint,
+          participantID: id,
+          inputKind: kind,
+        });
         facts.push({
           at: atMs,
           stamp: recordedAt,
@@ -535,6 +546,8 @@ export async function openHistory(
     groups.push(pending);
   }
   let lastGroupRevision = 0;
+  let previousGroup: ReturnType<typeof parseGroup> | undefined;
+  let latestEditStamp: string | undefined;
   if (groups.length === 0 && !v2) {
     for (const item of editItems) items.push(item);
   } else {
@@ -546,9 +559,58 @@ export async function openHistory(
           (!v2 || from === lastGroupRevision + 1),
         'Invalid history group range',
       );
-      for (let missed = lastGroupRevision + 1; missed < from; missed++)
+      const sparse = from > lastGroupRevision + 1;
+      for (let missed = lastGroupRevision + 1; missed < from; missed++) {
         items.push(revisions[missed - 1].point);
+        const stamp = facts[missed - 1].stamp;
+        if (!latestEditStamp || compareDates(stamp, latestEditStamp) > 0)
+          latestEditStamp = stamp;
+      }
       lastGroupRevision = to;
+      const firstStamp = facts[from - 1].stamp;
+      let expectedEnd = started;
+      // history.Advance clamps the next edit to the last edit of an open
+      // group before deciding whether that edit seals the prior group.
+      // A group sealed independently (or a one-shot operation) cannot
+      // carry its clock forward into the next group.
+      const previousEdit = previousGroup && revisions[previousGroup.to - 1];
+      const backwardsFromRepeatableGroup =
+        previousGroup &&
+        previousGroup.to === from - 1 &&
+        previousEdit &&
+        previousEdit.inputKind === 'typing' &&
+        previousEdit.changes.length === 1 &&
+        Boolean(facts[previousGroup.to - 1].added) !==
+          Boolean(facts[previousGroup.to - 1].deleted) &&
+        compareDates(firstStamp, previousGroup.ended) < 0;
+      const boundaryDuringEdit =
+        backwardsFromRepeatableGroup &&
+        ['client_switch', 'operation', 'selection'].includes(
+          previousGroup?.endReason ?? '',
+        );
+      const ambiguousBoundary =
+        backwardsFromRepeatableGroup &&
+        ['idle', 'max_age'].includes(previousGroup?.endReason ?? '');
+      requireValue(
+        compareDates(
+          started,
+          boundaryDuringEdit && v2 && previousGroup
+            ? previousGroup.ended
+            : firstStamp,
+        ) === 0 ||
+          ((ambiguousBoundary || (!v2 && boundaryDuringEdit)) &&
+            previousGroup &&
+            compareDates(started, previousGroup.ended) === 0) ||
+          // Legacy v1 may omit earlier groups, including the group whose
+          // edit clock supplied the clamp. Bound that ambiguity by the
+          // timestamps actually present in the preceding journal.
+          (!v2 &&
+            sparse &&
+            latestEditStamp &&
+            compareDates(started, firstStamp) >= 0 &&
+            compareDates(started, latestEditStamp) <= 0),
+        'History group start disagrees with its first edit',
+      );
       let added = 0,
         deleted = 0;
       for (let r = from; r <= to; r++) {
@@ -557,18 +619,24 @@ export async function openHistory(
           revisions[r - 1].participantID === authorID && names.has(authorID),
           'History group author disagrees with journal',
         );
-        // Grouping clamps backwards timestamps to the previous group edit time.
-        requireValue(
-          compareDates(ended, fact.stamp) >= 0,
-          'History group end precedes its edits',
-        );
+        if (v2) {
+          const edit = revisions[r - 1];
+          requireValue(
+            groupType(edit.inputKind, fact.added, fact.deleted) === label,
+            'History group type disagrees with its edits',
+          );
+        }
+        if (compareDates(fact.stamp, expectedEnd) > 0) expectedEnd = fact.stamp;
+        if (!latestEditStamp || compareDates(fact.stamp, latestEditStamp) > 0)
+          latestEditStamp = fact.stamp;
         added += fact.added;
         deleted += fact.deleted;
       }
       requireValue(
-        compareDates(started, facts[from - 1].stamp) >= 0,
-        'History group start precedes its first edit',
+        compareDates(ended, expectedEnd) === 0,
+        'History group end disagrees with its last edit',
       );
+      previousGroup = group;
       requireValue(
         added === group.added && deleted === group.deleted,
         'History group counters disagree with journal',
