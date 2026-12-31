@@ -33,6 +33,7 @@ class ReviewLive(unittest.TestCase):
             'test_failed_refresh_leaves_pending_details_active',
             'test_failed_detail_retry_keeps_playback_and_timeline_for_the_same_cut',
             'test_hovered_edit_bucket_refreshes',
+            'test_edit_activity_clips_exceptional_peaks',
             'test_edit_activity_roving_focus',
             'test_refresh_retries_failed_playback_continuation_for_the_same_cut',
             'test_successful_refresh_retries_stalled_playback',
