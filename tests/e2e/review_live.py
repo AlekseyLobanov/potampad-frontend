@@ -33,6 +33,7 @@ class ReviewLive(unittest.TestCase):
             'test_failed_refresh_leaves_pending_details_active',
             'test_failed_detail_retry_keeps_playback_and_timeline_for_the_same_cut',
             'test_hovered_edit_bucket_refreshes',
+            'test_edit_activity_roving_focus',
             'test_refresh_retries_failed_playback_continuation_for_the_same_cut',
             'test_successful_refresh_retries_stalled_playback',
             'test_failed_then_successful_refresh_retries_stalled_playback_once',
@@ -685,6 +686,101 @@ class ReviewLive(unittest.TestCase):
         expect(self.timeline.get_by_role("tooltip")).to_have_count(0)
         self.timeline.get_by_role("button", name="Code size", exact=True).click()
         expect(self.timeline.locator(".peak-labels")).to_have_count(0)
+
+    def test_edit_activity_roving_focus(self):
+        start = datetime.now(timezone.utc) - timedelta(minutes=5)
+        counts = [3, 0, 9, 0, 12]
+
+        def analytics(route):
+            response = route.fetch()
+            data = response.json()
+            if data["size"]:
+                stamp = lambda i: (start + timedelta(minutes=i)).isoformat()
+                data["range_start_at"], data["range_end_at"] = stamp(0), stamp(5)
+                data["edits"] = [
+                    dict(started_at=stamp(i), ended_at=stamp(i + 1), added=count, deleted=0)
+                    for i, count in enumerate(counts)
+                ]
+            route.fulfill(response=response, json=data)
+
+        self.reviewer.route("**/history/analytics?*", analytics)
+        self.first_edit()
+        chart = self.timeline.get_by_role("group", name="Characters edited by time")
+        bars = chart.locator("g[tabindex]")
+        tip = self.timeline.get_by_role("tooltip")
+        add = self.timeline.get_by_role("button", name="Add note")
+        next_control = self.reviewer.get_by_role("button", name="Run", exact=True)
+        expect(bars).to_have_count(3)
+        expect(chart.locator('g[tabindex="0"]')).to_have_count(1)
+        add.focus()
+        self.reviewer.keyboard.press("Tab")
+        expect(bars.nth(0)).to_be_focused()
+        expect(tip).to_contain_text("Total: 3")
+        self.reviewer.keyboard.press("ArrowRight")
+        expect(bars.nth(1)).to_be_focused()
+        expect(tip).to_contain_text("Total: 9")
+        self.reviewer.keyboard.press("ArrowDown")
+        expect(bars.nth(2)).to_be_focused()
+        self.reviewer.keyboard.press("ArrowLeft")
+        expect(bars.nth(1)).to_be_focused()
+        self.reviewer.keyboard.press("Home")
+        expect(bars.nth(0)).to_be_focused()
+        self.reviewer.keyboard.press("End")
+        expect(bars.nth(2)).to_be_focused()
+        self.reviewer.keyboard.press("Escape")
+        expect(tip).to_have_count(0)
+        self.reviewer.keyboard.press("Shift+Tab")
+        expect(add).to_be_focused()
+        self.reviewer.keyboard.press("Tab")
+        expect(bars.nth(2)).to_be_focused()
+        self.reviewer.keyboard.press("Tab")
+        expect(next_control).to_be_focused()
+        self.reviewer.keyboard.press("Shift+Tab")
+        expect(bars.nth(2)).to_be_focused()
+
+        # The focused bucket survives a Live cut with updated exact values.
+        counts[4] = 15
+        self.editor.fill("two words")
+        self.poll_after_edit("two words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "2")
+        expect(bars.nth(2)).to_be_focused()
+        expect(tip).to_contain_text("Total: 15")
+        # A bucket removed by the new cut moves focus to the nearest survivor.
+        counts[4] = 0
+        self.editor.fill("three words")
+        self.poll_after_edit("three words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "3")
+        expect(bars).to_have_count(2)
+        expect(bars.nth(1)).to_be_focused()
+        expect(tip).to_contain_text("Total: 9")
+        expect(chart.locator('g[tabindex="0"]')).to_have_count(1)
+
+        # The single stop remains usable while a cut has no active intervals.
+        counts[:] = [0] * 5
+        self.editor.fill("four words")
+        self.poll_after_edit("four words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "4")
+        expect(bars).to_have_count(0)
+        expect(chart).to_be_focused()
+        expect(chart).to_have_attribute("tabindex", "0")
+        expect(tip).to_have_count(0)
+        counts[1] = 7
+        self.editor.fill("five words")
+        self.poll_after_edit("five words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "5")
+        expect(bars.nth(0)).to_be_focused()
+        expect(tip).to_contain_text("Total: 7")
+
+        # A background update must never steal focus from another control.
+        add.focus()
+        counts[:] = [0, 0, 0, 11, 0]
+        self.editor.fill("six words")
+        self.poll_after_edit("six words")
+        expect(self.timeline).to_have_attribute("data-last-revision", "6")
+        expect(add).to_be_focused()
+        self.reviewer.keyboard.press("Tab")
+        expect(bars.nth(0)).to_be_focused()
+        expect(tip).to_contain_text("Total: 11")
 
     def test_metric_survives_live_update(self):
         self.first_edit()

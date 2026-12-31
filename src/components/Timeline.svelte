@@ -1,6 +1,6 @@
 <script lang="ts">
   import HistoryIcon from './HistoryIcon.svelte';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { runStatusLabels } from '../lib/execution/model';
   import {
     editActivityLimit,
@@ -61,6 +61,22 @@
     { value: 'edits', label: 'Edit activity' },
     { value: 'size', label: 'Code size' },
   ] as const;
+  const chartHelpID = $props.id();
+  let chart = $state<SVGSVGElement>();
+  let activeBucketKey = $state<string>();
+  const editBuckets = $derived(
+    (data?.edits ?? []).filter((bucket) => bucket.added + bucket.deleted > 0),
+  );
+  const activeBucket = $derived(
+    activeBucketKey === undefined
+      ? editBuckets[0]
+      : (editBuckets.find((bucket) => bucket.started_at === activeBucketKey) ??
+          editBuckets.find(
+            (bucket) =>
+              Date.parse(bucket.started_at) >= Date.parse(activeBucketKey!),
+          ) ??
+          editBuckets.at(-1)),
+  );
   let legend = $state(false);
   let tip = $state.raw<{
     anchor: Element;
@@ -302,6 +318,68 @@
     }
   });
 
+  function focusBucket(key: string) {
+    const target = Array.from(
+      chart?.querySelectorAll<SVGGElement>('[data-bucket]') ?? [],
+    ).find((element) => element.dataset.bucket === key);
+    target?.focus({ preventScroll: true });
+  }
+
+  // A keyed bucket keeps its DOM focus on data refresh. When the current
+  // bucket disappears, restore it at the nearest surviving interval.
+  $effect.pre(() => {
+    const key = activeBucket?.started_at;
+    const element = chart;
+    if (metric !== 'edits' || !element) return;
+    const focused = element.ownerDocument.activeElement;
+    if (
+      !focused ||
+      !element.contains(focused) ||
+      (focused === element ? !key : focused.getAttribute('data-bucket') === key)
+    )
+      return;
+    void tick().then(() => {
+      const current = element.ownerDocument.activeElement;
+      if (
+        !element.isConnected ||
+        metric !== 'edits' ||
+        (current !== focused && current !== element.ownerDocument.body)
+      )
+        return;
+      if (activeBucket) focusBucket(activeBucket.started_at);
+      else element.focus({ preventScroll: true });
+    });
+  });
+
+  function bucketKey(event: KeyboardEvent, key: string) {
+    const index = editBuckets.findIndex((bucket) => bucket.started_at === key);
+    let next = index;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = Math.max(0, index - 1);
+        break;
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = Math.min(editBuckets.length - 1, index + 1);
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = editBuckets.length - 1;
+        break;
+      case 'Escape':
+        hideTip(event);
+        return;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const bucket = editBuckets[next];
+    if (bucket) focusBucket(bucket.started_at);
+  }
+
   function hideTip(event: Event) {
     if (tip?.anchor === event.currentTarget) tip = undefined;
   }
@@ -449,7 +527,11 @@
         </div>
       {/if}
       <div class="plot">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (An empty edit chart retains the single keyboard stop while its data updates.) -->
         <svg
+          bind:this={chart}
+          tabindex={metric === 'edits' && !activeBucket ? 0 : undefined}
+          aria-describedby={metric === 'edits' ? chartHelpID : undefined}
           viewBox="0 0 100 44"
           preserveAspectRatio="none"
           role="group"
@@ -457,6 +539,9 @@
             ? 'Characters edited by time'
             : 'Document size by time'}
         >
+          {#if metric === 'edits'}<desc id={chartHelpID}
+              >Use arrow keys to explore edit intervals.</desc
+            >{/if}
           <path
             d="M2 40H98"
             stroke="var(--border)"
@@ -493,16 +578,25 @@
                 <g
                   role="group"
                   aria-label={description}
-                  tabindex="0"
-                  onfocus={(event) =>
-                    showTip(event, description, bucket.started_at)}
+                  aria-describedby={chartHelpID}
+                  data-bucket={bucket.started_at}
+                  tabindex={activeBucket?.started_at === bucket.started_at
+                    ? 0
+                    : -1}
+                  onfocus={(event) => {
+                    activeBucketKey = bucket.started_at;
+                    showTip(event, description, bucket.started_at);
+                  }}
                   onblur={hideTip}
-                  onkeydown={tipKey}
+                  onkeydown={(event) => bucketKey(event, bucket.started_at)}
                   onpointerdown={(event) =>
                     showTip(event, description, bucket.started_at)}
                   onpointerenter={(event) =>
                     showTip(event, description, bucket.started_at)}
-                  onpointerleave={hideTip}
+                  onpointerleave={(event) => {
+                    if (document.activeElement !== event.currentTarget)
+                      hideTip(event);
+                  }}
                 >
                   {#if bucket.added}
                     <rect
