@@ -16,10 +16,12 @@
     document,
     preferences,
     busy,
+    syntaxLoader = loadLanguage,
   }: {
     document: RoomDocument;
     preferences: LocalEditorSettings;
     busy: boolean;
+    syntaxLoader?: typeof loadLanguage;
   } = $props();
   let host: HTMLDivElement;
   let editor = $state.raw<EditorView>();
@@ -58,7 +60,7 @@
     if (!view) return;
     const id = syntax;
     let current = true;
-    void loadLanguage(id)
+    void syntaxLoader(id)
       .then((extension) => {
         if (current)
           view.dispatch({ effects: language.reconfigure(extension) });

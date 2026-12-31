@@ -1,5 +1,6 @@
 export type Route =
   | { kind: 'home' }
+  | { kind: 'history' }
   | { kind: 'room'; alias: string }
   | { kind: 'admin' }
   | { kind: 'groupReview'; id: string; admin: boolean; roomID?: string }
@@ -7,6 +8,8 @@ export type Route =
 
 export function parseRoute(pathname: string): Route {
   if (pathname === '/') return { kind: 'home' };
+  if (pathname === '/history' || pathname === '/history/')
+    return { kind: 'history' };
   if (pathname === '/admin') return { kind: 'admin' };
   const group =
     /^\/(group-review|admin\/groups)\/([0-9a-f-]{36})(?:\/review)?(?:\/rooms\/([0-9a-f-]{36}))?\/?$/.exec(

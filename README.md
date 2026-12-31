@@ -14,6 +14,10 @@ from the group overview.
 The published image already includes the editor. Each [product release](https://github.com/AlekseyLobanov/potampad/releases)
 pins the editor revision in `frontend.lock` at the corresponding server tag.
 
+## Portable history
+
+Open exported history JSON files locally or download the standalone viewer for offline review. See [history viewer](docs/history-viewer.md).
+
 ## Development
 
 See the [UI language guide](docs/ui-language.md) for product terms and interface copy.

@@ -5,7 +5,8 @@ import {
   rememberDisplayName,
   savedDisplayName,
 } from './browser-profile';
-import { ApiError, createRoom, request } from './api';
+import { ApiError, request } from './api';
+import { createRoom } from './create-room';
 import { bootstrap, enterRoom, takeReviewerFragment } from './session';
 
 const origin = 'https://potampad.test';

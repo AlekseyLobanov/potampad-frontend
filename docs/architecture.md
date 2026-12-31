@@ -38,3 +38,7 @@ and output. See [runtime profiles](execution.md).
 [settings](../src/lib/admin-settings.ts). [Group review](../src/lib/group-review.ts)
 uses server-authorized operations. Read policy and permissions from the server
 and enforce privileged actions at the API boundary.
+
+## Portable history
+
+`src/lib/history/local.ts` validates and replays portable JSON without a live room model. `verification.ts` verifies the original bytes with installation public keys. `pages/History.svelte` uses the existing historical editor, timeline and shared editor settings. `scripts/build-history-viewer.mjs` builds the same page into an independent HTML file with inline resources and an installation key placeholder.

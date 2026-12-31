@@ -1,49 +1,9 @@
-import { request, roomEndpoint } from '../api';
+import { requestResponse, roomEndpoint } from '../api';
 import type { VerificationProgress } from '../protection';
-import { languageFilename } from '../editor/languages';
-import { normalizeAlias, roomPath } from '../route';
+import { normalizeAlias } from '../route';
 
-export interface VisibleDocument {
-  alias: string;
-  language: string;
-  text: string;
-  revision?: number;
-}
-
-function save(content: string, type: string, filename: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  try {
-    link.click();
-  } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-}
-
-export function downloadCode(view: VisibleDocument): void {
-  const filename = languageFilename(view.language);
-  const extension = filename.includes('.')
-    ? filename.slice(filename.lastIndexOf('.') + 1)
-    : 'txt';
-  if (!roomPath(view.alias)) throw new TypeError('Invalid room alias');
-  const suffix = view.revision === undefined ? '' : `-r${view.revision}`;
-  save(
-    view.text,
-    'text/plain;charset=utf-8',
-    `${normalizeAlias(view.alias)}${suffix}.${extension}`,
-  );
-}
-
-interface Archive extends Record<string, unknown> {
-  format: string;
-  format_version: number;
-  position_encoding: string;
-  line_ending: string;
-}
+import { saveDownloadBlob } from './code-download';
+export { downloadCode } from './code-download';
 
 export async function exportHistory(
   alias: string,
@@ -53,23 +13,41 @@ export async function exportHistory(
   signal?.throwIfAborted();
   const { proofHeaders } = await import('../protection');
   const headers = await proofHeaders('export', alias, signal, progress);
-  const archive = await request<Archive>(
+  const response = await requestResponse(
     `${roomEndpoint(alias)}/history/export`,
     { signal, headers },
   );
-  signal?.throwIfAborted();
+  const type = response.headers
+    .get('Content-Type')
+    ?.split(';')[0]
+    .trim()
+    .toLowerCase();
+  const version = response.headers.get('X-PotamPad-History-Version');
+  // Older servers omit profile headers. Preserve their bytes as well.
+  const header = (name: string, expected: string) => {
+    const value = response.headers.get(name);
+    return value === null ? version === null : value === expected;
+  };
   if (
-    !archive ||
-    archive.format !== 'potampad-history' ||
-    archive.format_version !== 1 ||
-    archive.position_encoding !== 'utf-16' ||
-    archive.line_ending !== 'LF'
-  ) {
+    type !== 'application/json' ||
+    (version !== null && version !== '1' && version !== '2') ||
+    !header('X-PotamPad-History-Format', 'potampad-history') ||
+    !header('X-PotamPad-History-Position-Encoding', 'utf-16') ||
+    !header('X-PotamPad-History-Line-Ending', 'LF')
+  )
     throw new TypeError('Unsupported history export format');
-  }
-  save(
-    `${JSON.stringify(archive, null, 2)}\n`,
-    'application/json;charset=utf-8',
-    `${normalizeAlias(alias)}-history.json`,
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const filename =
+    /^attachment;\s*filename="?([a-z0-9-]+-history\.json)"?$/i.exec(
+      disposition,
+    )?.[1];
+  const blob = await response.blob();
+  signal?.throwIfAborted();
+  if (blob.size === 0) throw new TypeError('Empty history export');
+  saveDownloadBlob(
+    blob,
+    filename && filename.startsWith(`${normalizeAlias(alias)}-`)
+      ? filename
+      : `${normalizeAlias(alias)}-history.json`,
   );
 }

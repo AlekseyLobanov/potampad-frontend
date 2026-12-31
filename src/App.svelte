@@ -100,6 +100,12 @@
       onHome={() => navigate('/')}
     />
   {/key}
+{:else if route.kind === 'history'}
+  {#await import('./pages/History.svelte')}
+    <p role="status">Loading history viewer…</p>
+  {:then { default: History }}
+    <History onHome={() => navigate('/')} />
+  {:catch}<p role="alert">History viewer could not be loaded.</p>{/await}
 {:else if route.kind === 'groupReview'}
   {#key `${route.admin}:${route.id}`}
     {#await import('./pages/GroupReview.svelte')}

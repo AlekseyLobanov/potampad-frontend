@@ -5,6 +5,7 @@
   let {
     label,
     showSource = true,
+    homeHref = '/',
     onHome,
     afterLabel,
     beforeTheme,
@@ -13,6 +14,7 @@
   }: {
     label?: string;
     showSource?: boolean;
+    homeHref?: string;
     onHome: () => void;
     afterLabel?: Snippet;
     beforeTheme?: Snippet;
@@ -63,7 +65,12 @@
 
 <div class="app-shell">
   <header class="top">
-    <a class="brand" href="/" onclick={goHome} aria-label="PotamPad home">
+    <a
+      class="brand"
+      href={homeHref}
+      onclick={goHome}
+      aria-label="PotamPad home"
+    >
       <svg
         class="mark"
         viewBox="0 0 24 24"

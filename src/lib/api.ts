@@ -1,4 +1,4 @@
-import type { Capabilities, CreatedRoom } from './contracts';
+import type { Capabilities } from './contracts';
 import { roomPath } from './route';
 
 export type { Capabilities } from './contracts';
@@ -39,7 +39,10 @@ function retryAfterMs(header: string | null): number | undefined {
   if (delay >= 0) return delay;
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestResponse(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
   if (
     !path.startsWith('/') ||
     path.startsWith('//') ||
@@ -85,6 +88,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       body?.error?.details,
     );
   }
+  return response;
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await requestResponse(path, init);
   return response.status === 204
     ? (undefined as T)
     : (response.json() as Promise<T>);
@@ -105,25 +113,4 @@ export function jsonBody(body: unknown): Pick<RequestInit, 'headers' | 'body'> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   };
-}
-
-export async function createRoom(
-  alias: string,
-  displayName: string,
-  signal?: AbortSignal,
-  progress?: (verifying: boolean) => void,
-): Promise<CreatedRoom> {
-  const { proofHeaders } = await import('./protection');
-  const proof = await proofHeaders('create', undefined, signal, progress);
-  signal?.throwIfAborted();
-  const body = jsonBody({
-    alias: alias || undefined,
-    display_name: displayName,
-  });
-  return request('/rooms', {
-    method: 'POST',
-    signal,
-    ...body,
-    headers: { ...body.headers, ...proof },
-  });
 }

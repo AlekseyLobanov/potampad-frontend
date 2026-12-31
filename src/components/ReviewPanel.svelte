@@ -27,6 +27,7 @@
     sameReviewCut,
   } from '../lib/history/review-state';
   import { exportHistory } from '../lib/history/download';
+  import HistoryViewerLinks from './HistoryViewerLinks.svelte';
   import {
     authorLabel,
     contextColor,
@@ -1189,6 +1190,7 @@
           ? 'Exporting…'
           : 'Export JSON'}</button
     >
+    <HistoryViewerLinks />
     {#if verifyingExport}<button
         type="button"
         onclick={() => exportOperation?.abort()}>Cancel verification</button
@@ -1409,6 +1411,7 @@
     color: var(--muted);
   }
   .review-foot {
+    flex-wrap: wrap;
     border-bottom: 0;
     border-top: 1px solid var(--border);
     background: var(--surface);

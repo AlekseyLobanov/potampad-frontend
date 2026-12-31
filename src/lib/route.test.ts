@@ -14,6 +14,8 @@ describe('room routes', () => {
 
   it('parses direct loads and round-trips the canonical room path', () => {
     expect(parseRoute('/')).toEqual({ kind: 'home' });
+    expect(parseRoute('/history')).toEqual({ kind: 'history' });
+    expect(parseRoute('/history/')).toEqual({ kind: 'history' });
     expect(parseRoute('/admin')).toEqual({ kind: 'admin' });
     expect(parseRoute('/room/Blue-Hippo')).toEqual({
       kind: 'room',

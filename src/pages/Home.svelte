@@ -1,11 +1,7 @@
 <script lang="ts">
+  import { createRoom } from '../lib/create-room';
   import { onMount } from 'svelte';
-  import {
-    ApiError,
-    createRoom,
-    getCapabilities,
-    type Capabilities,
-  } from '../lib/api';
+  import { ApiError, getCapabilities, type Capabilities } from '../lib/api';
   import {
     rememberDisplayName,
     savedDisplayName,
@@ -15,6 +11,7 @@
   import { normalizeAlias, roomPath } from '../lib/route';
 
   import Dialog from '../components/Dialog.svelte';
+  import HistoryIcon from '../components/HistoryIcon.svelte';
   import { copyText } from '../lib/clipboard';
   import { buildInfo } from '../lib/build-info';
 
@@ -250,6 +247,26 @@
       {:else if !canCreate}
         <p class="notice">Room creation is unavailable.</p>
       {/if}
+      <hr />
+      <a
+        class="history-entry"
+        href="/history"
+        onclick={(event) => {
+          if (
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
+          event.preventDefault();
+          onNavigate('/history');
+        }}
+      >
+        <HistoryIcon kind="history" /> Open history file
+        <span aria-hidden="true">→</span>
+      </a>
     </section>
   </div>
   <footer class="home-footer">
@@ -280,6 +297,21 @@
 </main>
 
 <style>
+  .history-entry {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--accent);
+    font-weight: 650;
+    text-decoration: none;
+  }
+  .history-entry span {
+    margin-left: auto;
+  }
+  .history-entry:hover {
+    text-decoration: underline;
+  }
+
   .home-footer code {
     overflow-wrap: anywhere;
   }

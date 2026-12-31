@@ -21,7 +21,7 @@ help:
 		'check-fast    Check formatting, types and unit tests' \
 		'check         Check formatting, types, coverage and production build' \
 		'test-compat   Compare CodeMirror with the executable at SYNC_PROBE' \
-		'e2e-smoke         Editor and run history' \
+		'e2e-smoke         Editor, run history and local history viewer' \
 		'e2e-collaboration River over WS fallback and SSE (admin token required)' \
 		'e2e-execution     Execution over WS and SSE' \
 		'e2e-http          Polling presence and execution over HTTP' \
@@ -64,7 +64,7 @@ test-compat:
 	@case "$${SYNC_PROBE:-}" in /*) ;; *) printf '%s\n' 'Set SYNC_PROBE to the absolute path of an executable syncprobe.' >&2; exit 1 ;; esac
 	@test -f "$$SYNC_PROBE" && test -x "$$SYNC_PROBE" || { printf '%s\n' 'SYNC_PROBE must be an executable file.' >&2; exit 1; }
 	$(NPM) test -- src/lib/sync/simulation.test.ts
-e2e_smoke := editor history_run review_live
+e2e_smoke := editor history_run review_live history_viewer
 e2e_collaboration := river:ws-fallback river:sse
 e2e_execution := execution:ws execution:sse
 e2e_http := polling execution:http
@@ -100,6 +100,7 @@ $(e2e_targets):
 		river:*) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" POTAMPAD_E2E_TRANSPORT="$${scenario#*:}" $(PYTHON) tests/e2e/river.py || status=$$? ;; \
 		room_groups_ui|group_reliability|admin_info|admin_info_legend|admin_settings|history_context) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" $(PYTHON) "tests/e2e/$$scenario.py" || status=$$? ;; \
 		blocks:*) POTAMPAD_E2E_ADMIN_TOKEN="$$e2e_admin_token" TEACHING_BLOCKS=1 TRANSPORT="$${scenario#*:}" $(PYTHON) tests/e2e/execution.py || status=$$? ;; \
+		history_viewer) $(PYTHON) tests/e2e/history_viewer.py --offline-file dist/history-viewer.html || status=$$? ;; \
 		execution_sandbox) $(PYTHON) tests/e2e/execution_sandbox.py --embedded || status=$$? ;; \
 		capacity) $(PYTHON) tests/e2e/capacity.py --limit "$${CAPACITY_LIMIT:?Set CAPACITY_LIMIT to 1 or 2}" || status=$$? ;; \
 		execution:*|authors:*) TRANSPORT="$${scenario#*:}" $(PYTHON) "tests/e2e/$${scenario%:*}.py" || status=$$? ;; \

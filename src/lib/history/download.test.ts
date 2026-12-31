@@ -79,10 +79,27 @@ describe('River downloads', () => {
   });
 
   it('downloads the server projection as JSON and replays its UTF-16 changes independently', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(sample)));
+    const raw = JSON.stringify(sample) + '\n';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(raw, {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-PotamPad-History-Version': '2',
+            'X-PotamPad-History-Format': 'potampad-history',
+            'X-PotamPad-History-Position-Encoding': 'utf-16',
+            'X-PotamPad-History-Line-Ending': 'LF',
+            'Content-Disposition':
+              'attachment; filename="blue-hippo-2026-12-20-r1-live-history.json"',
+          },
+        }),
+      ),
+    );
     await exportHistory('blue-hippo');
-    expect(labels).toEqual(['blue-hippo-history.json']);
+    expect(labels).toEqual(['blue-hippo-2026-12-20-r1-live-history.json']);
     const text = await artifacts[0].text();
+    expect(text).toBe(raw);
     expect(text).not.toMatch(/secret|session_token|cookie/);
     const archive: typeof sample = JSON.parse(text);
     let document = archive.initial_document.text;

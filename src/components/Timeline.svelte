@@ -39,6 +39,8 @@
     addNote,
     live = false,
     compact = false,
+    selectedAt,
+    showDuration = true,
   }: {
     data?: TimelineData;
     runs?: readonly HistoryRun[];
@@ -54,6 +56,8 @@
     addNote?: () => void;
     live?: boolean;
     compact?: boolean;
+    selectedAt?: number;
+    showDuration?: boolean;
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
@@ -114,7 +118,10 @@
   const maximum = $derived(
     metric === 'edits'
       ? editActivityLimit(data?.edits ?? [])
-      : Math.max(1, ...(data?.size.map((point) => point.char_count) ?? [])),
+      : (data?.size.reduce(
+          (max, point) => Math.max(max, point.char_count),
+          1,
+        ) ?? 1),
   );
   const peaks = $derived.by(() => {
     if (metric !== 'edits' || !graphWidth) return [];
@@ -160,11 +167,11 @@
           .filter((track) => track.buckets.length)
       : [],
   );
-  const time = new Intl.DateTimeFormat('en-GB', {
+  const time = new Intl.DateTimeFormat(undefined, {
     hour: '2-digit',
     minute: '2-digit',
   });
-  const tooltipTime = new Intl.DateTimeFormat('en-GB', {
+  const tooltipTime = new Intl.DateTimeFormat(undefined, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -501,12 +508,12 @@
         ><HistoryIcon kind="add-note" /><span>Add note</span></button
       >
     {/if}
-    <strong
-      class="duration"
-      aria-label="Room duration"
-      title="Elapsed time since the first participant joined"
-      ><HistoryIcon kind="clock" /> {durationLabel}</strong
-    >
+    {#if showDuration}<strong
+        class="duration"
+        aria-label="Room duration"
+        title="Elapsed time since the first participant joined"
+        ><HistoryIcon kind="clock" /> {durationLabel}</strong
+      >{/if}
   </div>
   {#if data && Number.isFinite(first)}
     <div
@@ -517,7 +524,7 @@
       {#if peaks.length}
         <div
           class="peak-labels"
-          style:height={`${(Math.max(...peaks.map((peak) => peak.row)) + 1) * 15}px`}
+          style:height={`${(peaks.reduce((max, peak) => Math.max(max, peak.row), 0) + 1) * 15}px`}
         >
           {#each peaks as peak (peak.bucket.started_at)}
             <span style:left={`${peak.left}px`} style:top={`${peak.row * 15}px`}
@@ -628,6 +635,15 @@
                 </g>
               {/if}
             {/each}
+          {/if}
+          {#if selectedAt !== undefined && selectedAt >= first && selectedAt <= last}
+            <path
+              d={`M${x(selectedAt)} 0V44`}
+              stroke="var(--text)"
+              stroke-width="1.5"
+              vector-effect="non-scaling-stroke"
+              pointer-events="none"
+            />
           {/if}
         </svg>
         <div
@@ -960,7 +976,10 @@
     transform: translateY(-100%);
   }
   .plot {
-    height: clamp(66px, calc(18px + 15px * var(--context-rows)), 108px);
+    height: var(
+      --timeline-plot-height,
+      clamp(66px, calc(18px + 15px * var(--context-rows)), 108px)
+    );
   }
   svg {
     display: block;

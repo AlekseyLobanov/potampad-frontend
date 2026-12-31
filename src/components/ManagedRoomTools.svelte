@@ -3,6 +3,7 @@
   import Dialog from './Dialog.svelte';
   import ManagedFiles from './ManagedFiles.svelte';
   import ManagedDownload from './ManagedDownload.svelte';
+  import HistoryViewerLinks from './HistoryViewerLinks.svelte';
   import { localDateInput, relativeTime } from '../lib/groups';
   import { ApiError } from '../lib/api';
   import { getManagedRoom, type ManagedRoom } from '../lib/classroom';
@@ -205,7 +206,9 @@
         path={`${resource('rooms', id)}/artifacts/${kind}`}
         label={`Download ${kind}`}
         {onExpired}
-      />{/each}
+      />
+      {#if kind === 'history'}<HistoryViewerLinks />{/if}
+    {/each}
     <p>
       Prelude and postlude are private artifacts. These controls do not write
       document text or history.

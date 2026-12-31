@@ -1,0 +1,280 @@
+"""Exercise the local history viewer with an untrusted, synthetic v1 archive.
+
+Run against a serving PotamPad build (BASE_URL) and optionally its downloaded
+standalone HTML (--offline-file). No room or reviewer credentials are required.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ALIAS = "viewer-fixture"
+INITIAL = "A"
+FINAL = 'A😀!<img src="https://invalid.example/never-load">'
+
+
+def timestamp(seconds):
+    return f"2026-01-02T00:00:{seconds:02d}Z"
+
+
+def fixture():
+    def event(seq, second, kind, **properties):
+        return {
+            "seq": seq,
+            "recorded_at": timestamp(second),
+            "type": kind,
+            "participant_id": "actor",
+            "actor_role": "participant",
+            **properties,
+        }
+
+    def update(revision, start, insert):
+        return {
+            "revision": revision,
+            "changes": [{"from": start, "to": start, "insert": insert}],
+            "input_kind": "typing",
+            "input_kind_source": "client",
+        }
+
+    archive = {
+        "format": "potampad-history",
+        "format_version": 1,
+        "position_encoding": "utf-16",
+        "line_ending": "LF",
+        "exported_at": timestamp(8),
+        "cut": {
+            "through_event_seq": 7,
+            "through_revision": 3,
+            "room_status_at_cut": "closed",
+        },
+        "room": {"alias": ALIAS},
+        "policy": {"analytics": {"edits_bucket_seconds": 1, "timeline_minor_tick_seconds": 1, "timeline_major_tick_seconds": 2}},
+        "initial_document": {"revision": 0, "text": INITIAL, "language": "plaintext"},
+        "final_document": {"revision": 3, "text": FINAL, "language": "python"},
+        "participants": [{"id": "actor", "initial_display_name": "Test actor", "display_name_at_cut": "Test actor"}],
+        "events": [
+            event(1, 0, "room.created"),
+            event(2, 1, "edit.accepted", updates=[update(1, 1, "😀"), update(2, 3, "!")]),
+            event(3, 2, "document.language_changed", payload={"language": "python"}),
+            event(4, 3, "execution.started", payload={"run_id": "run", "revision": 2, "language": "python", "participant_id": "actor"}),
+            event(5, 4, "edit.accepted", updates=[update(3, 4, FINAL[3:])]),
+            event(6, 5, "execution.finished", payload={"run_id": "run", "status": "completed", "stdout": "<script>alert(1)</script>", "stderr": "", "duration_ms": 20}),
+            event(7, 6, "room.closed"),
+        ],
+        "groups": [],
+        "pending_group": None,
+        "review": {
+            "through_event_seq": 7,
+            "through_review_seq": 1,
+            "notes": [{
+                "id": "note", "version": 1, "review_seq": 1,
+                "revision": 1, "event_seq": 2, "anchor_at": timestamp(1),
+                "recorded_at": timestamp(6), "author_id": "actor", "author_name": "Test actor",
+                "editor_id": "actor", "editor_name": "Test actor", "text": "First revision note",
+            }],
+            "note_changes": [],
+            "intervals": [],
+        },
+    }
+    return json.dumps(archive, ensure_ascii=False).encode("utf-8")
+
+
+def choose(page, data=None):
+    page.locator('input[type="file"]').set_input_files({
+        "name": "history-fixture.json",
+        "mimeType": "application/json",
+        "buffer": data if data is not None else fixture(),
+    })
+
+
+def exercise(context, url, *, home=False, screenshot_dir=None, touch=False):
+    page = context.new_page()
+    page_errors = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    page.goto(url)
+    if home:
+        page.get_by_role("link", name="Open history file").click()
+        assert page.url.endswith("/history")
+    expect(page.get_by_role("heading", name="Open a history file")).to_be_visible()
+    expect(page.get_by_role("button", name="Choose JSON file")).to_be_enabled(timeout=20000)
+    page.wait_for_load_state("networkidle")
+    if screenshot_dir:
+        page.screenshot(path=screenshot_dir / "open.png")
+
+    requests = []
+    page.on("request", lambda request: requests.append(request.url) if request.url.startswith(("http://", "https://", "file:")) else None)
+    choose(page)
+    code = page.get_by_label("Historical code")
+    expect(code).to_have_text(INITIAL)
+    # Header uses the browser locale and Europe/Moscow's UTC+03 offset.
+    local_start = page.evaluate("new Intl.DateTimeFormat(undefined, {hour:'numeric',minute:'2-digit',second:'2-digit'}).format(new Date('2026-01-02T00:00:00Z'))")
+    assert local_start in ("3:00:00", "03:00:00")
+    expect(page.locator(".room-summary p")).to_contain_text(local_start)
+    expect(page.get_by_role("heading", name=ALIAS)).to_be_visible()
+    supported = page.evaluate("""async () => {
+      try { await crypto.subtle.importKey('raw', new Uint8Array(32), 'Ed25519', false, ['verify']); return true; }
+      catch { return false; }
+    }""")
+    if supported:
+        unsigned = page.get_by_role("button", name="Unsigned")
+        expect(unsigned).to_be_visible()
+        expect(unsigned).to_have_text("")
+        unsigned.click()
+        expect(page.get_by_role("dialog", name="File verification")).to_be_visible()
+        page.get_by_role("button", name="Close", exact=True).click()
+    else:
+        expect(page.locator(".verification")).to_have_count(0)
+
+    page.get_by_role("button", name="Next revision").click()
+    expect(code).to_have_text("A😀")
+    page.get_by_role("button", name="Next revision").click()
+    expect(code).to_have_text("A😀!")
+    page.get_by_role("button", name="Previous revision").click()
+    expect(code).to_have_text("A😀")
+    page.get_by_role("button", name="Notes", exact=True).click()
+    page.get_by_role("region", name="History details").get_by_role("button", name="First revision note", exact=False).click()
+    expect(code).to_have_text("A😀")
+    page.get_by_text("Versions (1)", exact=True).click()
+    expect(page.get_by_text("Version 1 · Test actor")).to_be_visible()
+    page.get_by_role("button", name="History", exact=True).click()
+    page.get_by_role("region", name="History details").get_by_role("button", name="Run · completed", exact=False).click()
+    expect(code).to_have_text("A😀!")
+    expect(page.get_by_label("Standard output")).to_have_text("<script>alert(1)</script>")
+    page.get_by_role("button", name="Final", exact=True).click()
+    expect(code).to_have_text(FINAL)
+    with page.expect_download() as downloaded:
+        page.get_by_role("button", name="Save code").click()
+    assert downloaded.value.suggested_filename == ALIAS + "-r3.py"
+    assert downloaded.value.path().read_text(encoding="utf-8") == FINAL
+    page.get_by_role("button", name="Code size").click()
+    expect(page.get_by_role("group", name="Document size by time")).to_be_visible()
+    page.get_by_role("button", name="Summary", exact=True).click()
+    expect(page.get_by_text("Duration", exact=True)).to_be_visible()
+    expect(page.get_by_text("Participants", exact=True)).to_be_visible()
+    expect(page.get_by_text("Unknown", exact=True)).to_have_count(4)
+    page.get_by_role("button", name="Dark theme").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    if screenshot_dir:
+        page.screenshot(path=screenshot_dir / "summary.png")
+
+    page.get_by_role("button", name="Editor settings").click()
+    settings = page.get_by_role("dialog", name="Editor settings")
+    settings.get_by_label("Font", exact=True).select_option("Fira Code")
+    settings.get_by_label("Font size").select_option("18")
+    settings.get_by_label("Tab size").select_option("8")
+    settings.get_by_label("Word wrap").uncheck()
+    settings.get_by_role("button", name="Save").click()
+    expect(code).to_have_text(FINAL)
+    assert page.evaluate("JSON.parse(localStorage.getItem('potampad-editor'))") == {
+        "fontFamily": "Fira Code", "fontSize": 18, "tabSize": 8, "wrap": False,
+    }
+
+    split = page.get_by_role("separator", name="Resize code and history panels")
+    previous_width = float(split.get_attribute("aria-valuenow"))
+    split.focus()
+    split.press("ArrowLeft")
+    expect(split).to_have_attribute("aria-valuenow", str(int(previous_width + 16)))
+    box = split.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 50)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] / 2 - 60, box["y"] + 50)
+    page.mouse.up()
+    assert float(split.get_attribute("aria-valuenow")) > previous_width + 16
+    timeline_split = page.get_by_role("separator", name="Resize timeline")
+    previous_height = float(timeline_split.get_attribute("aria-valuenow"))
+    timeline_split.focus()
+    timeline_split.press("ArrowUp")
+    expect(timeline_split).to_have_attribute("aria-valuenow", str(int(previous_height + 16)))
+    if screenshot_dir:
+        page.screenshot(path=screenshot_dir / "resized.png")
+
+    page.get_by_role("button", name="History", exact=True).click()
+    page.get_by_label("Playback speed").select_option("5")
+    page.get_by_role("button", name="Play", exact=True).click()
+    expect(page.get_by_role("button", name="Pause", exact=True)).to_be_visible()
+    page.get_by_label("Playback speed").select_option("30")
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible(timeout=5000)
+    expect(code).to_have_text(FINAL)
+
+    # No app-origin or untrusted URL requests are made on file import, language
+    # changes, playback, code download, settings, or rendering imported HTML.
+    assert not requests, requests
+    assert not page_errors, page_errors
+    assert page.evaluate("[...Object.values(localStorage), ...Object.values(sessionStorage)].every(value => !value.includes('First revision note') && !value.includes('never-load'))")
+    assert page.url == (url.rstrip("/") + "/history" if home else url)
+    saved_dimensions = page.evaluate("JSON.parse(localStorage.getItem('potampad-history-layout'))")
+
+    page.reload()
+    expect(page.get_by_role("button", name="Choose JSON file")).to_be_enabled(timeout=20000)
+    choose(page)
+    expect(code).to_have_text(INITIAL)
+    expect(split).to_have_attribute("aria-valuenow", str(int(saved_dimensions["historyWidth"])))
+    expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(split).to_have_attribute("aria-orientation", "horizontal")
+    if touch:
+        split.scroll_into_view_if_needed()
+        size = float(split.get_attribute("aria-valuenow"))
+        box = split.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        session = context.new_cdp_session(page)
+        session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        session.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y + 32}]})
+        session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        expect(split).to_have_attribute("aria-valuenow", str(int(size + 32)))
+        session.detach()
+    page.get_by_role("button", name="Final", exact=True).click()
+    expect(code).to_have_text(FINAL)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    if screenshot_dir:
+        page.screenshot(path=screenshot_dir / "mobile.png", full_page=True)
+
+    choose(page, b"{bad JSON}")
+    expect(page.get_by_role("alert")).to_be_visible()
+    expect(code).to_have_count(0)
+    transfer = page.evaluate_handle("""data => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([data], 'dropped.json', {type: 'application/json'}));
+      return transfer;
+    }""", fixture().decode("utf-8"))
+    page.locator(".drop-zone").dispatch_event("drop", {"dataTransfer": transfer})
+    expect(code).to_have_text(INITIAL)
+    expect(page.get_by_text("dropped.json", exact=True)).to_be_visible()
+    assert not page_errors, page_errors
+    page.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base-url", default=os.environ.get("BASE_URL"))
+    parser.add_argument("--offline-file", type=Path)
+    parser.add_argument("--engine", choices=("chromium", "firefox", "webkit"), default="chromium")
+    parser.add_argument("--executable", type=Path)
+    parser.add_argument("--screenshots", type=Path)
+    args = parser.parse_args()
+    if not args.base_url and not args.offline_file:
+        parser.error("Set BASE_URL or --offline-file")
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+    launch = {"executable_path": args.executable} if args.executable else {}
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, args.engine).launch(**launch)
+        context_options = {"viewport": {"width": 1366, "height": 860}, "locale": "en-GB", "timezone_id": "Europe/Moscow"}
+        if args.base_url:
+            with browser.new_context(**context_options) as context:
+                exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
+            print(f"{args.engine}: served history viewer PASS", flush=True)
+        if args.offline_file:
+            with browser.new_context(offline=True, **context_options) as context:
+                exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
+            print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

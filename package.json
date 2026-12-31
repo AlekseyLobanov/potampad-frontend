@@ -10,7 +10,7 @@
     "predev": "node scripts/build-runtime.mjs",
     "prebuild": "node scripts/build-runtime.mjs",
     "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
+    "build": "vite build && node scripts/build-history-viewer.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "pretest": "node scripts/build-runtime.mjs",
     "test": "vitest run",

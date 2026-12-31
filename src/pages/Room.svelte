@@ -4,6 +4,7 @@
   import { fade } from 'svelte/transition';
   import Dialog from '../components/Dialog.svelte';
   import Editor from '../components/Editor.svelte';
+  import EditorSettings from '../components/EditorSettings.svelte';
   import HistoryEditor from '../components/HistoryEditor.svelte';
   import Participants from '../components/Participants.svelte';
   import ReviewerMetadata from '../components/ReviewerMetadata.svelte';
@@ -55,11 +56,7 @@
     Session,
   } from '../lib/contracts';
   import { languageFilename, languageLabel } from '../lib/editor/languages';
-  import {
-    editorFonts,
-    loadEditorSettings,
-    saveEditorSettings,
-  } from '../lib/editor/live';
+  import { loadEditorSettings } from '../lib/editor/live';
   import {
     authorLabel,
     HistoryModel,
@@ -101,7 +98,6 @@
   let editor = $state<ReturnType<typeof Editor>>();
   const initialPreferences = loadEditorSettings();
   let preferences = $state.raw(initialPreferences);
-  let draftPreferences = $state({ ...initialPreferences });
   let displayName = $state('');
   let participantID = $state('');
   let draftName = $state('');
@@ -1017,7 +1013,6 @@
   }
 
   function openSettings() {
-    draftPreferences = { ...preferences };
     showSettings = true;
   }
 
@@ -1091,13 +1086,6 @@
     } finally {
       languagePending = false;
     }
-  }
-
-  function saveSettings(event: SubmitEvent) {
-    event.preventDefault();
-    preferences = { ...draftPreferences };
-    saveEditorSettings(preferences);
-    showSettings = false;
   }
 
   async function saveName(event: SubmitEvent) {
@@ -1911,59 +1899,11 @@
     </Dialog>
   {/if}
   {#if showSettings}
-    <Dialog title="Editor settings" onClose={() => (showSettings = false)}>
-      <form class="editor-settings" onsubmit={saveSettings}>
-        <label for="font-family">Font</label>
-        <select
-          id="font-family"
-          class="field"
-          bind:value={draftPreferences.fontFamily}
-        >
-          {#each editorFonts as font (font)}
-            <option value={font}>{font}</option>
-          {/each}
-        </select>
-        <code
-          class="font-preview"
-          style:font-family={`"${draftPreferences.fontFamily}", var(--mono)`}
-          style:font-size={`${draftPreferences.fontSize}px`}
-          >// Aa Яя 0O 1l =&gt;</code
-        >
-        <label for="font-size">Font size</label>
-        <select
-          id="font-size"
-          class="field"
-          bind:value={draftPreferences.fontSize}
-        >
-          {#each [12, 14, 16, 18, 20] as size (size)}<option value={size}
-              >{size} px</option
-            >{/each}
-        </select>
-        <label for="tab-size">Tab size</label>
-        <select
-          id="tab-size"
-          class="field"
-          bind:value={draftPreferences.tabSize}
-          aria-describedby="tab-hint"
-        >
-          {#each [2, 4, 8] as size (size)}<option value={size}
-              >{size} spaces</option
-            >{/each}
-        </select>
-        <p id="tab-hint" class="tab-hint">
-          Press Esc, then Tab to move focus out of the editor.
-        </p>
-        <label class="wrap-option"
-          ><input type="checkbox" bind:checked={draftPreferences.wrap} /> Word wrap</label
-        >
-        <div class="dialog-actions">
-          <button type="button" onclick={() => (showSettings = false)}
-            >Cancel</button
-          >
-          <button type="submit" class="primary">Save</button>
-        </div>
-      </form>
-    </Dialog>
+    <EditorSettings
+      {preferences}
+      onSave={(value) => (preferences = value)}
+      onClose={() => (showSettings = false)}
+    />
   {/if}
 </Shell>
 
@@ -2135,23 +2075,6 @@
     margin: 12px 0 7px;
     font-size: 12px;
     font-weight: 650;
-  }
-  .font-preview {
-    display: block;
-    margin-top: 6px;
-    padding: 8px 11px;
-    border-radius: var(--radius);
-    background: var(--panel);
-  }
-  .tab-hint {
-    margin: 6px 0 0;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .editor-settings .wrap-option {
-    display: flex;
-    align-items: center;
-    gap: 7px;
   }
   .error {
     color: var(--danger);
