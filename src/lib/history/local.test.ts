@@ -4,6 +4,7 @@ import type { ReviewNote } from './model';
 
 const time = (seconds: number) =>
   new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+const actor = '019b3f00-0000-7000-8000-000000000003';
 const sample = () => ({
   format: 'potampad-history',
   format_version: 1,
@@ -11,7 +12,7 @@ const sample = () => ({
   line_ending: 'LF',
   exported_at: time(25),
   cut: {
-    through_event_seq: 4,
+    through_event_seq: 5,
     through_revision: 2,
     room_status_at_cut: 'closed',
   },
@@ -26,7 +27,7 @@ const sample = () => ({
   initial_document: { revision: 0, language: 'python', text: 'a😀\n' },
   final_document: { revision: 2, language: 'go', text: 'aя!\n' },
   participants: [
-    { id: 'p', initial_display_name: 'Alex', display_name_at_cut: 'Maya' },
+    { id: actor, initial_display_name: 'Alex', display_name_at_cut: 'Maya' },
   ],
   groups: [],
   pending_group: null,
@@ -36,7 +37,7 @@ const sample = () => ({
       seq: 2,
       type: 'edit.accepted',
       recorded_at: time(10),
-      participant_id: 'p',
+      participant_id: actor,
       updates: [
         {
           revision: 1,
@@ -56,15 +57,28 @@ const sample = () => ({
       seq: 3,
       type: 'participant.renamed',
       recorded_at: time(12),
-      participant_id: 'p',
-      payload: { participant_id: 'p', display_name: 'Maya' },
+      participant_id: actor,
+      payload: { participant_id: actor, display_name: 'Maya' },
     },
     {
       seq: 4,
       type: 'document.language_changed',
       recorded_at: time(20),
-      participant_id: 'p',
+      participant_id: actor,
       payload: { language: 'go' },
+    },
+    {
+      seq: 5,
+      type: 'room.closed',
+      recorded_at: time(20),
+      participant_id: actor,
+      payload: {
+        status: 'closed',
+        closed_at: time(20),
+        closed_by: actor,
+        final_event_seq: 5,
+        final_revision: 2,
+      },
     },
   ],
 });
@@ -98,7 +112,7 @@ describe('portable history reader', () => {
       participant_count: 1,
       revision_count: 2,
       paste_count: 1,
-      event_count: 4,
+      event_count: 5,
       event_span_ms: 20000,
       interview_duration_ms: null,
     });
@@ -118,12 +132,12 @@ describe('portable history reader', () => {
     revision.events[1].updates![1].revision = 4;
     await expect(open(revision)).rejects.toThrow('revision');
     const seq = sample();
-    seq.events[3].seq = 5;
+    seq.events[3].seq = 6;
     await expect(open(seq)).rejects.toThrow('sequence');
   });
 });
 
-it('checks v2 review metadata and summary without losing original note versions', async () => {
+function v2Sample() {
   const base = sample();
   const note: ReviewNote = {
     id: 'note',
@@ -133,9 +147,9 @@ it('checks v2 review metadata and summary without losing original note versions'
     event_seq: 2,
     anchor_at: time(10),
     recorded_at: time(11),
-    author_id: 'p',
+    author_id: actor,
     author_name: 'Alex',
-    editor_id: 'p',
+    editor_id: actor,
     editor_name: 'Alex',
     text: 'Original',
   };
@@ -148,7 +162,7 @@ it('checks v2 review metadata and summary without losing original note versions'
     text: 'Edited',
     before: 'Original',
   };
-  const history = {
+  return {
     ...base,
     format_version: 2,
     cut: { ...base.cut, through_review_seq: 2 },
@@ -158,8 +172,34 @@ it('checks v2 review metadata and summary without losing original note versions'
       started_at: time(10),
       closed_at: time(20),
     },
+    groups: [
+      {
+        first_revision: 1,
+        last_revision: 1,
+        author: actor,
+        type: 'Pasted content',
+        started_at: time(10),
+        ended_at: time(10),
+        added: 1,
+        deleted: 1,
+        op_count: 1,
+        end_reason: 'operation',
+      },
+      {
+        first_revision: 2,
+        last_revision: 2,
+        author: actor,
+        type: 'Inserted code',
+        started_at: time(10),
+        ended_at: time(10),
+        added: 1,
+        deleted: 0,
+        op_count: 1,
+        end_reason: 'room_closed',
+      },
+    ],
     review: {
-      through_event_seq: 4,
+      through_event_seq: 5,
       through_review_seq: 2,
       notes: [revised],
       note_changes: [revised],
@@ -169,7 +209,7 @@ it('checks v2 review metadata and summary without losing original note versions'
     summary: {
       participant_count: 1,
       revision_count: 2,
-      event_count: 4,
+      event_count: 5,
       execution_count: 0,
       completed_execution_count: 0,
       paste_count: 1,
@@ -178,6 +218,10 @@ it('checks v2 review metadata and summary without losing original note versions'
       interview_duration_ms: 10_000,
     },
   };
+}
+
+it('checks v2 review metadata and summary without losing original note versions', async () => {
+  const history = v2Sample();
   expect((await open(history)).noteVersions.map((note) => note.text)).toEqual([
     'Original',
     'Edited',
@@ -200,6 +244,7 @@ it('opens an empty initial document without any edits and does not invent an int
   empty.events = empty.events.slice(0, 1);
   empty.cut.through_event_seq = 1;
   empty.cut.through_revision = 0;
+  empty.cut.room_status_at_cut = 'open';
   empty.participants[0].display_name_at_cut = 'Alex';
   const history = await open(empty);
   expect(history.timeline.size).toEqual([]);
@@ -221,6 +266,7 @@ it('leaves event dates unknown for an empty journal', async () => {
   value.events = [];
   value.cut.through_event_seq = 0;
   value.cut.through_revision = 0;
+  value.cut.room_status_at_cut = 'open';
   value.final_document = { ...value.initial_document };
   value.participants = [];
   const history = await open(value);
@@ -228,4 +274,317 @@ it('leaves event dates unknown for an empty journal', async () => {
   expect(history.timeline.range_end_at).toBeNull();
   expect(history.timeline.size).toEqual([]);
   expect(history.summary.event_span_ms).toBe(0);
+});
+
+it('rejects closure, group and duration contradictions individually and together', async () => {
+  type Archive = ReturnType<typeof v2Sample>;
+  const missingReason = (h: Archive) => {
+    delete (h.groups[0] as Partial<Archive['groups'][number]>).end_reason;
+  };
+  const openWithClose = (h: Archive) => {
+    h.cut.room_status_at_cut = 'open';
+  };
+  const reversed = (h: Archive) => {
+    h.room.started_at = time(21);
+  };
+  const zeroDuration = (h: Archive) => {
+    h.summary.interview_duration_ms = 0;
+  };
+  for (const [mutate, error] of [
+    [missingReason, 'end_reason'],
+    [openWithClose, 'closure date'],
+    [reversed, 'before interview start'],
+    [zeroDuration, 'summary'],
+    [
+      (h: Archive) => {
+        reversed(h);
+        zeroDuration(h);
+      },
+      'before interview start',
+    ],
+    [
+      (h: Archive) => {
+        missingReason(h);
+        openWithClose(h);
+        reversed(h);
+        zeroDuration(h);
+      },
+      'closure date',
+    ],
+    [
+      (h: Archive) => {
+        h.groups[0].op_count = 2;
+      },
+      'operation count',
+    ],
+    [
+      (h: Archive) => {
+        h.groups[0].added++;
+      },
+      'counters',
+    ],
+    [
+      (h: Archive) => {
+        h.groups[0].author = '019b3f00-0000-7000-8000-000000000004';
+      },
+      'author',
+    ],
+    [
+      (h: Archive) => {
+        h.groups.shift();
+      },
+      'range',
+    ],
+  ] as const) {
+    const h = v2Sample();
+    mutate(h);
+    await expect(open(h)).rejects.toThrow(error);
+  }
+  const pending = { ...v2Sample(), pending_group: v2Sample().groups[1] };
+  await expect(open(pending)).rejects.toThrow('pending group');
+  const invalidDate = v2Sample();
+  invalidDate.room.started_at = '2026-01-01T00:00:20.000001Z';
+  invalidDate.summary.interview_duration_ms = 0;
+  await expect(open(invalidDate)).rejects.toThrow('before interview start');
+});
+
+it('preserves legacy v1 note changes without inventing the missing initial version', async () => {
+  const { review, room, ...value } = v2Sample();
+  const { note_versions: _, ...legacyReview } = review;
+  const legacy = {
+    ...value,
+    format_version: 1,
+    room: { alias: room.alias },
+    review: legacyReview,
+  };
+  expect((await open(legacy)).noteVersions.map((note) => note.version)).toEqual(
+    [2],
+  );
+  const bad = { ...legacy, review: { ...legacyReview, note_changes: [] } };
+  await expect(open(bad)).rejects.toThrow('version journal');
+});
+
+it('accepts nonmonotone event timestamps without changing journal order and anchors contexts to the last matching update', async () => {
+  const h = v2Sample();
+  h.events[2].recorded_at = time(9); // rename after edits in sequence but earlier wall time
+  const review = {
+    ...h.review,
+    through_review_seq: 5,
+    intervals: [
+      {
+        id: 'first',
+        client_id: 'client',
+        participant_id: 'context-only',
+        display_name: 'Observer',
+        kind: 'window_unfocused',
+        source: 'browser',
+        observed_at: time(10),
+        started_at: time(10),
+        ended_at: null,
+        finished: true,
+        review_seq: 3,
+      },
+      {
+        id: 'unknown',
+        client_id: 'client',
+        participant_id: 'context-only',
+        display_name: 'Observer',
+        kind: 'room_connection_lost',
+        source: 'server',
+        observed_at: time(11),
+        started_at: null,
+        ended_at: time(20),
+        finished: true,
+        review_seq: 4,
+      },
+    ],
+  };
+  const value = { ...h, cut: { ...h.cut, through_review_seq: 5 }, review };
+  const opened = await open(value);
+  expect(opened.points.map((point) => point.atMs)).toEqual(
+    [...opened.points.map((point) => point.atMs)].sort((a, b) => a - b),
+  );
+  expect(
+    opened.items
+      .filter((item) => item.interval)
+      .map((item) => [item.event_seq, item.revision]),
+  ).toEqual([
+    [3, 2],
+    [3, 2],
+  ]);
+  expect(opened.documentAt(1, 2).text).toBe('aя\n');
+  expect(() => opened.documentAt(1, 3)).toThrow();
+  const missingEnd = {
+    ...value,
+    review: {
+      ...review,
+      intervals: [{ ...review.intervals[0], ended_at: undefined }],
+    },
+  };
+  await expect(open(missingEnd)).rejects.toThrow();
+});
+
+it('indexes context anchors across a long portable journal', async () => {
+  const count = 5000,
+    intervalCount = 2000;
+  const revisions = Array.from({ length: count }, (_, i) => ({
+    seq: i + 2,
+    type: 'edit.accepted',
+    recorded_at: time(i + 1),
+    participant_id: actor,
+    actor_role: 'reviewer',
+    updates: [
+      {
+        revision: i + 1,
+        input_kind: 'typing',
+        input_kind_source: 'client',
+        changes: [{ from: 0, to: 1, insert: i % 2 === 0 ? 'b' : 'a' }],
+      },
+    ],
+  }));
+  const groups = revisions.map((event, i) => ({
+    first_revision: i + 1,
+    last_revision: i + 1,
+    author: actor,
+    type: 'Replaced text',
+    started_at: event.recorded_at,
+    ended_at: event.recorded_at,
+    added: 1,
+    deleted: 1,
+    op_count: 1,
+    end_reason: 'operation',
+  }));
+  const intervals = Array.from({ length: intervalCount }, (_, i) => ({
+    id: `interval-${i}`,
+    client_id: 'client',
+    participant_id: actor,
+    display_name: 'Alex',
+    kind: 'window_unfocused',
+    source: 'browser',
+    observed_at: time(2 * i + 1),
+    started_at: time(2 * i + 1),
+    ended_at: time(2 * i + 2),
+    finished: true,
+    review_seq: count + i + 1,
+  }));
+  const initial = {
+    revision: 0,
+    language: 'python',
+    text: 'a' + 'x'.repeat(4095),
+  };
+  const archive = {
+    ...v2Sample(),
+    exported_at: time(count + 1),
+    room: {
+      alias: 'long-room',
+      created_at: time(0),
+      started_at: null,
+      closed_at: null,
+    },
+    cut: {
+      through_event_seq: count + 1,
+      through_revision: count,
+      through_review_seq: count + intervalCount,
+      room_status_at_cut: 'open',
+    },
+    participants: [
+      { id: actor, initial_display_name: 'Alex', display_name_at_cut: 'Alex' },
+    ],
+    initial_document: initial,
+    final_document: { ...initial, revision: count },
+    events: [
+      {
+        seq: 1,
+        type: 'room.created',
+        recorded_at: time(0),
+        payload: { initial_language: 'python' },
+      },
+      ...revisions,
+    ],
+    groups,
+    review: {
+      through_event_seq: count + 1,
+      through_review_seq: count + intervalCount,
+      notes: [],
+      note_changes: [],
+      note_versions: [],
+      intervals,
+    },
+    summary: {
+      participant_count: 1,
+      revision_count: count,
+      event_count: count + 1,
+      execution_count: 0,
+      completed_execution_count: 0,
+      paste_count: 0,
+      note_count: 0,
+      event_span_ms: count * 1000,
+      interview_duration_ms: null,
+    },
+  };
+  const history = await open(archive);
+  const anchored = history.items.filter((item) => item.interval);
+  expect(anchored.length).toBe(intervalCount);
+  for (let i = 0; i < intervalCount; i++)
+    expect(anchored[i].revision).toBe(i * 2 + 1);
+  expect(history.documentAt(count).text).toBe(initial.text);
+});
+
+it('opens early v1 context records without client_id while requiring it in v2', async () => {
+  const interval = {
+    id: 'legacy',
+    participant_id: 'observer',
+    display_name: 'Observer',
+    kind: 'window_unfocused',
+    source: 'browser',
+    observed_at: time(10),
+    started_at: null,
+    ended_at: null,
+    finished: true,
+    review_seq: 3,
+  };
+  const legacy = {
+    ...sample(),
+    review: {
+      through_event_seq: 5,
+      through_review_seq: 3,
+      notes: [],
+      note_changes: [],
+      intervals: [interval],
+    },
+  };
+  expect((await open(legacy)).intervals[0].client_id).toBeUndefined();
+  const current = v2Sample();
+  const v2 = {
+    ...current,
+    cut: { ...current.cut, through_review_seq: 3 },
+    review: { ...current.review, through_review_seq: 3, intervals: [interval] },
+  };
+  await expect(open(v2)).rejects.toThrow();
+  expect(
+    (
+      await open({
+        ...v2,
+        review: {
+          ...v2.review,
+          intervals: [{ ...interval, client_id: 'client' }],
+        },
+      })
+    ).intervals[0].client_id,
+  ).toBe('client');
+});
+
+it('clips analytics at the raw closure timestamp despite skewed edit clocks', async () => {
+  const h = sample();
+  h.events[1].recorded_at = time(25); // replica clock ahead of subsequent room closure
+  const opened = await open(h);
+  expect(opened.timeline.edits).toEqual([]);
+  expect(opened.timeline.size.at(-1)).toEqual({
+    revision: 0,
+    at: time(20),
+    char_count: 3,
+  });
+  expect(opened.points.at(-1)?.atMs).toBe(Date.parse(time(25)));
+  expect(opened.documentAt(2, 5).text).toBe(h.final_document.text);
+  expect(opened.summary.event_span_ms).toBe(20000);
 });

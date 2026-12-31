@@ -1,5 +1,5 @@
 export type Verification = {
-  status: 'verified' | 'unsigned' | 'invalid' | 'unavailable';
+  status: 'verified' | 'unsigned' | 'unknown-key' | 'invalid' | 'unavailable';
   reason: string;
   digest?: string;
   algorithm?: string;
@@ -96,6 +96,7 @@ export async function verifyHistory(
     (!text.endsWith('\n') || !/^[a-f0-9]{64}$/.test(kid))
   )
     return invalid('Unsupported signature profile.');
+  let digest: string | undefined;
   try {
     const encoder = new TextEncoder();
     const source = original ? new Uint8Array(original) : encoder.encode(text);
@@ -107,19 +108,23 @@ export async function verifyHistory(
     bytes.set(prefix, domain.length);
     bytes[bytes.length - 1] = 0x7d;
     const hash = await subtle.digest('SHA-256', bytes);
-    const digest = Array.from(new Uint8Array(hash), (byte) =>
+    digest = Array.from(new Uint8Array(hash), (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    if (!Object.prototype.hasOwnProperty.call(keys, kid))
-      return invalid(
-        'The signing key is not trusted by this installation.',
-        digest,
-      );
     const decode = (base64: string) => {
       const binary = atob(base64);
       if (btoa(binary) !== base64) throw new Error('Non-canonical base64');
       return Uint8Array.from(binary, (char) => char.charCodeAt(0));
     };
+    const signature = decode(encoded);
+    if (!Object.prototype.hasOwnProperty.call(keys, kid))
+      return {
+        status: 'unknown-key',
+        reason:
+          'This file is signed with a key that is absent from this installation’s trusted key set. Its authenticity cannot be confirmed.',
+        algorithm,
+        digest,
+      };
     const key = await subtle.importKey(
       'raw',
       decode(keys[kid]),
@@ -127,7 +132,7 @@ export async function verifyHistory(
       false,
       ['verify'],
     );
-    const valid = await subtle.verify('Ed25519', key, decode(encoded), hash);
+    const valid = await subtle.verify('Ed25519', key, signature, hash);
     return valid
       ? {
           status: 'verified',
@@ -142,6 +147,9 @@ export async function verifyHistory(
   } catch (error) {
     if (error instanceof DOMException && error.name === 'NotSupportedError')
       return unavailable;
-    return invalid('The signature or trusted key could not be verified.');
+    return invalid(
+      'The signature or trusted key could not be verified.',
+      digest,
+    );
   }
 }

@@ -13,11 +13,16 @@
 >
   {#if kind === 'history'}
     <path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7m2-4v5l4 2" />
-  {:else if kind === 'verified' || kind === 'unsigned'}
+  {:else if kind === 'verified' || kind === 'unsigned' || kind === 'unknown-key'}
     <path d="M12 2l9 4v5c0 6-4 9-9 11-5-2-9-5-9-11V6z" />
-    {#if kind === 'verified'}<path d="m8 12 3 3 5-6" />{:else}<path
-        d="M9 12h6"
-      />{/if}
+    {#if kind === 'verified'}
+      <path d="m8 12 3 3 5-6" />
+    {:else if kind === 'unknown-key'}
+      <path d="M9 9a3 3 0 1 1 3.8 2.9c-.5.2-.8.6-.8 1.1v1" />
+      <path d="M12 17h.01" />
+    {:else}
+      <path d="M9 12h6" />
+    {/if}
   {:else if kind === 'invalid'}
     <path d="M12 3 2 21h20L12 3z M12 9v5m0 3v1" />
   {:else if kind === 'previous'}

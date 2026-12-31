@@ -176,6 +176,11 @@
     minute: '2-digit',
     second: '2-digit',
   });
+  // A local playback cursor can move through sub-minute intervals. Keep the
+  // axis meaningful there while retaining the live review's existing labels.
+  const axisTime = $derived(
+    selectedAt !== undefined && duration < 60_000 ? tooltipTime : time,
+  );
   let graphWidth = $state(0);
   onMount(() => {
     if (compact) return;
@@ -744,13 +749,13 @@
       </div>
     {/if}
     <div class="axis">
-      <time>{time.format(first)}</time>
+      <time>{axisTime.format(first)}</time>
       {#each axisTicks as tick (tick.at)}
         <time class="internal" style:left={`${x(tick.at)}%`}
-          >{time.format(tick.at)}</time
+          >{axisTime.format(tick.at)}</time
         >
       {/each}
-      {#if duration}<time>{time.format(last)}</time>{/if}
+      {#if duration}<time>{axisTime.format(last)}</time>{/if}
     </div>
     {#if showSeek && data.size.length}
       <input

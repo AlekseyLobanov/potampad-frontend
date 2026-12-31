@@ -5,6 +5,7 @@ standalone HTML (--offline-file). No room or reviewer credentials are required.
 """
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -15,10 +16,29 @@ from playwright.sync_api import expect, sync_playwright
 ALIAS = "viewer-fixture"
 INITIAL = "A"
 FINAL = 'A😀!<img src="https://invalid.example/never-load">'
+ACTOR = '019b3f00-0000-7000-8000-000000000003'
+RUN = '019b3f00-0000-7000-8000-000000000004'
+CLIENT = '019b3f00-0000-7000-8000-000000000005'
+NOTE = '019b3f00-0000-7000-8000-000000000006'
 
 
 def timestamp(seconds):
     return f"2026-01-02T00:00:{seconds:02d}Z"
+
+
+def sealed_group(first, last, second, added, reason):
+    return {
+        "first_revision": first,
+        "last_revision": last,
+        "author": ACTOR,
+        "type": "Inserted code",
+        "started_at": timestamp(second),
+        "ended_at": timestamp(second),
+        "added": added,
+        "deleted": 0,
+        "op_count": last - first + 1,
+        "end_reason": reason,
+    }
 
 
 def fixture():
@@ -27,8 +47,8 @@ def fixture():
             "seq": seq,
             "recorded_at": timestamp(second),
             "type": kind,
-            "participant_id": "actor",
-            "actor_role": "participant",
+            "participant_id": ACTOR,
+            "actor_role": "reviewer",
             **properties,
         }
 
@@ -55,31 +75,49 @@ def fixture():
         "policy": {"analytics": {"edits_bucket_seconds": 1, "timeline_minor_tick_seconds": 1, "timeline_major_tick_seconds": 2}},
         "initial_document": {"revision": 0, "text": INITIAL, "language": "plaintext"},
         "final_document": {"revision": 3, "text": FINAL, "language": "python"},
-        "participants": [{"id": "actor", "initial_display_name": "Test actor", "display_name_at_cut": "Test actor"}],
+        "participants": [{"id": ACTOR, "initial_display_name": "Test actor", "display_name_at_cut": "Test actor"}],
         "events": [
-            event(1, 0, "room.created"),
+            event(1, 0, "room.created", payload={"initial_language": "plaintext"}),
             event(2, 1, "edit.accepted", updates=[update(1, 1, "😀"), update(2, 3, "!")]),
             event(3, 2, "document.language_changed", payload={"language": "python"}),
-            event(4, 3, "execution.started", payload={"run_id": "run", "revision": 2, "language": "python", "participant_id": "actor"}),
+            event(4, 3, "execution.started", payload={"run_id": RUN, "revision": 2, "language": "python", "participant_id": ACTOR, "client_id": CLIENT, "deadline": timestamp(20)}),
             event(5, 4, "edit.accepted", updates=[update(3, 4, FINAL[3:])]),
-            event(6, 5, "execution.finished", payload={"run_id": "run", "status": "completed", "stdout": "<script>alert(1)</script>", "stderr": "", "duration_ms": 20}),
+            event(6, 5, "execution.finished", payload={"run_id": RUN, "status": "completed", "stdout": "<script>alert(1)</script>", "stderr": "", "duration_ms": 20}),
             event(7, 6, "room.closed"),
         ],
-        "groups": [],
+        "groups": [
+            sealed_group(1, 2, 1, 2, "execution_started"),
+            sealed_group(3, 3, 4, len(FINAL[3:]), "room_closed"),
+        ],
         "pending_group": None,
         "review": {
             "through_event_seq": 7,
             "through_review_seq": 1,
             "notes": [{
-                "id": "note", "version": 1, "review_seq": 1,
+                "id": NOTE, "version": 1, "review_seq": 1,
                 "revision": 1, "event_seq": 2, "anchor_at": timestamp(1),
-                "recorded_at": timestamp(6), "author_id": "actor", "author_name": "Test actor",
-                "editor_id": "actor", "editor_name": "Test actor", "text": "First revision note",
+                "recorded_at": timestamp(6), "author_id": ACTOR, "author_name": "Test actor",
+                "editor_id": ACTOR, "editor_name": "Test actor", "text": "First revision note",
             }],
             "note_changes": [],
             "intervals": [],
         },
     }
+    return json.dumps(archive, ensure_ascii=False).encode("utf-8")
+
+
+def temporal_fixture(*, zero_duration=False):
+    archive = json.loads(fixture())
+    edit_at, close_at = (0, 0) if zero_duration else (10, 30)
+    archive["events"] = [archive["events"][0], archive["events"][1], archive["events"][-1]]
+    archive["events"][1]["recorded_at"] = timestamp(edit_at)
+    archive["events"][1]["updates"] = archive["events"][1]["updates"][:1]
+    archive["events"][2].update(seq=3, recorded_at=timestamp(close_at))
+    archive["cut"].update(through_event_seq=3, through_revision=1)
+    archive["final_document"] = {"revision": 1, "language": "plaintext", "text": "A😀"}
+    archive["groups"] = [sealed_group(1, 1, edit_at, 1, "room_closed")]
+    archive["review"].update(through_event_seq=3, through_review_seq=0, notes=[])
+    archive["exported_at"] = timestamp(close_at)
     return json.dumps(archive, ensure_ascii=False).encode("utf-8")
 
 
@@ -249,6 +287,107 @@ def exercise(context, url, *, home=False, screenshot_dir=None, touch=False):
     page.close()
 
 
+def exercise_temporal(context, url, *, screenshot_dir=None):
+    """The slider tracks clock time between durable events, including frame gaps."""
+    page = context.new_page()
+    page_errors = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    start = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.goto(url)
+    expect(page.get_by_role("button", name="Choose JSON file")).to_be_enabled(timeout=20000)
+    choose(page, temporal_fixture())
+    slider = page.get_by_role("slider", name="Playback time")
+    code = page.get_by_label("Historical code")
+    closed = page.get_by_role("region", name="History details").get_by_role("button", name="Room closed", exact=False)
+    expect(code).to_have_text(INITIAL)
+    expect(slider).to_be_visible()
+    page.clock.pause_at(start + timedelta(minutes=2))
+
+    def seek(ms):
+        slider.evaluate("(el, value) => { el.value = String(value); el.dispatchEvent(new Event('input', {bubbles:true})); }", ms)
+        expect(slider).to_have_value(str(ms))
+
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).evaluate("el => el.click()")
+
+    def clock_near(ms):
+        # requestAnimationFrame may lag the monotonic clock by one frame.
+        assert abs(int(slider.input_value()) - ms) <= 35, slider.input_value()
+
+    seek(19_000)
+    expect(slider).to_have_attribute("aria-valuetext", "00:19 / 00:30")
+    axis = page.locator(".timeline .axis time")
+    start_label, end_label = page.evaluate("""() => {
+      const format = new Intl.DateTimeFormat(undefined, {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+      return [format.format(new Date('2026-01-02T00:00:00Z')), format.format(new Date('2026-01-02T00:00:30Z'))];
+    }""")
+    expect(axis.first).to_have_text(start_label)
+    expect(axis.last).to_have_text(end_label)
+    expect(code).to_have_text("A😀")
+    if screenshot_dir:
+        page.screenshot(path=screenshot_dir / "playback-19s.png")
+    click("Play")
+    page.clock.run_for(1050)
+    clock_near(20_050)
+    expect(slider).to_have_attribute("aria-valuetext", "00:20 / 00:30")
+    page.clock.run_for(9900)
+    expect(closed).to_have_attribute("aria-pressed", "false")
+    expect(page.get_by_role("button", name="Pause", exact=True)).to_be_visible()
+    page.clock.run_for(75)
+    expect(slider).to_have_value("30000")
+    expect(closed).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+
+    seek(19_000)
+    click("Play")
+    page.clock.run_for(1000)
+    click("Pause")
+    expect(slider).to_have_value("20000")
+    page.clock.fast_forward(5000)
+    expect(slider).to_have_value("20000")
+    click("Play")
+    page.clock.run_for(500)
+    # Change speed while a gap remains. The next 500 ms advance 1 second.
+    page.get_by_label("Playback speed").evaluate("el => { el.value='2'; el.dispatchEvent(new Event('change', {bubbles:true})); }")
+    page.clock.run_for(500)
+    clock_near(21_500)
+    seek(24_000)
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    page.clock.fast_forward(1000)
+    expect(slider).to_have_value("24000")
+    click("Play")
+    # A browser that misses rendering frames (e.g. background tabs) catches up
+    # using the monotonic clock instead of replaying one timer per frame.
+    other = context.new_page()
+    other.goto("about:blank")
+    other.bring_to_front()
+    page.clock.fast_forward(2000)
+    page.bring_to_front()
+    other.close()
+    page.clock.run_for(16)
+    clock_near(28_032)
+    click("Final")
+    expect(slider).to_have_value("30000")
+    click("Play")
+    page.clock.run_for(500)
+    clock_near(1000)
+    expect(code).to_have_text(INITIAL)
+
+    # Opening another file retires the previous playback and consumes tied
+    # events even in a journal whose entire duration is zero.
+    choose(page, temporal_fixture(zero_duration=True))
+    expect(slider).to_be_disabled()
+    expect(code).to_have_text(INITIAL)
+    page.clock.fast_forward(5000)
+    expect(code).to_have_text(INITIAL)
+    click("Play")
+    expect(code).to_have_text("A😀")
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    assert not page_errors, page_errors
+    page.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default=os.environ.get("BASE_URL"))
@@ -268,10 +407,12 @@ def main():
         if args.base_url:
             with browser.new_context(**context_options) as context:
                 exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
+                exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
             print(f"{args.engine}: served history viewer PASS", flush=True)
         if args.offline_file:
             with browser.new_context(offline=True, **context_options) as context:
                 exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
+                exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
             print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
         browser.close()
 

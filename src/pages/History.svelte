@@ -19,7 +19,11 @@
     type LocalRun,
   } from '../lib/history/local';
   import { type ReviewNote, type ContextInterval } from '../lib/history/model';
-  import { nextDelayMs } from '../lib/history/playback';
+  import {
+    LocalPlayback,
+    type LocalPlaybackState,
+  } from '../lib/history/local-playback';
+  import { lastAtOrBefore, pointIndex } from '../lib/history/point-index';
   import { runStatusLabels } from '../lib/execution/model';
   import {
     defaultViewerLayout,
@@ -88,6 +92,8 @@
   let tab = $state<'History' | 'Notes' | 'Summary'>('History');
   const tabs = ['History', 'Notes', 'Summary'] as const;
   let index = $state(0);
+  let elapsed = $state(0);
+  let lookup = $derived(history ? pointIndex(history.points) : undefined);
   let selectedItem = $state.raw<LocalHistory['items'][number]>();
   let selectedRun = $state.raw<LocalRun>();
   let selectedNote = $state<string>();
@@ -101,9 +107,6 @@
   );
   let first = $derived(history?.points[0]);
   let last = $derived(history?.points.at(-1));
-  let elapsed = $derived(
-    current && first ? Math.max(0, current.atMs - first.atMs) : 0,
-  );
   let duration = $derived(
     first && last ? Math.max(0, last.atMs - first.atMs) : 0,
   );
@@ -111,9 +114,10 @@
     selectedRun ??
       (current &&
         history?.runs[
-          findLastIndex(
+          lastAtOrBefore(
             history.runs,
-            (run) => run.start_seq <= current!.event_seq,
+            current.event_seq,
+            (run) => run.start_seq,
           )
         ]),
   );
@@ -133,18 +137,21 @@
     }
     return versions;
   });
+  const verificationLabels = {
+    verified: 'Verified',
+    unsigned: 'Unsigned',
+    'unknown-key': 'Unknown signing key',
+    invalid: 'Invalid signature',
+    unavailable: 'Verification unavailable',
+  };
   let verificationStatus = $derived(
-    history?.verification.status === 'verified'
-      ? 'Verified'
-      : history?.verification.status === 'unsigned'
-        ? 'Unsigned'
-        : 'Invalid signature',
+    history ? verificationLabels[history.verification.status] : '',
   );
   let speed = $state(1);
   let playing = $state(false);
   let skipPauses = $state(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let playbackGeneration = 0;
+  let playback: LocalPlayback | undefined;
+  let animation: number | undefined;
   const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
   const dates = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
@@ -168,15 +175,6 @@
     note_count: 'Notes',
     context_interval_count: 'Context intervals',
   };
-
-  function findLastIndex<T>(
-    values: readonly T[],
-    predicate: (value: T) => boolean,
-  ): number {
-    for (let i = values.length - 1; i >= 0; i--)
-      if (predicate(values[i])) return i;
-    return -1;
-  }
 
   function durationText(ms: number): string {
     const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -220,108 +218,80 @@
       .toLocaleUpperCase();
   }
 
-  function pause() {
-    playbackGeneration++;
-    playing = false;
-    clearTimeout(timer);
-    timer = undefined;
-  }
-
-  function showPoint(next: number) {
-    if (!history) return;
-    index = Math.max(0, Math.min(next, history.points.length - 1));
+  function clearSelection() {
     selectedItem = undefined;
     selectedRun = undefined;
     selectedNote = undefined;
   }
 
-  function choosePoint(next: number) {
-    pause();
-    showPoint(next);
+  function cancelFrame() {
+    if (animation !== undefined) cancelAnimationFrame(animation);
+    animation = undefined;
   }
 
-  function scheduleNext(token: number) {
-    if (!history || token !== playbackGeneration || !playing) return;
-    const here = history.points[index];
-    const next = history.points[index + 1];
-    if (!here || !next) {
-      pause();
-      return;
+  function releasePlayback() {
+    cancelFrame();
+    playback = undefined;
+    playing = false;
+    index = 0;
+    elapsed = 0;
+    clearSelection();
+  }
+
+  function applyPlayback(state: LocalPlaybackState, resetSelection = false) {
+    // Rendering a document is reactive to its journal index, not clock ticks.
+    if (resetSelection || index !== state.index) clearSelection();
+    index = state.index;
+    elapsed = state.elapsed;
+    playing = state.playing;
+    if (!playing) cancelFrame();
+    else if (animation === undefined) {
+      animation = requestAnimationFrame(() => {
+        animation = undefined;
+        if (playback) applyPlayback(playback.advance(performance.now()));
+      });
     }
-    const delay = nextDelayMs(
-      next.atMs - here.atMs,
-      speed,
-      skipPauses ? 3000 : Infinity,
-    );
-    scheduleDelay(token, delay);
   }
 
-  // Long recorded intervals can exceed the browser timer's 32-bit range.
-  function scheduleDelay(token: number, remaining: number) {
-    timer = setTimeout(
-      () => {
-        if (token !== playbackGeneration) return;
-        if (remaining > 2_147_483_647) {
-          scheduleDelay(token, remaining - 2_147_483_647);
-          return;
-        }
-        showPoint(index + 1);
-        scheduleNext(token);
-      },
-      Math.min(remaining, 2_147_483_647),
-    );
+  function choosePoint(next: number) {
+    if (playback) applyPlayback(playback.choose(next), true);
   }
 
   function play() {
-    if (!history || history.points.length < 2) return;
-    if (playing) {
-      pause();
-      return;
-    }
-    if (index === history.points.length - 1) showPoint(0);
-    playing = true;
-    scheduleNext(++playbackGeneration);
+    if (!playback) return;
+    const now = performance.now();
+    if (playing) applyPlayback(playback.pause(now));
+    else applyPlayback(playback.play(now), true);
   }
 
   function playbackOptionsChanged() {
-    if (playing) {
-      pause();
-      play();
-    }
+    if (playback)
+      applyPlayback(playback.options(speed, skipPauses, performance.now()));
   }
 
   function stepRevision(direction: -1 | 1) {
-    if (!history || !frame) return;
-    const revision = frame.revision + direction;
-    const next = history.points.findIndex(
-      (point) => point.revision === revision,
-    );
+    if (!lookup || !frame) return;
+    const next = lookup.firstRevision(frame.revision + direction);
     if (next >= 0) choosePoint(next);
   }
 
   function seek(event: Event & { currentTarget: HTMLInputElement }) {
-    if (!history || !first) return;
-    const target = first.atMs + event.currentTarget.valueAsNumber;
-    const at = findLastIndex(history.points, (point) => point.atMs <= target);
-    choosePoint(Math.max(0, at));
+    if (playback)
+      applyPlayback(playback.seek(event.currentTarget.valueAsNumber), true);
   }
 
   function selectRevision(
     revision: number,
     atEvent: number | undefined = undefined,
   ) {
-    if (!history) return;
-    const matching = findLastIndex(
-      history.points,
-      (point) =>
-        point.revision === revision &&
-        (atEvent === undefined || point.event_seq <= atEvent),
-    );
+    const matching = lookup?.atRevision(revision, atEvent) ?? -1;
     if (matching >= 0) choosePoint(matching);
   }
 
   function selectRun(run: LocalRun) {
-    selectRevision(run.revision, run.start_seq);
+    const matching = lookup?.atEvent(run.start_seq) ?? -1;
+    if (matching < 0) return;
+    choosePoint(matching);
     selectedRun = run;
   }
 
@@ -331,18 +301,14 @@
   }
 
   function selectContext(interval: ContextInterval) {
-    if (!history) return;
+    if (!playback || !first) return;
     const time = Date.parse(interval.started_at ?? interval.observed_at);
-    const at = findLastIndex(history.points, (point) => point.atMs <= time);
-    choosePoint(Math.max(0, at));
+    applyPlayback(playback.seek(time - first.atMs), true);
   }
 
   function selectItem(item: LocalHistory['items'][number]) {
     if (item.run) {
-      const at = findLastIndex(
-        history?.points ?? [],
-        (point) => point.event_seq === item.event_seq,
-      );
+      const at = lookup?.atEvent(item.event_seq) ?? -1;
       if (at >= 0) choosePoint(at);
       selectedRun = item.run;
     } else if (item.note) selectNote(item.note);
@@ -377,13 +343,13 @@
     }
   });
   onDestroy(() => {
-    pause();
+    releasePlayback();
     generation++;
   });
 
   function resetViewer() {
     generation++;
-    pause();
+    releasePlayback();
     history = undefined;
     filename = '';
     error = '';
@@ -393,7 +359,7 @@
 
   async function load(file: File) {
     const operation = ++generation;
-    pause();
+    releasePlayback();
     history = undefined;
     error = '';
     busy = true;
@@ -406,7 +372,8 @@
       filename = file.name;
       history = opened;
       tab = 'History';
-      showPoint(0);
+      playback = new LocalPlayback(opened.points, speed, skipPauses);
+      applyPlayback(playback.state, true);
     } catch (problem) {
       if (operation !== generation) return;
       error =
@@ -524,9 +491,12 @@
         type="button"
         class="ghost verification"
         class:verified={history.verification.status === 'verified'}
+        class:unknown-key={history.verification.status === 'unknown-key'}
         class:invalid={history.verification.status === 'invalid'}
         aria-label={verificationStatus}
-        title={verificationStatus}
+        title={history.verification.status === 'unknown-key'
+          ? `${verificationStatus}: ${history.verification.reason}`
+          : verificationStatus}
         onclick={() => (showVerification = true)}
       >
         <HistoryIcon kind={history.verification.status} />
@@ -867,7 +837,7 @@
             select={selectRevision}
             revision={frame.revision}
             showSeek={false}
-            selectedAt={current?.atMs}
+            selectedAt={first ? first.atMs + elapsed : undefined}
             showDuration={false}
           />
           <div class="player">
@@ -876,7 +846,7 @@
               aria-label="Playback time"
               min="0"
               max={Math.max(1, duration)}
-              value={elapsed}
+              value={Math.floor(elapsed)}
               step="1"
               oninput={seek}
               aria-valuetext={`${durationText(elapsed)} / ${durationText(duration)}`}
@@ -993,6 +963,9 @@
   }
   .verification.verified {
     color: var(--live);
+  }
+  .verification.unknown-key {
+    color: var(--warn);
   }
   .verification.invalid {
     color: var(--danger);

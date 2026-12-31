@@ -2,9 +2,30 @@ import type { RoomDocument } from '../contracts';
 import type { RecordedRun } from '../execution/model';
 import { runStatusLabels } from '../execution/model';
 import { roomPath } from '../route';
-import { languageIDs } from '../editor/languages';
 import type { ContextInterval, HistoryRun, ReviewNote } from './model';
 import type { TimelineData } from './timeline';
+import { timelineFor, type Fact } from './local-timeline';
+import { pointIndex } from './point-index';
+import {
+  array,
+  compareDates,
+  date,
+  durationMs,
+  exactKeys,
+  languageID,
+  nullableDate,
+  number,
+  object,
+  parseGroup,
+  parseInterval,
+  parseNote,
+  requireValue,
+  string,
+  uuid,
+  validateClosure,
+  validateRoomDates,
+  validateNoteJournal,
+} from './local-validation';
 import {
   parseUniqueJSON,
   trustedHistoryKeys,
@@ -12,7 +33,6 @@ import {
   type Verification,
 } from './verification';
 
-type ObjectValue = Record<string, unknown>;
 type Participant = {
   id: string;
   initial_display_name: string;
@@ -33,15 +53,7 @@ type Item = Point & {
   interval?: ContextInterval;
 };
 type Change = { from: number; to: number; insert: string };
-type Revision = { changes: Change[]; point: Point };
-type Fact = {
-  at: number;
-  stamp: string;
-  revision: number;
-  added: number;
-  deleted: number;
-  size: number;
-};
+type Revision = { changes: Change[]; point: Point; participantID: string };
 type LocalDocument = RoomDocument & { author: string };
 
 export interface LocalHistory {
@@ -68,90 +80,6 @@ export interface LocalHistory {
   documentAt(revision: number, eventSeq?: number): LocalDocument;
 }
 
-function requireValue(
-  condition: unknown,
-  detail = 'Invalid history format',
-): asserts condition {
-  if (!condition) throw new Error(detail);
-}
-function object(value: unknown): ObjectValue {
-  requireValue(value && typeof value === 'object' && !Array.isArray(value));
-  return value as ObjectValue;
-}
-function array(value: unknown): unknown[] {
-  requireValue(Array.isArray(value));
-  return value;
-}
-function string(value: unknown): string {
-  requireValue(typeof value === 'string');
-  return value;
-}
-function number(value: unknown): number {
-  requireValue(
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
-  );
-  return value;
-}
-function date(value: unknown): string {
-  const result = string(value);
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
-      result,
-    );
-  requireValue(match && Number.isFinite(Date.parse(result)));
-  const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const monthDays = [
-    31,
-    leap ? 29 : 28,
-    31,
-    30,
-    31,
-    30,
-    31,
-    31,
-    30,
-    31,
-    30,
-    31,
-  ];
-  requireValue(
-    month >= 1 &&
-      month <= 12 &&
-      day >= 1 &&
-      day <= monthDays[month - 1] &&
-      hour < 24 &&
-      minute < 60 &&
-      second < 60,
-    'Invalid history date',
-  );
-  return result;
-}
-function fractionalMillisecond(value: string): number {
-  return Number((/\.(\d+)/.exec(value)?.[1] ?? '').padEnd(9, '0').slice(3, 9));
-}
-function durationMs(start: string, end: string): number {
-  return Math.max(
-    0,
-    Date.parse(end) -
-      Date.parse(start) -
-      Number(fractionalMillisecond(end) < fractionalMillisecond(start)),
-  );
-}
-function exactKeys(value: ObjectValue, allowed: readonly string[]): void {
-  requireValue(
-    Object.keys(value).every((key) => allowed.includes(key)),
-    'Unexpected history property',
-  );
-}
-function languageID(value: unknown): string {
-  const id = string(value);
-  requireValue(languageIDs.includes(id), 'Unsupported document language');
-  return id;
-}
-function nullableDate(value: unknown): string | null | undefined {
-  return value === undefined || value === null ? value : date(value);
-}
 function code(value: unknown): string {
   const result = string(value);
   requireValue(
@@ -197,188 +125,6 @@ function apply(
   parts.push(text.slice(cursor));
   return { text: parts.join(''), added, deleted };
 }
-function parseNote(
-  value: unknown,
-  maxRevision: number,
-  maxSeq: number,
-  reviewSeq: number,
-): ReviewNote {
-  const note = object(value);
-  exactKeys(note, [
-    'id',
-    'version',
-    'review_seq',
-    'revision',
-    'event_seq',
-    'anchor_at',
-    'recorded_at',
-    'author_id',
-    'author_name',
-    'editor_id',
-    'editor_name',
-    'text',
-    'before',
-  ]);
-  for (const key of [
-    'id',
-    'author_id',
-    'author_name',
-    'editor_id',
-    'editor_name',
-    'text',
-  ])
-    string(note[key]);
-  requireValue(
-    number(note.version) > 0 &&
-      number(note.review_seq) <= reviewSeq &&
-      number(note.revision) <= maxRevision &&
-      number(note.event_seq) <= maxSeq,
-  );
-  date(note.anchor_at);
-  date(note.recorded_at);
-  if (note.before !== undefined) string(note.before);
-  return note as unknown as ReviewNote;
-}
-function parseInterval(value: unknown, reviewSeq: number): ContextInterval {
-  const interval = object(value);
-  exactKeys(interval, [
-    'id',
-    'client_id',
-    'participant_id',
-    'display_name',
-    'kind',
-    'source',
-    'observed_at',
-    'started_at',
-    'ended_at',
-    'finished',
-    'review_seq',
-  ]);
-  for (const key of ['id', 'participant_id', 'display_name'])
-    string(interval[key]);
-  if (interval.client_id !== undefined) string(interval.client_id);
-  requireValue(
-    ['page_hidden', 'window_unfocused', 'room_connection_lost'].includes(
-      string(interval.kind),
-    ) &&
-      ['browser', 'server'].includes(string(interval.source)) &&
-      typeof interval.finished === 'boolean' &&
-      number(interval.review_seq) <= reviewSeq,
-  );
-  date(interval.observed_at);
-  nullableDate(interval.started_at);
-  nullableDate(interval.ended_at);
-  return interval as unknown as ContextInterval;
-}
-function timelineFor(
-  facts: Fact[],
-  policy: ObjectValue,
-  first: number,
-  last: number,
-  initialSize: number,
-  seq: number,
-  creationStamp: string,
-): TimelineData {
-  const analytics = object(policy.analytics ?? {});
-  const positive = (key: string, fallback: number) => {
-    const value =
-      analytics[key] === undefined ? fallback : number(analytics[key]);
-    requireValue(value > 0 && value <= 9_223_372_036);
-    return value;
-  };
-  const thresholds = {
-    edits_bucket_seconds: positive('edits_bucket_seconds', 60),
-    timeline_minor_tick_seconds: positive('timeline_minor_tick_seconds', 300),
-    timeline_major_tick_seconds: positive('timeline_major_tick_seconds', 600),
-  };
-  const step = thresholds.edits_bucket_seconds * 1000;
-  const iso = (value: number) => new Date(value).toISOString();
-  const edits = new Map<number, TimelineData['edits'][number]>();
-  // Backend analytics uses the creation time for nonempty initial documents,
-  // otherwise the first substantive edit. Its last edit defines the grid end.
-  const gridStamp =
-    seq === 0
-      ? undefined
-      : initialSize > 0
-        ? creationStamp
-        : facts.find((fact) => fact.added + fact.deleted > 0)?.stamp;
-  const gridFirst = gridStamp === undefined ? undefined : Date.parse(gridStamp);
-  const gridFraction =
-    gridStamp === undefined ? 0 : fractionalMillisecond(gridStamp);
-  const gridEnd = facts.reduce(
-    (latest, fact) =>
-      fact.at > latest.at ||
-      (fact.at === latest.at &&
-        fractionalMillisecond(fact.stamp) > fractionalMillisecond(latest.stamp))
-        ? { at: fact.at, stamp: fact.stamp }
-        : latest,
-    { at: gridFirst ?? first, stamp: gridStamp ?? creationStamp },
-  );
-  const gridLast = gridEnd.at;
-  const size: TimelineData['size'] =
-    gridFirst === undefined
-      ? []
-      : [{ at: iso(gridFirst), revision: 0, char_count: initialSize }];
-  for (const fact of facts) {
-    if (gridFirst === undefined) continue;
-    const remainder = fractionalMillisecond(fact.stamp) - gridFraction;
-    const offset = fact.at - gridFirst;
-    const wholeOffset = offset - Number(remainder < 0);
-    if (wholeOffset < 0) continue;
-    const atGridEnd =
-      fact.at === gridLast &&
-      fractionalMillisecond(fact.stamp) ===
-        fractionalMillisecond(gridEnd.stamp);
-    const index =
-      Math.floor(wholeOffset / step) -
-      (atGridEnd && offset > 0 && offset % step === 0 && remainder === 0
-        ? 1
-        : 0);
-    const start = gridFirst + index * step;
-    const bucket = edits.get(index) ?? {
-      started_at: iso(start),
-      ended_at: iso(Math.min(gridLast, start + step)),
-      added: 0,
-      deleted: 0,
-    };
-    bucket.added += fact.added;
-    bucket.deleted += fact.deleted;
-    edits.set(index, bucket);
-    if (fact.size !== size.at(-1)?.char_count)
-      size.push({
-        at: iso(fact.at),
-        revision: fact.revision,
-        char_count: fact.size,
-      });
-  }
-  const tail = size.at(-1);
-  if (
-    tail &&
-    (tail.at !== iso(gridLast) ||
-      tail.revision !== (facts.at(-1)?.revision ?? 0))
-  )
-    size.push({
-      ...tail,
-      at: iso(gridLast),
-      revision: facts.at(-1)?.revision ?? 0,
-    });
-  return {
-    through_event_seq: seq,
-    algorithm_version:
-      typeof analytics.version === 'string'
-        ? analytics.version
-        : 'heuristics.v1',
-    time_basis: 'recorded_at',
-    range_start_at: seq > 0 ? iso(first) : null,
-    range_end_at: seq > 0 ? iso(last) : null,
-    thresholds,
-    edits: [...edits.values()],
-    size,
-    buckets: [],
-    markers: [],
-  };
-}
-
 export async function openHistory(
   file: Blob,
   keys = trustedHistoryKeys(),
@@ -430,19 +176,15 @@ export async function openHistory(
   const roomData = object(archive.room),
     alias = string(roomData.alias);
   requireValue(roomPath(alias) === `/r/${alias}`, 'Invalid room alias');
-  exactKeys(roomData, ['alias', 'created_at', 'started_at', 'closed_at']);
+  if (v2)
+    exactKeys(roomData, ['alias', 'created_at', 'started_at', 'closed_at']);
   const room = {
     alias,
     created_at: nullableDate(roomData.created_at),
     started_at: nullableDate(roomData.started_at),
     closed_at: nullableDate(roomData.closed_at),
   };
-  if (v2)
-    requireValue(
-      typeof room.created_at === 'string' &&
-        room.started_at !== undefined &&
-        room.closed_at !== undefined,
-    );
+  validateRoomDates(room, status, v2);
   const initial = object(archive.initial_document),
     final = object(archive.final_document);
   exactKeys(initial, ['revision', 'text', 'language']);
@@ -462,7 +204,7 @@ export async function openHistory(
       const p = object(value);
       exactKeys(p, ['id', 'initial_display_name', 'display_name_at_cut']);
       return {
-        id: string(p.id),
+        id: uuid(p.id),
         initial_display_name: string(p.initial_display_name),
         display_name_at_cut: string(p.display_name_at_cut),
       };
@@ -487,6 +229,9 @@ export async function openHistory(
   const first = events.length
     ? Date.parse(date(object(events[0]).recorded_at))
     : Date.parse(exportedAt);
+  let closed = false;
+  let closureStamp: string | undefined;
+  let activeRun: LocalRun | undefined;
   let last = first,
     pasteCount = 0,
     completed = 0,
@@ -505,29 +250,44 @@ export async function openHistory(
       atMs = Date.parse(recordedAt),
       type = string(event.type);
     requireValue(seq === index + 1, 'Invalid event sequence');
-    exactKeys(event, [
-      'seq',
-      'type',
-      'recorded_at',
-      'participant_id',
-      'actor_role',
-      'payload',
-      'updates',
-    ]);
+    requireValue(
+      (seq === 1) === (type === 'room.created'),
+      'Invalid room creation event',
+    );
+    // Opaque redacted entries do not change document or lifecycle state.
+    requireValue(
+      !closed || type === 'event.redacted',
+      'Room event after closure',
+    );
     priorTime = Math.max(priorTime, atMs);
     last = Math.max(last, atMs);
     languageBySeq.push(language);
     revisionBySeq.push(revision);
     const id =
-      event.participant_id === undefined ? '' : string(event.participant_id);
+      event.participant_id === undefined ? '' : uuid(event.participant_id);
     requireValue(!id || names.has(id), 'Unknown event participant');
     const author = id ? (names.get(id) ?? 'Participant') : 'System';
-    if (event.actor_role !== undefined)
+    if (event.actor_role !== undefined) {
+      const role = string(event.actor_role);
       requireValue(
-        ['participant', 'reviewer', 'delegated_reviewer'].includes(
-          string(event.actor_role),
-        ),
+        id && ['participant', 'reviewer', 'delegated_reviewer'].includes(role),
+        'Invalid event actor role',
       );
+      if (
+        [
+          'edit.accepted',
+          'participant.renamed',
+          'document.language_changed',
+          'execution.started',
+        ].includes(type)
+      )
+        requireValue(
+          role !== 'delegated_reviewer',
+          'Read-only reviewer cannot author a write event',
+        );
+      if (['room.created', 'room.closed', 'execution.changed'].includes(type))
+        requireValue(role === 'reviewer', 'Invalid reviewer event role');
+    }
     requireValue(
       [
         'room.created',
@@ -542,7 +302,7 @@ export async function openHistory(
       ].includes(type),
       'Unsupported history event',
     );
-    const payload = object(event.payload ?? {});
+    const payload = event.payload === undefined ? {} : object(event.payload);
     const point: Point = {
       revision,
       event_seq: seq,
@@ -552,7 +312,10 @@ export async function openHistory(
     };
     if (type === 'edit.accepted') {
       const updates = array(event.updates);
-      requireValue(updates.length > 0);
+      requireValue(
+        id && updates.length > 0,
+        'Invalid edit author or empty update batch',
+      );
       for (const value of updates) {
         const update = object(value);
         exactKeys(update, [
@@ -578,7 +341,22 @@ export async function openHistory(
         text = result.text;
         size += result.added - result.deleted;
         const kind = string(update.input_kind);
-        string(update.input_kind_source);
+        const source = string(update.input_kind_source);
+        requireValue(
+          [
+            'typing',
+            'paste',
+            'drop',
+            'completion',
+            'undo',
+            'redo',
+            'ime',
+            'unknown',
+          ].includes(kind) &&
+            (source === 'client' ||
+              (source === 'unspecified' && kind === 'unknown')),
+          'Invalid edit input kind or source',
+        );
         if (kind === 'paste') pasteCount++;
         const editPoint = {
           ...point,
@@ -591,7 +369,7 @@ export async function openHistory(
                 : 'Edit',
         };
         points.push(editPoint);
-        revisions.push({ changes, point: editPoint });
+        revisions.push({ changes, point: editPoint, participantID: id });
         facts.push({
           at: atMs,
           stamp: recordedAt,
@@ -600,6 +378,8 @@ export async function openHistory(
           deleted: result.deleted,
           size,
         });
+        // TODO: Bound retained checkpoint bytes for very large documents while
+        // preserving efficient random access and exact portable replay.
         if (revision % 256 === 0) checkpoints.set(revision, text);
       }
       revisionBySeq[seq] = revision;
@@ -612,27 +392,71 @@ export async function openHistory(
     }
     requireValue(event.updates === undefined);
     if (type === 'document.language_changed') {
+      requireValue(id, 'Language change has no actor');
       language = languageID(payload.language);
       languageBySeq[seq] = language;
       point.label = 'Language changed';
     } else if (type === 'participant.renamed') {
-      const target = string(payload.participant_id),
+      const target = uuid(payload.participant_id),
         name = string(payload.display_name);
-      requireValue(names.has(target));
+      requireValue(
+        names.has(target) && target === id,
+        'Rename actor disagrees with participant',
+      );
       names.set(target, name);
       point.label = 'Participant renamed';
-    } else if (type === 'room.created') point.label = 'Room created';
-    else if (type === 'room.closed') point.label = 'Room closed';
-    else if (type === 'execution.started') {
-      const runId = string(payload.run_id),
-        runRevision = number(payload.revision);
-      requireValue(!runMap.has(runId) && runRevision <= revision);
+    } else if (type === 'room.created') {
+      if (payload.initial_language !== undefined)
+        requireValue(
+          languageID(payload.initial_language) === initialLanguage,
+          'Creation event disagrees with initial language',
+        );
+      if (room.created_at)
+        requireValue(
+          compareDates(room.created_at, recordedAt) === 0,
+          'Creation event disagrees with room date',
+        );
+      point.label = 'Room created';
+    } else if (type === 'room.closed') {
+      requireValue(
+        status === 'closed' && !activeRun,
+        'Room closure disagrees with open state or execution',
+      );
+      validateClosure(payload, room, recordedAt, seq, revision, id);
+      closed = true;
+      closureStamp = recordedAt;
+      point.label = 'Room closed';
+    } else if (type === 'execution.changed') {
+      requireValue(
+        typeof payload.enabled === 'boolean' && (payload.enabled || !activeRun),
+        'Invalid execution setting',
+      );
+    } else if (type === 'execution.started') {
+      const runId = uuid(payload.run_id),
+        runRevision = number(payload.revision),
+        runLanguage = languageID(payload.language),
+        runParticipant = uuid(payload.participant_id);
+      uuid(payload.client_id);
+      const deadline = date(payload.deadline);
+      requireValue(
+        compareDates(deadline, recordedAt) > 0,
+        'Execution deadline precedes its start',
+      );
+      requireValue(
+        !activeRun &&
+          !runMap.has(runId) &&
+          runRevision === revision &&
+          runLanguage === language &&
+          runParticipant === id &&
+          names.has(runParticipant),
+        'Invalid execution start reference',
+      );
       const run: LocalRun = {
         run_id: runId,
         start_seq: seq,
         revision: runRevision,
-        language: languageID(payload.language),
-        participant_id: string(payload.participant_id),
+        language: runLanguage,
+        participant_id: runParticipant,
         author_display_name: author,
         started_at: recordedAt,
         finished_at: null,
@@ -640,11 +464,16 @@ export async function openHistory(
       };
       runs.push(run);
       runMap.set(runId, run);
+      activeRun = run;
       point.label = 'Run started';
     } else if (type === 'execution.finished') {
-      const runId = string(payload.run_id),
+      const runId = uuid(payload.run_id),
         run = runMap.get(runId);
-      requireValue(run && !run.finished_at);
+      requireValue(
+        run && run === activeRun && !run.finished_at,
+        'Invalid execution finish reference',
+      );
+      activeRun = undefined;
       const resultStatus = string(payload.status);
       requireValue(
         Object.prototype.hasOwnProperty.call(runStatusLabels, resultStatus),
@@ -679,6 +508,11 @@ export async function openHistory(
     points.push(point);
     if (type !== 'execution.started') items.push({ ...point, atMs });
   }
+  // An empty journal has no lifecycle events. It may represent an empty open snapshot.
+  requireValue(
+    events.length === 0 ? status === 'open' : closed === (status === 'closed'),
+    'Room status disagrees with lifecycle events',
+  );
   for (const run of runs.filter((run) => !run.finished_at)) {
     items.push({
       revision: run.revision,
@@ -690,57 +524,73 @@ export async function openHistory(
       detail: `r${run.revision}`,
     });
   }
-  const groups = array(archive.groups).map(object);
-  if (archive.pending_group !== null)
-    groups.push(object(archive.pending_group));
-  if (groups.length === 0) {
+  const groups = array(archive.groups).map((value) => parseGroup(value, false));
+  if (archive.pending_group !== null) {
+    requireValue(status === 'open', 'Closed room has a pending group');
+    const pending = parseGroup(archive.pending_group, true);
+    requireValue(
+      pending.to === revision,
+      'Pending group must end at the snapshot revision',
+    );
+    groups.push(pending);
+  }
+  let lastGroupRevision = 0;
+  if (groups.length === 0 && !v2) {
     for (const item of editItems) items.push(item);
   } else {
-    let lastGroupRevision = 0;
     for (const group of groups) {
-      const from = number(group.first_revision),
-        to = number(group.last_revision);
+      const { from, to, started, ended, authorID, authorName, label } = group;
       requireValue(
-        from > lastGroupRevision && to >= from && to <= revision,
+        from > lastGroupRevision &&
+          to <= revision &&
+          (!v2 || from === lastGroupRevision + 1),
         'Invalid history group range',
       );
       for (let missed = lastGroupRevision + 1; missed < from; missed++)
         items.push(revisions[missed - 1].point);
       lastGroupRevision = to;
-      exactKeys(group, [
-        'first_revision',
-        'last_revision',
-        'author',
-        'author_display_name',
-        'type',
-        'started_at',
-        'ended_at',
-        'updated_at',
-        'added',
-        'deleted',
-        'op_count',
-        'end_reason',
-      ]);
-      const started = date(group.started_at);
-      date(group.ended_at ?? group.updated_at);
-      number(group.added);
-      number(group.deleted);
-      number(group.op_count);
-      const authorID = string(group.author);
+      let added = 0,
+        deleted = 0;
+      for (let r = from; r <= to; r++) {
+        const fact = facts[r - 1];
+        requireValue(
+          revisions[r - 1].participantID === authorID && names.has(authorID),
+          'History group author disagrees with journal',
+        );
+        // Grouping clamps backwards timestamps to the previous group edit time.
+        requireValue(
+          compareDates(ended, fact.stamp) >= 0,
+          'History group end precedes its edits',
+        );
+        added += fact.added;
+        deleted += fact.deleted;
+      }
+      requireValue(
+        compareDates(started, facts[from - 1].stamp) >= 0,
+        'History group start precedes its first edit',
+      );
+      requireValue(
+        added === group.added && deleted === group.deleted,
+        'History group counters disagree with journal',
+      );
+      if (authorName !== undefined)
+        requireValue(
+          authorName === revisions[from - 1].point.author,
+          'History group author name disagrees with journal',
+        );
       const target = revisions[to - 1].point;
       items.push({
         ...target,
         atMs: Date.parse(started),
-        author:
-          group.author_display_name === undefined
-            ? revisions[from - 1].point.author ||
-              names.get(authorID) ||
-              'System'
-            : string(group.author_display_name),
-        label: string(group.type),
+        author: authorName ?? revisions[from - 1].point.author,
+        label,
         detail: from === to ? `r${to}` : `r${from}–${to}`,
       });
     }
+    requireValue(
+      !v2 || lastGroupRevision === revision,
+      'History groups do not cover the snapshot revisions',
+    );
     for (let missed = lastGroupRevision + 1; missed <= revision; missed++)
       items.push(revisions[missed - 1].point);
   }
@@ -754,97 +604,63 @@ export async function openHistory(
     participants.every((p) => names.get(p.id) === p.display_name_at_cut),
     'Participant roster disagrees with rename history',
   );
-  const review = object(archive.review ?? {}),
-    reviewSeq = number(
-      v2 ? review.through_review_seq : (review.through_review_seq ?? 0),
-    );
-  if (v2)
+  // Ordinary v1 exports omit an empty review projection entirely. The early
+  // signed v1 prototype can include the later full note_versions extension.
+  const review =
+    archive.review === undefined && !v2 ? undefined : object(archive.review);
+  const reviewSeq = review ? number(review.through_review_seq) : 0;
+  if (review) {
     requireValue(
-      number(cut.through_review_seq) === reviewSeq &&
-        number(review.through_event_seq) === maxSeq,
+      number(review.through_event_seq) === maxSeq,
+      'Review event cut disagrees with history',
     );
-  exactKeys(review, [
-    'through_event_seq',
-    'through_review_seq',
-    'notes',
-    'note_changes',
-    'note_versions',
-    'intervals',
-  ]);
-  if (v2) {
-    for (const key of ['notes', 'note_changes', 'note_versions', 'intervals'])
-      array(review[key]);
+    if (v2)
+      exactKeys(review, [
+        'through_event_seq',
+        'through_review_seq',
+        'notes',
+        'note_changes',
+        'note_versions',
+        'intervals',
+      ]);
   }
+  if (v2 || cut.through_review_seq !== undefined)
+    requireValue(
+      number(cut.through_review_seq) === reviewSeq,
+      'Review sequence cut disagrees with history',
+    );
   const parseNotes = (value: unknown) =>
-    array(value ?? []).map((note) =>
-      parseNote(note, maxRevision, maxSeq, reviewSeq),
-    );
-  const notes = parseNotes(review.notes),
-    changes = parseNotes(review.note_changes),
-    noteVersions =
-      review.note_versions === undefined
-        ? [
-            ...new Map(
-              [...notes, ...changes].map((note) => [
-                `${note.id}:${note.version}`,
-                note,
-              ]),
-            ).values(),
-          ].sort((a, b) => a.review_seq - b.review_seq)
-        : parseNotes(review.note_versions);
-  const intervals = array(review.intervals ?? []).map((value) =>
-    parseInterval(value, reviewSeq),
+    array(value).map((note) => parseNote(note, maxRevision, maxSeq, reviewSeq));
+  const notes = review ? parseNotes(review.notes) : [];
+  const changes = review ? parseNotes(review.note_changes) : [];
+  const fullJournal = v2 || review?.note_versions !== undefined;
+  const noteVersions = fullJournal
+    ? parseNotes(review?.note_versions)
+    : [
+        ...new Map(
+          [...notes, ...changes].map((note) => [
+            `${note.id}:${note.version}`,
+            note,
+          ]),
+        ).values(),
+      ].sort((a, b) => a.review_seq - b.review_seq);
+  const intervals = review
+    ? array(review.intervals).map((value) =>
+        parseInterval(value, reviewSeq, v2),
+      )
+    : [];
+  validateNoteJournal(
+    notes,
+    changes,
+    noteVersions,
+    fullJournal,
+    revisionBySeq,
+    (r) => (r === 0 ? 1 : revisions[r - 1].point.event_seq),
   );
-  if (v2) {
-    const latest = new Map<string, ReviewNote>();
-    let lastSeq = 0;
-    for (const note of noteVersions) {
-      const previous = latest.get(note.id);
-      const editSeq =
-        note.revision === 0 ? 1 : revisions[note.revision - 1].point.event_seq;
-      requireValue(
-        note.event_seq === editSeq ||
-          (note.event_seq >= editSeq &&
-            revisionBySeq[note.event_seq] === note.revision),
-        'Invalid note anchor',
-      );
-      if (previous)
-        requireValue(
-          note.anchor_at === previous.anchor_at &&
-            note.event_seq === previous.event_seq &&
-            note.revision === previous.revision &&
-            note.author_id === previous.author_id &&
-            note.author_name === previous.author_name &&
-            note.before === previous.text,
-          'Inconsistent note version metadata',
-        );
-      requireValue(
-        note.review_seq > lastSeq &&
-          note.version === (latest.get(note.id)?.version ?? 0) + 1,
-        'Invalid note version sequence',
-      );
-      lastSeq = note.review_seq;
-      latest.set(note.id, note);
-    }
-    const identical = (left: ReviewNote, right: ReviewNote | undefined) =>
-      right &&
-      Object.keys(left).length === Object.keys(right).length &&
-      Object.entries(left).every(
-        ([key, value]) => right[key as keyof ReviewNote] === value,
-      );
-    requireValue(
-      notes.length === latest.size &&
-        new Set(notes.map((note) => note.id)).size === notes.length &&
-        notes.every((note) => identical(note, latest.get(note.id))),
-      'Review notes disagree with version journal',
-    );
-    const expectedChanges = noteVersions.filter((note) => note.version > 1);
-    requireValue(
-      changes.length === expectedChanges.length &&
-        changes.every((note, index) => identical(note, expectedChanges[index])),
-      'Note changes disagree with version journal',
-    );
-  }
+  requireValue(
+    new Set(intervals.map((interval) => interval.id)).size === intervals.length,
+    'Duplicate context interval',
+  );
   for (const note of notes)
     items.push({
       revision: note.revision,
@@ -855,11 +671,10 @@ export async function openHistory(
       detail: note.text,
       note,
     });
+  const index = pointIndex(points);
   for (const interval of intervals) {
     const atMs = Date.parse(interval.started_at ?? interval.observed_at);
-    let index = points.length - 1;
-    while (index > 0 && points[index].atMs > atMs) index--;
-    const p = points[index];
+    const p = points[index.atTime(atMs)];
     items.push({
       ...p,
       atMs,
@@ -880,10 +695,15 @@ export async function openHistory(
     completed_execution_count: completed,
     paste_count: pasteCount,
     note_count: notes.length,
+    // The exported event span deliberately saturates at zero if server clocks
+    // regress. Interview bounds were checked separately above.
     event_span_ms: events.length
-      ? durationMs(
-          date(object(events[0]).recorded_at),
-          date(object(events[events.length - 1]).recorded_at),
+      ? Math.max(
+          0,
+          durationMs(
+            date(object(events[0]).recorded_at),
+            date(object(events[events.length - 1]).recorded_at),
+          ),
         )
       : 0,
     interview_duration_ms:
@@ -909,6 +729,7 @@ export async function openHistory(
     maxSeq,
     room.created_at ??
       (events.length ? date(object(events[0]).recorded_at) : exportedAt),
+    closureStamp,
   );
   const verification = await verifyHistory(raw, archive, keys, bytes);
   // Random access uses sparse checkpoints; each update is replayed in UTF-16.
@@ -929,7 +750,9 @@ export async function openHistory(
       Number.isSafeInteger(anchor) &&
         anchor >= 0 &&
         anchor <= maxSeq &&
-        (requested === 0 || anchor >= revisions[requested - 1].point.event_seq),
+        (anchor ===
+          (requested === 0 ? 0 : revisions[requested - 1].point.event_seq) ||
+          revisionBySeq[anchor] === requested),
     );
     const lang = languageBySeq[anchor];
     return {
