@@ -16,6 +16,8 @@ pins the editor revision in `frontend.lock` at the corresponding server tag.
 
 ## Development
 
+See the [UI language guide](docs/ui-language.md) for product terms and interface copy.
+
 For fast UI changes, use an API-only server and Vite. Install Git, Go 1.27.5,
 GNU Make and Node.js 22.12+ with npm. Clone the repositories side by side.
 
