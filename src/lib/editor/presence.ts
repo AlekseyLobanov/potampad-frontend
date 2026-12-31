@@ -413,6 +413,7 @@ export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
             const root = view.dom.getBoundingClientRect();
             const scroller = view.scrollDOM.getBoundingClientRect();
             const right = scroller.left + view.scrollDOM.clientWidth;
+            const bottom = scroller.top + view.scrollDOM.clientHeight;
             const labels: {
               name: string;
               color: string;
@@ -422,14 +423,14 @@ export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
             const fallback: string[] = [];
             const rows = new Map<number, number>();
             const lineBoxes = new Map<Element, DOMRect[]>();
-            const font = getComputedStyle(this.overlay).font;
-            if (this.canvas) this.canvas.font = font;
+            const style = getComputedStyle(this.overlay);
+            const labelHeight = parseFloat(style.lineHeight);
+            if (this.canvas) this.canvas.font = style.font;
             for (const caret of view.contentDOM.querySelectorAll<HTMLElement>(
               '.remote-caret[data-label]',
             )) {
               const rect = caret.getBoundingClientRect();
-              if (rect.bottom <= scroller.top || rect.top >= scroller.bottom)
-                continue;
+              if (rect.bottom <= scroller.top || rect.top >= bottom) continue;
               const name = caret.dataset.label!;
               const pos = view.posAtDOM(caret);
               const line = view.state.doc.lineAt(pos);
@@ -460,6 +461,7 @@ export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
                     lineRight = Math.max(lineRight, box.right);
                 }
               }
+              const labelTop = rect.top + (rect.height - labelHeight) / 2;
               const row = Math.round(rect.top);
               const x = Math.max(lineRight + 6, rows.get(row) ?? 0);
               const width =
@@ -467,6 +469,8 @@ export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
                   this.canvas?.measureText(name).width ?? name.length * 8,
                 ) + 10;
               if (
+                labelTop < scroller.top ||
+                labelTop + labelHeight > bottom ||
                 x + width > right ||
                 x < scroller.left ||
                 rect.left < scroller.left ||
@@ -480,7 +484,7 @@ export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
                 name,
                 color: caret.style.getPropertyValue('--peer-color'),
                 x: x - root.left,
-                y: Math.max(rect.top, scroller.top) - root.top,
+                y: labelTop - root.top,
               });
             }
             return { labels, fallback };

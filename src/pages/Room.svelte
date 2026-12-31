@@ -1472,8 +1472,10 @@
                     event.currentTarget.closest('details')!.open = false;
                 }}
                 title={cursorFallback.join(', ')}
-                aria-label="Remote cursors"
-                >{cursorFallback.length} cursors</summary
+                aria-label={`${cursorFallback.length} remote cursor${cursorFallback.length === 1 ? '' : 's'}`}
+                >{cursorFallback.length} cursor{cursorFallback.length === 1
+                  ? ''
+                  : 's'}</summary
               >
               <ul>
                 {#each cursorFallback as label}<li>{label}</li>{/each}
