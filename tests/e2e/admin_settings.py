@@ -110,7 +110,7 @@ with sync_playwright() as pw:
     nav.get_by_role('button',name='History and analytics',exact=True).click()
     tracking = admin.get_by_label('Track tab visibility and connection loss',exact=True)
     expect(tracking).not_to_be_checked()
-    reviewer = browser.new_context(viewport={'width':1582,'height':900},timezone_id='UTC').new_page()
+    reviewer = browser.new_context(viewport={'width':1582,'height':900},timezone_id='UTC',locale='en-GB').new_page()
     reviewer.goto(BASE)
     old_alias = 'before-tracking-' + uuid4().hex[:12]
     api(reviewer, '/api/v1/rooms', {'alias':old_alias,'display_name':'Reviewer'})

@@ -193,7 +193,7 @@ def test_history(browser, base):
             server_range = reviewer.request.get(endpoint + "/history/analytics").json()
             stamps = [server_range["range_start_at"], server_range["range_end_at"]]
             expected = second.evaluate(
-                """stamps => stamps.map(stamp => new Intl.DateTimeFormat('en-GB', {
+                """stamps => stamps.map(stamp => new Intl.DateTimeFormat(undefined, {
                   hour: '2-digit', minute: '2-digit'
                 }).format(new Date(stamp)))""", stamps,
             )

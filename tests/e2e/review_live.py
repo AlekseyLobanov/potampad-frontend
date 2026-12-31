@@ -183,6 +183,7 @@ class ReviewLive(unittest.TestCase):
     def record_two_more_revisions(self):
         self.editor.press("End")
         self.editor.press_sequentially("xy")
+        self.poll_after_edit("onexy")
         expect(self.rows.first).to_contain_text("Revision 3 ", timeout=9000)
 
     def test_revision_selected_during_details_can_play_to_the_end_of_its_cut(self):
@@ -328,6 +329,7 @@ class ReviewLive(unittest.TestCase):
         self.panel.get_by_label("History detail").press("End")
         self.reviewer.wait_for_timeout(2500)
         self.editor.fill("next")
+        self.poll_after_edit("next")
         expect(self.timeline).to_have_attribute("data-last-revision", "2")
         self.panel.locator('[data-history-key="1"]').click()
         historical = self.reviewer.get_by_label("Historical code")

@@ -223,7 +223,7 @@ def test_river_execution(base, mode):
         expect(cards.first).to_contain_text(f"Revision {starts[-1]['payload']['revision']}")
         last_edit = max(event["recorded_at"] for event in events if event["type"] == "edit.accepted")
         last_edit_label = reviewer.evaluate(
-            """stamp => new Intl.DateTimeFormat('en-GB', {
+            """stamp => new Intl.DateTimeFormat(undefined, {
               hour: '2-digit', minute: '2-digit'
             }).format(new Date(stamp))""",
             last_edit,
