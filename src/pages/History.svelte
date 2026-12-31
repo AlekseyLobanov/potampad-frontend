@@ -596,12 +596,14 @@
           {#if history.room.started_at}<p title="Interview dates">
               {showRange(history.room.started_at, history.room.closed_at)}
             </p>
-          {:else}<p>
+          {:else if history.timeline.range_start_at && history.timeline.range_end_at}<p
+            >
               Events · {showRange(
                 history.timeline.range_start_at,
                 history.timeline.range_end_at,
               )}
-            </p>{/if}
+            </p>
+          {:else}<p>Unknown event dates</p>{/if}
         </div>
         <span class="badge"
           >{history.status === 'closed'
@@ -640,7 +642,7 @@
               <span class="badge"
                 >r{frame.revision} / {last?.revision ?? frame.revision}</span
               >
-              <span class="author">{current?.author ?? 'System'}</span>
+              <span class="author" title="Revision author">{frame.author}</span>
               <button type="button" class="ghost save-code" onclick={saveCode}
                 ><HistoryIcon kind="download" /> Save code</button
               >

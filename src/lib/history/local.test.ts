@@ -88,6 +88,7 @@ describe('portable history reader', () => {
     expect(history.documentAt(2, 4)).toMatchObject({
       text: 'aя!\n',
       language: 'go',
+      author: 'Alex',
     });
     expect(history.timeline.edits).toEqual([
       { started_at: time(0), ended_at: time(10), added: 2, deleted: 1 },
@@ -213,4 +214,18 @@ it('keeps edits on the backend bucket grid across sub-millisecond timestamps', a
   const history = await open(value);
   expect(history.timeline.edits[0].started_at).toBe(time(0));
   expect(history.summary.event_span_ms).toBe(19999);
+});
+
+it('leaves event dates unknown for an empty journal', async () => {
+  const value = sample();
+  value.events = [];
+  value.cut.through_event_seq = 0;
+  value.cut.through_revision = 0;
+  value.final_document = { ...value.initial_document };
+  value.participants = [];
+  const history = await open(value);
+  expect(history.timeline.range_start_at).toBeNull();
+  expect(history.timeline.range_end_at).toBeNull();
+  expect(history.timeline.size).toEqual([]);
+  expect(history.summary.event_span_ms).toBe(0);
 });

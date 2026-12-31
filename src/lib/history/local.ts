@@ -42,6 +42,8 @@ type Fact = {
   deleted: number;
   size: number;
 };
+type LocalDocument = RoomDocument & { author: string };
+
 export interface LocalHistory {
   alias: string;
   room: {
@@ -63,7 +65,7 @@ export interface LocalHistory {
   intervals: ContextInterval[];
   summary: Record<string, number | null>;
   verification: Verification;
-  documentAt(revision: number, eventSeq?: number): RoomDocument;
+  documentAt(revision: number, eventSeq?: number): LocalDocument;
 }
 
 function requireValue(
@@ -295,9 +297,11 @@ function timelineFor(
   // Backend analytics uses the creation time for nonempty initial documents,
   // otherwise the first substantive edit. Its last edit defines the grid end.
   const gridStamp =
-    initialSize > 0
-      ? creationStamp
-      : facts.find((fact) => fact.added + fact.deleted > 0)?.stamp;
+    seq === 0
+      ? undefined
+      : initialSize > 0
+        ? creationStamp
+        : facts.find((fact) => fact.added + fact.deleted > 0)?.stamp;
   const gridFirst = gridStamp === undefined ? undefined : Date.parse(gridStamp);
   const gridFraction =
     gridStamp === undefined ? 0 : fractionalMillisecond(gridStamp);
@@ -365,8 +369,8 @@ function timelineFor(
         ? analytics.version
         : 'heuristics.v1',
     time_basis: 'recorded_at',
-    range_start_at: iso(first),
-    range_end_at: iso(last),
+    range_start_at: seq > 0 ? iso(first) : null,
+    range_end_at: seq > 0 ? iso(last) : null,
     thresholds,
     edits: [...edits.values()],
     size,
@@ -908,7 +912,7 @@ export async function openHistory(
   );
   const verification = await verifyHistory(raw, archive, keys, bytes);
   // Random access uses sparse checkpoints; each update is replayed in UTF-16.
-  const documentAt = (requested: number, eventSeq?: number): RoomDocument => {
+  const documentAt = (requested: number, eventSeq?: number): LocalDocument => {
     requireValue(
       Number.isSafeInteger(requested) &&
         requested >= 0 &&
@@ -933,6 +937,8 @@ export async function openHistory(
       event_seq: anchor,
       text: contents,
       language: lang,
+      author:
+        requested === 0 ? 'System' : revisions[requested - 1].point.author,
     };
   };
   return {
