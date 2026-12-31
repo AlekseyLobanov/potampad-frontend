@@ -501,7 +501,23 @@ class ReviewLive(unittest.TestCase):
                 expect(self.panel.get_by_text("History is unavailable.", exact=True)).to_be_visible()
                 self.assertEqual(self.reviewer.evaluate("() => window.playbackRequests.length"), 1)
                 self.assertFalse(self.reviewer.evaluate("() => window.playbackRequests[0].aborted"))
-            self.pin_next_refresh()
+            # Pin the actual list request in the same fetch wrapper chain.
+            # Removing a one-shot Playwright route after route.fetch/fulfill
+            # can leave the concurrent retry intercepted until its timeout.
+            bounds = {
+                f"through_{bound}_seq": int(self.panel.get_attribute(f"data-through-{bound}-seq"))
+                for bound in ("event", "review")
+            }
+            self.reviewer.evaluate(r"""bounds => {
+                const fetch = window.fetch.bind(window);
+                window.fetch = (input, options) => {
+                    if (!/history\/list\?/.test(String(input))) return fetch(input, options);
+                    window.fetch = fetch;
+                    const url = new URL(String(input), location.origin);
+                    for (const [key, value] of Object.entries(bounds)) url.searchParams.set(key, value);
+                    return fetch(url.pathname + url.search, options);
+                };
+            }""", bounds)
             with self.reviewer.expect_response("**/history/list?detail=revisions*") as reply:
                 self.button("Refresh").click()
             self.assertEqual(reply.value.status, 200)
