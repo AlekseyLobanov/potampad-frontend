@@ -3,6 +3,7 @@
   import { ApiError, jsonBody, request, roomEndpoint } from '../lib/api';
   import { runStatusLabels } from '../lib/execution/model';
   import Diff from './Diff.svelte';
+  import HistoryIcon from './HistoryIcon.svelte';
   import Playback from './Playback.svelte';
   import {
     hasNewReviewCut,
@@ -773,7 +774,9 @@
 </script>
 
 {#snippet eventIcon(symbol: string, type = '')}
-  <span class="event-icon {type}" aria-hidden="true">{symbol}</span>
+  <span class="event-icon {type}" aria-hidden="true"
+    ><HistoryIcon kind={symbol} /></span
+  >
 {/snippet}
 
 <aside
@@ -922,7 +925,7 @@
             aria-pressed={selectedRunID === item.run.run_id}
             onclick={() => chooseRun(item.run)}
           >
-            {@render eventIcon('▶')}
+            {@render eventIcon('run')}
             <span class="event-info"
               ><strong
                 >Run · {authorName(
@@ -943,7 +946,7 @@
           </button>
         {:else if item.kind === 'note'}
           <div class="history-event note" data-history-key={itemKey(item)}>
-            {@render eventIcon('◆', 'note-icon')}
+            {@render eventIcon('note', 'note-icon')}
             <button
               type="button"
               class="ghost event-info note-link"
@@ -970,7 +973,7 @@
           </div>
         {:else if item.kind === 'note_change'}
           <div class="history-event note" data-history-key={itemKey(item)}>
-            {@render eventIcon('✎', 'note-icon')}
+            {@render eventIcon('edit-note', 'note-icon')}
             <span class="event-info">
               <strong>Note edited · {item.note.editor_name}</strong>
               <small>{item.note.before} → {item.note.text}</small>
@@ -988,10 +991,10 @@
           >
             {@render eventIcon(
               interval.kind === 'room_connection_lost'
-                ? '↔'
+                ? 'connection'
                 : interval.kind === 'page_hidden'
-                  ? '◐'
-                  : '↗',
+                  ? 'hidden'
+                  : 'unfocused',
               'context-icon',
             )}
             <span class="event-info">
@@ -1016,7 +1019,7 @@
               revision <= group.last_revision}
             onclick={() => choose(group)}
           >
-            {@render eventIcon('≋')}
+            {@render eventIcon('code')}
             <span class="event-info"
               ><strong
                 >{authorName(group.author, group.author_display_name)} · {group.type}</strong
@@ -1042,7 +1045,7 @@
                 last_revision: entry.revision,
               })}
           >
-            {@render eventIcon('≋')}
+            {@render eventIcon('code')}
             <span class="event-info"
               ><strong
                 >Revision {entry.revision} · {authorName(entry.author)}</strong
@@ -1061,7 +1064,7 @@
             type="button"
             onclick={() => choose(pending)}
           >
-            {@render eventIcon('≋')}
+            {@render eventIcon('code')}
             <span class="event-info"
               ><strong
                 >In progress · {authorName(
@@ -1076,8 +1079,14 @@
           </button>
         {/if}
       {:else}
-        {#if page}<p>
-            {filters.find((entry) => entry.value === filter)?.empty}
+        {#if page && !busy && !failure}<p>
+            {author
+              ? 'No matching history events.'
+              : filter
+                ? filters.find((entry) => entry.value === filter)?.empty
+                : closed
+                  ? 'No activity recorded.'
+                  : 'Edits will appear here as people type.'}
           </p>{/if}
       {/each}
     </div>

@@ -6,7 +6,13 @@ import {
 } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { classify } from './input';
-import { PresenceRoster, project } from './presence';
+import {
+  PresenceRoster,
+  project,
+  presenceDecorations,
+  presenceEffect,
+  participantColor,
+} from './presence';
 
 const member = (
   clientID: string,
@@ -226,4 +232,47 @@ describe('presence names', () => {
     ).toEqual([['a', 2, 'Casey']]);
     expect(roster.online(130)).toBe(0);
   });
+});
+
+it('keeps remote decorations mapped to the document and orders coincident peers consistently', () => {
+  const first = member('a', 0, 2, 'one');
+  const second = member('b', 0, 2, 'two');
+  second.display_name = 'Sam';
+  first.client.selections = [
+    { anchor: 0, head: 2 },
+    { anchor: 1, head: 1 },
+  ];
+  const state = EditorState.create({
+    doc: 'abcd',
+    extensions: [presenceDecorations],
+  });
+  const decorated = state.update({
+    effects: presenceEffect(
+      [second, first, member('invalid', 0, 99)],
+      4,
+      'one',
+    ),
+  }).state;
+  const ranges = decorated.field(presenceDecorations).iter();
+  expect(ranges.from).toBe(0);
+  expect(ranges.value?.spec.class).toBe(
+    'remote-selection remote-selection-highlighted',
+  );
+  ranges.next();
+  expect(ranges.from).toBe(1);
+  expect(ranges.value?.spec.widget.label).toBe('');
+  ranges.next();
+  expect(ranges.from).toBe(2);
+  expect(ranges.value?.spec.widget.label).toBe('Alex');
+  expect(ranges.value?.spec.widget.color).toBe(participantColor('one'));
+  ranges.next();
+  expect(ranges.from).toBe(2);
+  expect(ranges.value?.spec.widget.label).toBe('Sam');
+  ranges.next();
+  expect(ranges.value).toBeNull();
+  const moved = decorated.update({ changes: { from: 0, insert: 'x' } }).state;
+  const movedRanges = moved.field(presenceDecorations).iter();
+  expect(movedRanges.to).toBe(3);
+  movedRanges.next();
+  expect(movedRanges.from).toBe(2);
 });

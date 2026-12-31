@@ -109,6 +109,8 @@ def create_and_read_invite(page):
     expect(participant).to_be_visible()
     button(dialog, 'Retry reviewer link').click()
     expect(reviewer).to_be_visible()
+    expect(dialog.get_by_text("Keep your reviewer link private. It gives access to room history and management.", exact=True)).to_be_visible()
+    expect(dialog.get_by_label("Reviewer secret", exact=True)).to_have_count(0)
     assert len(creations) == 1 and len(attempts) == 2
     participant_url = participant.input_value()
     reviewer_url = reviewer.input_value()

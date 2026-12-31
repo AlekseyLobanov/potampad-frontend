@@ -2,6 +2,7 @@ import type { Update } from '@codemirror/collab';
 import {
   StateEffect,
   StateField,
+  EditorSelection as Selection,
   type ChangeDesc,
   type EditorSelection,
   type Range,
@@ -10,6 +11,8 @@ import {
   Decoration,
   EditorView,
   WidgetType,
+  ViewPlugin,
+  type ViewUpdate,
   type DecorationSet,
 } from '@codemirror/view';
 
@@ -346,7 +349,9 @@ export function presenceEffect(
   highlightedParticipant?: string,
 ) {
   const ranges: Range<Decoration>[] = [];
-  for (const entry of entries) {
+  for (const entry of [...entries].sort((a, b) =>
+    a.client.client_id.localeCompare(b.client.client_id),
+  )) {
     const color = participantColor(entry.participant_id);
     const highlighted = entry.participant_id === highlightedParticipant;
     for (const [index, { anchor, head }] of entry.client.selections.entries()) {
@@ -371,4 +376,148 @@ export function presenceEffect(
     }
   }
   return renderPresence.of(Decoration.set(ranges, true));
+}
+
+// Labels live outside the document and its scrollable content.
+export function remoteCursorLabels(onFallback: (labels: string[]) => void) {
+  return ViewPlugin.fromClass(
+    class {
+      private readonly overlay: HTMLDivElement;
+      private readonly measureKey = {};
+      private readonly canvas: CanvasRenderingContext2D | null;
+      private fallback = '';
+      constructor(private readonly view: EditorView) {
+        this.overlay = view.dom.ownerDocument.createElement('div');
+        this.overlay.className = 'remote-label-overlay';
+        this.overlay.setAttribute('aria-hidden', 'true');
+        view.dom.append(this.overlay);
+        this.canvas = view.dom.ownerDocument
+          .createElement('canvas')
+          .getContext('2d');
+        this.measure();
+      }
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.geometryChanged ||
+          update.viewportChanged ||
+          update.startState.field(presenceDecorations) !==
+            update.state.field(presenceDecorations)
+        )
+          this.measure();
+      }
+      measure() {
+        this.view.requestMeasure({
+          key: this.measureKey,
+          read: (view) => {
+            const root = view.dom.getBoundingClientRect();
+            const scroller = view.scrollDOM.getBoundingClientRect();
+            const right = scroller.left + view.scrollDOM.clientWidth;
+            const bottom = scroller.top + view.scrollDOM.clientHeight;
+            const labels: {
+              name: string;
+              color: string;
+              x: number;
+              y: number;
+            }[] = [];
+            const fallback: string[] = [];
+            const rows = new Map<number, number>();
+            const lineBoxes = new Map<Element, DOMRect[]>();
+            const style = getComputedStyle(this.overlay);
+            const labelHeight = parseFloat(style.lineHeight);
+            if (this.canvas) this.canvas.font = style.font;
+            for (const caret of view.contentDOM.querySelectorAll<HTMLElement>(
+              '.remote-caret[data-label]',
+            )) {
+              const rect = caret.getBoundingClientRect();
+              if (rect.bottom <= scroller.top || rect.top >= bottom) continue;
+              const name = caret.dataset.label!;
+              const pos = view.posAtDOM(caret);
+              const line = view.state.doc.lineAt(pos);
+              const end = view.moveToLineBoundary(
+                Selection.cursor(pos, 1),
+                true,
+                true,
+              );
+              const endRect = view.coordsAtPos(end.head, -1);
+              // A wrap boundary can have two coordinates. Use the actual rendered
+              // line rectangles to find the right edge of the caret's visual row.
+              const lineDOM = caret.closest('.cm-line');
+              const middle = (rect.top + rect.bottom) / 2;
+              let lineRight =
+                endRect && endRect.top <= middle && endRect.bottom >= middle
+                  ? endRect.right
+                  : rect.right;
+              if (lineDOM) {
+                let boxes = lineBoxes.get(lineDOM);
+                if (!boxes) {
+                  const range = view.dom.ownerDocument.createRange();
+                  range.selectNodeContents(lineDOM);
+                  boxes = Array.from(range.getClientRects());
+                  lineBoxes.set(lineDOM, boxes);
+                }
+                for (const box of boxes) {
+                  if (box.top <= middle && box.bottom >= middle)
+                    lineRight = Math.max(lineRight, box.right);
+                }
+              }
+              const labelTop = rect.top + (rect.height - labelHeight) / 2;
+              const row = Math.round(rect.top);
+              const x = Math.max(lineRight + 6, rows.get(row) ?? 0);
+              const width =
+                Math.ceil(
+                  this.canvas?.measureText(name).width ?? name.length * 8,
+                ) + 10;
+              if (
+                labelTop < scroller.top ||
+                labelTop + labelHeight > bottom ||
+                x + width > right ||
+                x < scroller.left ||
+                rect.left < scroller.left ||
+                rect.left >= right
+              ) {
+                fallback.push(`${name} (line ${line.number})`);
+                continue;
+              }
+              rows.set(row, x + width + 4);
+              labels.push({
+                name,
+                color: caret.style.getPropertyValue('--peer-color'),
+                x: x - root.left,
+                y: labelTop - root.top,
+              });
+            }
+            return { labels, fallback };
+          },
+          write: ({ labels, fallback }) => {
+            const children = labels.map(({ name, color, x, y }) => {
+              const label = this.overlay.ownerDocument.createElement('span');
+              label.textContent = name;
+              label.style.setProperty('--peer-color', color);
+              label.style.left = `${x}px`;
+              label.style.top = `${y}px`;
+              return label;
+            });
+            this.overlay.replaceChildren(...children);
+            const next = fallback.join('\n');
+            if (next !== this.fallback) {
+              this.fallback = next;
+              onFallback(fallback);
+            }
+          },
+        });
+      }
+      destroy() {
+        this.overlay.remove();
+        onFallback([]);
+      }
+    },
+    {
+      eventObservers: {
+        scroll() {
+          this.measure();
+        },
+      },
+    },
+  );
 }

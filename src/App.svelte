@@ -137,6 +137,7 @@
   <InviteDialog
     alias={createdInvite.alias}
     secret={createdInvite.secret}
+    managementAccess
     onClose={() => (createdInvite = undefined)}
   />
 {/if}

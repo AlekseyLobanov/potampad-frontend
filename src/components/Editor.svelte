@@ -16,6 +16,7 @@
     PresenceRoster,
     presenceDecorations,
     presenceEffect,
+    remoteCursorLabels,
     project,
     type PresenceEntry,
   } from '../lib/editor/presence';
@@ -43,6 +44,7 @@
     onExamStateChanged,
     onDurableEvent,
     onPeers,
+    onCursorFallback,
     highlightedParticipant,
     connect,
     canEdit = false,
@@ -59,6 +61,7 @@
     onExamStateChanged?: () => void;
     onDurableEvent: (event: DurableEvent) => void;
     onPeers: (entries: PresenceEntry[], online: number) => void;
+    onCursorFallback: (labels: string[]) => void;
     highlightedParticipant?: string;
     connect: boolean;
     canEdit?: boolean;
@@ -325,6 +328,7 @@
       state: createLive(snapshot, preferences, [
         access.of(editing(canEdit)),
         presenceDecorations,
+        remoteCursorLabels(onCursorFallback),
         EditorView.updateListener.of((update) => {
           if (update.docChanged || update.selectionSet) {
             onSummary(editorSummary(update.state));

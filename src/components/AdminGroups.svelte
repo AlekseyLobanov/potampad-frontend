@@ -88,6 +88,7 @@
     error = $state(''),
     busy = $state(false),
     loadingGroups = $state(false),
+    groupsLoaded = $state(false),
     loadingRooms = $state(false);
   let policy = $state.raw<CreationPolicy>(),
     profiles = $state<string[]>([]);
@@ -192,9 +193,13 @@
   async function loadGroups(more = false) {
     if (loadingGroups) return;
     loadingGroups = true;
+    groupsLoaded = false;
     try {
       await groupPages.load('', more);
-      if (!lifetime.signal.aborted) groups = groupPages.page;
+      if (!lifetime.signal.aborted) {
+        groups = groupPages.page;
+        groupsLoaded = true;
+      }
     } catch (failure) {
       failed(failure);
     } finally {
@@ -574,8 +579,10 @@
       >
     </div>
   {/each}
-  {#if !visibleGroups.length}<p class="admin-note">
-      No matching loaded groups.
+  {#if groupsLoaded && !visibleGroups.length}<p class="admin-note">
+      {groups.items.length || groups.next_cursor
+        ? 'No matching groups in the loaded list.'
+        : 'No groups yet.'}
     </p>{/if}
   {#if groups.next_cursor}<button
       class="more"
@@ -835,6 +842,7 @@
   />{/if}
 {#if created}{#key created.id}<InviteDialog
       alias={created.alias}
+      managementAccess
       requestReviewer={async (signal) => {
         if (!created) throw new Error('Room creation is closed.');
         try {

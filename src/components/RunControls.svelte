@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HistoryIcon from './HistoryIcon.svelte';
   let {
     go,
     showRun,
@@ -61,16 +62,7 @@
   >{/if}
 {#if showRun}
   <button type="button" class="run" {disabled} onclick={onRun}>
-    <svg
-      class="icon"
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path
-        d="M7 4.5a1 1 0 0 1 1.6-.8l11 7.5a1 1 0 0 1 0 1.6l-11 7.5a1 1 0 0 1-1.6-.8Z"
-      />
-    </svg>
+    <HistoryIcon kind="run" />
     Run
   </button>
 {/if}

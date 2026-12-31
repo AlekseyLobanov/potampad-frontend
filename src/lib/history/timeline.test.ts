@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import type { ContextInterval } from './model';
 import {
+  editActivityLimit,
+  editActivityHeight,
   formatInterviewElapsed,
   hasNewReviewCut,
   timelineBounds,
@@ -332,4 +334,23 @@ it('does not extend an earlier uncertain browser finish to room closure', () => 
   );
   const tracks = timelineContextTracks([finished], bounds.first, bounds.last);
   expect(tracks[0][1][0].end).toBe(Date.parse(finished.started_at!));
+});
+
+it('limits only exceptional peaks after ten active intervals', () => {
+  const values = (numbers: number[]) =>
+    numbers.map((added) => ({ added, deleted: 0 }));
+  expect(editActivityLimit([])).toBe(1);
+  expect(editActivityLimit(values([0, 0]))).toBe(1);
+  expect(
+    editActivityLimit(
+      values([...Array(8).fill(100), 300, ...Array(50).fill(0)]),
+    ),
+  ).toBe(300);
+  expect(editActivityLimit(values([...Array(9).fill(100), 250]))).toBe(250);
+  expect(editActivityLimit(values([...Array(9).fill(100), 251]))).toBe(140);
+  expect(editActivityLimit(values([...Array(9).fill(101), 300]))).toBe(142);
+  expect(editActivityHeight({ added: 200, deleted: 100 }, 140)).toEqual({
+    total: 140,
+    added: (140 * 200) / 300,
+  });
 });

@@ -3,7 +3,13 @@ import {
   effectiveDeadline,
   extendReviewLimits,
   reviewDuration,
+  reviewShow,
+  reviewValue,
+  reviewDeadline,
+  reviewPersonalLimit,
+  reviewRoomIdentity,
 } from './group-review-format';
+import type { GroupReviewRow } from './group-review';
 import { compactContextBands } from './history/timeline';
 
 it('keeps long durations compact without changing sort values', () => {
@@ -58,4 +64,84 @@ it('merges adjacent occupancy buckets without inventing exact intervals or bridg
       buckets: 1,
     },
   ]);
+});
+
+it('presents review values without inventing context measurements or changing numeric sort values', () => {
+  const summary = {
+    count: 2,
+    duration_ms: 65000,
+    max_ms: 40000,
+    current_ms: 0,
+    incomplete: true,
+    rate_per_10m: null,
+    fraction: null,
+  };
+  const row: GroupReviewRow = {
+    room_id: 'room',
+    title: 'Interview',
+    alias: 'room-alias',
+    notes: '',
+    admission_locked: false,
+    execution_enabled: true,
+    execution_available: true,
+    reviewer_can_toggle_execution: false,
+    status: 'in_progress',
+    first_join_at: null,
+    deadline_at: null,
+    closed_at: null,
+    last_student_edit_at: '2027-01-15T11:00:00Z',
+    elapsed_ms: 60000,
+    remaining_ms: null,
+    through_event_seq: 3,
+    through_review_seq: 1,
+    run_count_window: 4,
+    revision_count_window: 2,
+    context_quality: 'complete',
+    hidden: summary,
+    disconnected: summary,
+    unfocused: summary,
+    outside_focus: summary,
+    edits: [],
+  };
+  const asOf = '2027-01-15T11:01:00Z';
+  expect(reviewShow(row, 'Room', asOf)).toBe('Interview');
+  expect(reviewShow({ ...row, title: '' }, 'Room', asOf)).toBe('room-alias');
+  expect(reviewShow(row, 'Status', asOf)).toBe('in progress');
+  expect(reviewShow(row, 'Last edit', asOf)).toBe('1m 0s');
+  expect(reviewShow(row, 'Runs', asOf)).toBe('4');
+  expect(reviewShow(row, 'Elapsed', asOf)).toBe('1m 0s');
+  expect(reviewShow(row, 'Remaining', asOf)).toBe('—');
+  expect(
+    reviewShow({ ...row, last_student_edit_at: null }, 'Last edit', asOf),
+  ).toBe('—');
+  for (const column of ['Hidden', 'Disconnected']) {
+    expect(reviewValue(row, column)).toBe(65000);
+    expect(reviewShow(row, column, asOf)).toBe('2 · 1m 5s · Incomplete');
+    expect(
+      reviewShow({ ...row, context_quality: 'disabled' }, column, asOf),
+    ).toBe('Disabled');
+    expect(
+      reviewShow({ ...row, context_quality: 'unavailable' }, column, asOf),
+    ).toBe('—');
+  }
+  expect(reviewRoomIdentity(row)).toBe('Interview (room-alias)');
+  expect(reviewRoomIdentity({ ...row, title: '' })).toBe('room-alias');
+});
+
+it('distinguishes missing and invalid deadlines from a personal limit awaiting admission', () => {
+  expect(reviewDeadline(null)).toBe('None');
+  expect(reviewDeadline('invalid')).toBe('Unknown');
+  expect(
+    reviewPersonalLimit({ end: null, firstJoin: null, personal: null }),
+  ).toBe('None');
+  expect(
+    reviewPersonalLimit({ end: null, firstJoin: null, personal: 60000 }),
+  ).toBe('1m 0s from first admission');
+  expect(
+    reviewPersonalLimit({
+      end: null,
+      firstJoin: '2027-01-15T11:00:00Z',
+      personal: 60000,
+    }),
+  ).toBe(reviewDeadline('2027-01-15T11:01:00Z'));
 });

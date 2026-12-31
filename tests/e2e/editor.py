@@ -57,6 +57,7 @@ def create_suggested_room(page, base):
     assert len(alias.split("-")) == rules["alias"]["word_count"]
     field = page.get_by_label("Room alias", exact=True)
     expect(field).to_have_value(alias)
+    expect(page.locator("#alias-hint")).to_contain_text("We picked a room name for you. You can change it.")
     page.get_by_label("Display name", exact=True).fill("Alex")
     create = page.get_by_role("button", name="Create room", exact=True)
     expect(create).to_be_enabled()
@@ -355,6 +356,137 @@ def check_cursor_idle(browser, base):
             expect(owner.locator('.remote-caret-highlighted[data-label="Sam"]')).to_have_count(0)
 
 
+def check_cursor_label_geometry(browser, base):
+    """Check painted labels at scroll boundaries, including the fallback count."""
+    with browser.new_context(viewport={"width": 390, "height": 700}) as reviewer, browser.new_context() as participant:
+        owner = reviewer.new_page()
+        guest = participant.new_page()
+        create_suggested_room(owner, base)
+        guest.goto(owner.url)
+        guest.get_by_label("Display name", exact=True).fill("Sam")
+        guest.get_by_role("button", name="Join room", exact=True).click()
+        wait_synced(guest, "")
+        editor = guest.get_by_label("Code editor")
+        text = "\n".join(f"# short {i:02}" if i % 2 == 0 else f"# print(0123456789) {i:02}" for i in range(80))
+        editor.fill(text)
+        expect(owner.locator(".document-size")).to_contain_text("80 lines")
+        scroller = owner.locator(".live-surface .cm-scroller")
+        caret = owner.locator('.remote-caret[data-label="Sam"]')
+        label = owner.locator(".remote-label-overlay span").filter(has_text="Sam")
+        fallback = owner.locator(".cursor-fallback summary")
+
+        def move_to_row(row):
+            editor.press("Control+Home")
+            for _ in range(row):
+                editor.press("ArrowDown")
+            editor.press("Home")
+            scroller.evaluate("(el, row) => el.scrollTop = Math.max(0, (row - 4) * parseFloat(getComputedStyle(el).lineHeight))", row)
+            owner.wait_for_function("""row => {
+              const caret = document.querySelector('.remote-caret[data-label="Sam"]');
+              return caret?.closest('.cm-line')?.textContent === '# short ' + String(row).padStart(2, '0');
+            }""", arg=row)
+            expect(caret).to_be_in_viewport()
+
+        def place_at_edge(edge):
+            # Leave two pixels of the caret visible at either edge.
+            scroller.evaluate("""(scroll, edge) => {
+              const caret = scroll.querySelector('.remote-caret[data-label="Sam"]');
+              const r = caret.getBoundingClientRect();
+              const viewport = scroll.getBoundingClientRect();
+              scroll.scrollTop += edge === 'top'
+                ? r.bottom - viewport.top - 2
+                : r.top - (viewport.top + scroll.clientHeight - 2);
+            }""", edge)
+            owner.wait_for_function("""edge => {
+              const scroll = document.querySelector('.live-surface .cm-scroller');
+              const caret = scroll.querySelector('.remote-caret[data-label="Sam"]');
+              if (!caret) return false;
+              const r = caret.getBoundingClientRect();
+              const viewport = scroll.getBoundingClientRect();
+              const bottom = viewport.top + scroll.clientHeight;
+              return edge === 'top' ? r.top < viewport.top && r.bottom > viewport.top
+                : r.top < bottom && r.bottom > bottom;
+            }""", arg=edge)
+
+        def assert_label_geometry():
+            expect(label).to_be_visible()
+            # Compare actual rendered label bounds to the caret's visual row
+            # and text rectangles on both adjacent logical rows.
+            owner.wait_for_function("""() => {
+              const caret = document.querySelector('.remote-caret[data-label="Sam"]');
+              const label = [...document.querySelectorAll('.remote-label-overlay span')].find(el => el.textContent === 'Sam');
+              const scroll = caret?.closest('.cm-scroller');
+              if (!caret || !label || !scroll) return false;
+              const r = label.getBoundingClientRect(), c = caret.getBoundingClientRect();
+              const viewport = scroll.getBoundingClientRect();
+              const row = caret.closest('.cm-line');
+              if (!row || r.top < viewport.top || r.bottom > viewport.top + scroll.clientHeight ||
+                  Math.abs((r.top + r.bottom) / 2 - (c.top + c.bottom) / 2) > 4) return false;
+              const ownRange = document.createRange();
+              ownRange.selectNodeContents(row);
+              const middle = (c.top + c.bottom) / 2;
+              for (const box of ownRange.getClientRects()) {
+                if (box.top <= middle && box.bottom >= middle && r.left < box.right + 4)
+                  return false;
+              }
+              for (const neighbor of [row.previousElementSibling, row.nextElementSibling]) {
+                if (!neighbor?.classList.contains('cm-line')) continue;
+                const range = document.createRange();
+                range.selectNodeContents(neighbor);
+                for (const box of range.getClientRects()) {
+                  if (r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top)
+                    return false;
+                }
+              }
+              return true;
+            }""")
+
+        for font, size in (("JetBrains Mono", "12"), ("Fira Code", "20")):
+            owner.get_by_role("button", name="Editor", exact=True).click()
+            settings = owner.get_by_role("dialog", name="Editor settings")
+            settings.get_by_label("Font", exact=True).select_option(font)
+            settings.get_by_label("Font size").select_option(size)
+            settings.get_by_role("button", name="Save", exact=True).click()
+
+            move_to_row(0)
+            scroller.evaluate("(el) => el.scrollTop = 0")
+            assert_label_geometry()
+            place_at_edge("top")
+            expect(label).to_have_count(0)
+            expect(fallback).to_have_text("1 cursor")
+            expect(fallback).to_have_accessible_name("1 remote cursor")
+            scroller.evaluate("(el) => el.scrollTop = 0")
+            assert_label_geometry()
+
+            move_to_row(40)
+            assert_label_geometry()
+            place_at_edge("bottom")
+            expect(label).to_have_count(0)
+            expect(fallback).to_have_text("1 cursor")
+            scroller.evaluate("(el) => el.scrollTop += 35")
+            assert_label_geometry()
+
+        # Both remote carets at the partially visible first row fall back.
+        move_to_row(0)
+        scroller.evaluate("(el) => el.scrollTop = 0")
+        with browser.new_context() as another:
+            other = another.new_page()
+            other.goto(owner.url)
+            other.get_by_label("Display name", exact=True).fill("Casey")
+            other.get_by_role("button", name="Join room", exact=True).click()
+            expect(other.get_by_text("Synced", exact=True)).to_be_visible()
+            other.get_by_label("Code editor").press("Control+Home")
+            expect(owner.locator('.remote-caret[data-label="Casey"]')).to_be_visible()
+            place_at_edge("top")
+            expect(fallback).to_have_text("2 cursors")
+            expect(fallback).to_have_accessible_name("2 remote cursors")
+            fallback.click()
+            expect(owner.locator(".cursor-fallback li")).to_have_count(2)
+        expect(fallback).to_have_text("1 cursor", timeout=15000)
+        expect(fallback).to_have_accessible_name("1 remote cursor")
+        expect(owner.locator(".cursor-fallback li")).to_have_count(1)
+
+
 if __name__ == "__main__":
     base = need("BASE_URL").rstrip("/")
     with sync_playwright() as playwright:
@@ -364,6 +496,7 @@ if __name__ == "__main__":
         check_editor_keys(page)
         check_selection_rendering(page)
         check_cursor_idle(browser, base)
+        check_cursor_label_geometry(browser, base)
         create_room_without_suggestion(browser.new_page(), base)
         recover_from_taken_suggestion(browser.new_page(), base)
         browser.close()

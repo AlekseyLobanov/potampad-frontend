@@ -471,7 +471,7 @@ def metadata_dismissal(browser):
             # Clearing stale Saved must not erase a separate clipboard notice.
             page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})")
             button(page, 'Room actions').click(); button(page, 'Copy link').click()
-            copied = page.locator('.room-feedback').get_by_text('Participant link copied', exact=True)
+            copied = page.locator('.room-feedback').get_by_text('Participant link copied.', exact=True)
             expect(copied).to_be_visible()
             info.click(); button(card, 'Edit title').click()
             expect(card.get_by_label('Title', exact=True)).to_be_visible()
