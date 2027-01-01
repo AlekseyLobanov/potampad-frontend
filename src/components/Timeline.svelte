@@ -204,6 +204,40 @@
   );
   let graphWidth = $state(0);
   let plotHeight = $state(0);
+  let plotElement = $state<HTMLDivElement>();
+  let contextOverlay = $state<HTMLDivElement>();
+  const contextScrollable = $derived(
+    (contextTracks.length + compactTracks.length) * 15 > plotHeight * 0.85,
+  );
+  $effect(() => {
+    const plot = plotElement;
+    const overlay = contextOverlay;
+    if (!plot || !overlay || !contextScrollable) return;
+    const scrollContext = (event: WheelEvent) => {
+      // Forward vertical scrolling anywhere within the context viewport,
+      // including its transparent parts, without capturing pointer hover.
+      if (event.ctrlKey || !event.deltaY) return;
+      const rect = overlay.getBoundingClientRect();
+      if (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      )
+        return;
+      const before = overlay.scrollTop;
+      const unit =
+        event.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 15
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? overlay.clientHeight
+            : 1;
+      overlay.scrollTop += event.deltaY * unit;
+      if (overlay.scrollTop !== before) event.preventDefault();
+    };
+    plot.addEventListener('wheel', scrollContext, { passive: false });
+    return () => plot.removeEventListener('wheel', scrollContext);
+  });
   onMount(() => {
     if (compact) return;
     const interval = setInterval(() => (clockTick = performance.now()), 250);
@@ -609,7 +643,7 @@
           {/each}
         </div>
       {/if}
-      <div class="plot" bind:clientHeight={plotHeight}>
+      <div class="plot" bind:this={plotElement} bind:clientHeight={plotHeight}>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (An empty edit chart retains the single keyboard stop while its data updates.) -->
         <svg
           bind:this={chart}
@@ -724,20 +758,22 @@
         </svg>
         <div
           class="context-overlay"
-          class:scrollable={(contextTracks.length + compactTracks.length) * 15 >
-            plotHeight * 0.85}
+          bind:this={contextOverlay}
+          class:scrollable={contextScrollable}
           role="group"
           aria-label="Participant context"
           onscroll={() => {
-            tip =
-              tip && document.activeElement === tip.anchor
-                ? {
-                    ...tip,
-                    ...timelineTooltipPosition(
-                      tip.anchor.getBoundingClientRect(),
-                    ),
-                  }
-                : undefined;
+            // Scrolling context does not move the chart's tooltip anchor.
+            if (tip && contextOverlay?.contains(tip.anchor))
+              tip =
+                document.activeElement === tip.anchor
+                  ? {
+                      ...tip,
+                      ...timelineTooltipPosition(
+                        tip.anchor.getBoundingClientRect(),
+                      ),
+                    }
+                  : undefined;
           }}
         >
           {#each compactTracks as track (track.kind)}
@@ -1083,9 +1119,6 @@
     overflow-y: auto;
     scrollbar-width: thin;
     pointer-events: none;
-  }
-  .context-overlay.scrollable {
-    pointer-events: auto;
   }
   .context-row {
     position: relative;

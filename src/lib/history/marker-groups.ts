@@ -92,22 +92,29 @@ export function markerGroups(
       merge(previous, current);
     else initial.push(current);
   }
-  const groups: MarkerGroup[] = [];
-  for (let current of initial) {
-    while (groups.length) {
-      const previous = groups[groups.length - 1];
+  let groups = initial;
+  // Resolve neighboring collisions in disjoint pairs, then recheck the
+  // resulting geometry. In span mode a merged frame grows with its interval;
+  // letting it immediately absorb the next unmerged neighbor can consume an
+  // entire distributed series even when several wider local frames fit.
+  while (true) {
+    const next: MarkerGroup[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const current = groups[i];
+      const neighbor = groups[i + 1];
       if (
-        current.center - previous.center + 1e-6 >=
-        Math.max(44, (current.width + previous.width) / 2 + 4)
-      )
-        break;
-      groups.pop();
-      merge(previous, current);
-      current = previous;
+        neighbor &&
+        neighbor.center - current.center + 1e-6 <
+          Math.max(44, (current.width + neighbor.width) / 2 + 4)
+      ) {
+        merge(current, neighbor);
+        i++;
+      }
+      next.push(current);
     }
-    groups.push(current);
+    if (next.length === groups.length) return groups;
+    groups = next;
   }
-  return groups;
 }
 
 export function showMarkerFilters(runs: number, notes: number): boolean {

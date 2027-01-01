@@ -8,6 +8,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -502,9 +503,53 @@ def dense_layout_fixture():
     archive.update(events=events, groups=groups, exported_at=stamp(5402),
                    final_document={"revision": 24, "text": code, "language": "plaintext"},
                    cut=dict(archive["cut"], through_event_seq=len(events), through_revision=24))
-    archive["review"].update(through_event_seq=len(events), through_review_seq=9,
-                             notes=notes, note_changes=[changed])
+    intervals = [
+        {"id": str(UUID(int=UUID(NOTE).int + 200 + i)), "participant_id": ACTOR,
+         "client_id": CLIENT, "display_name": "Test actor", "kind": kind,
+         "source": "server" if kind == "room_connection_lost" else "browser",
+         "started_at": stamp(at), "ended_at": stamp(at + 200),
+         "observed_at": stamp(at), "finished": True, "review_seq": 10 + i}
+        for i, (kind, at) in enumerate((("page_hidden", 300), ("window_unfocused", 900),
+                                       ("room_connection_lost", 1200)))
+    ]
+    archive["review"].update(through_event_seq=len(events), through_review_seq=12,
+                             notes=notes, note_changes=[changed], intervals=intervals)
     return json.dumps(archive).encode()
+
+
+def assert_context_interaction(page, timeline, slider):
+    overlay = timeline.locator(".context-overlay")
+    expect(overlay).to_have_class(re.compile(r"\bscrollable\b"))
+    expect(overlay.locator(".context-row")).to_have_count(3)
+    first = overlay.get_by_role("button", name="Page hidden", exact=False)
+    first.hover()
+    tooltip = timeline.get_by_role("tooltip")
+    expect(tooltip).to_contain_text("Page hidden")
+    page.mouse.wheel(0, 100)
+    page.wait_for_function("() => document.querySelector('.context-overlay').scrollTop > 0")
+    overlay.evaluate("element => element.scrollTop = 0")
+    slider.scroll_into_view_if_needed()
+    bar = timeline.locator(".edit-added").first
+    rect = bar.bounding_box()
+    x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+    assert page.evaluate("([x,y]) => document.elementFromPoint(x,y) instanceof SVGElement", [x,y])
+    page.mouse.move(x, y)
+    expect(tooltip).to_contain_text("Total: 800")
+    page.mouse.wheel(0, 100)
+    page.wait_for_function("() => document.querySelector('.context-overlay').scrollTop > 0")
+    expect(tooltip).to_contain_text("Total: 800")
+    # Keyboard focus must scroll the real button into view, and its own tooltip
+    # and selection must remain accessible while transparent chart space is live.
+    last = overlay.get_by_role("button", name="Room connection lost", exact=False)
+    last.focus()
+    expect(last).to_be_focused()
+    expect(tooltip).to_contain_text("Room connection lost")
+    last.click()
+    expect(page.locator(".code-head")).to_contain_text("r20 / 24")
+    slider.press("Home")
+    overlay.evaluate("element => element.scrollTop = 0")
+    bar.hover()
+    expect(tooltip).to_contain_text("Total: 800")
 
 
 def exercise_dense_layout(context, url):
@@ -524,6 +569,8 @@ def exercise_dense_layout(context, url):
             assert_timeline_geometry(timeline)
             timeline.locator(".later-notes summary").click()
             assert_timeline_geometry(timeline)
+            if width in (390, 1400) and separate:
+                assert_context_interaction(page, timeline, slider)
             if width == 320 and separate:
                 resize = page.get_by_role("separator", name="Resize timeline")
                 resize.press("Home")
@@ -561,6 +608,73 @@ def exercise_dense_layout(context, url):
     page.close()
 
 
+def distributed_fixture(*, run_count=60, spacing=90, mixed=True):
+    archive = json.loads(fixture())
+    templates = archive["events"]
+    origin = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    stamp = lambda seconds: (origin + timedelta(seconds=seconds)).isoformat()
+    events = [templates[0]]
+    notes = []
+    for i in range(run_count):
+        at = 5 + i * spacing
+        run_id = str(UUID(int=UUID(RUN).int + i + 1))
+        start = dict(templates[3], seq=len(events) + 1, recorded_at=stamp(at),
+                     payload=dict(templates[3]["payload"], run_id=run_id, revision=0,
+                                  language="plaintext", deadline=stamp(at + 20)))
+        events.append(start)
+        if mixed and i % 2 == 0:
+            notes.append(dict(archive["review"]["notes"][0],
+                              id=str(UUID(int=UUID(NOTE).int + 100 + i)),
+                              review_seq=len(notes) + 1, revision=0, event_seq=start["seq"],
+                              anchor_at=stamp(at), recorded_at=stamp(at + 1), text="Synthetic review note"))
+        events.append(dict(templates[5], seq=len(events) + 1, recorded_at=stamp(at + 1),
+                           payload=dict(templates[5]["payload"], run_id=run_id)))
+    events.append(dict(templates[-1], seq=len(events) + 1, recorded_at=stamp(5400)))
+    archive.update(events=events, groups=[], exported_at=stamp(5401),
+                   final_document=archive["initial_document"],
+                   cut=dict(archive["cut"], through_event_seq=len(events), through_revision=0))
+    archive["review"].update(through_event_seq=len(events), through_review_seq=len(notes), notes=notes)
+    return json.dumps(archive).encode()
+
+
+def exercise_distributed_groups(context, url):
+    page = context.new_page()
+    page.goto(url)
+    choose(page, distributed_fixture())
+    timeline = page.get_by_role("region", name="History timeline")
+    expect(page.get_by_role("slider", name="Playback time")).to_be_visible()
+    toggle = timeline.get_by_role("button", name="Group interval frame")
+    for width in (390, 800, 1400):
+        page.set_viewport_size({"width": width, "height": 1000})
+        for span in (False, True):
+            if span:
+                toggle.click()
+            groups = timeline.locator(".marker.group")
+            expect(groups.first).to_be_visible()
+            assert groups.count() >= 3
+            assert_timeline_geometry(timeline)
+            rail_width = timeline.locator(".marker-rail").bounding_box()["width"]
+            assert all(box["width"] < rail_width / 2 for box in
+                       [group.bounding_box() for group in groups.all()])
+            if span and width == 800:
+                for group in (groups.first, groups.last):
+                    group.click()
+                    popup = page.get_by_role("dialog", name="Timeline events")
+                    expect(popup).to_be_visible()
+                    assert popup.locator(".event").count() < 45
+                    page.keyboard.press("Escape")
+        toggle.click()
+    choose(page, distributed_fixture(run_count=360, spacing=15, mixed=False))
+    page.set_viewport_size({"width": 880, "height": 1000})
+    expect(timeline.locator(".marker.group").first).to_be_visible()
+    toggle.click()
+    groups = timeline.locator(".marker.group")
+    assert groups.count() >= 5
+    assert sum(map(int, groups.all_text_contents())) + timeline.locator(".marker:not(.group)").count() == 360
+    assert_timeline_geometry(timeline)
+    page.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default=os.environ.get("BASE_URL"))
@@ -583,6 +697,7 @@ def main():
                 exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_groups(context, args.base_url.rstrip("/") + "/history")
                 exercise_dense_layout(context, args.base_url.rstrip("/") + "/history")
+                exercise_distributed_groups(context, args.base_url.rstrip("/") + "/history")
                 exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
             print(f"{args.engine}: served history viewer PASS", flush=True)
         if args.offline_file:
@@ -590,6 +705,7 @@ def main():
                 exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_groups(context, args.offline_file.resolve().as_uri())
                 exercise_dense_layout(context, args.offline_file.resolve().as_uri())
+                exercise_distributed_groups(context, args.offline_file.resolve().as_uri())
                 exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
             print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
         browser.close()

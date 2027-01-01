@@ -55,6 +55,52 @@ describe('timeline marker grouping', () => {
     }
   });
 
+  it.each([
+    { width: 360, spacing: 90_000, mixed: true, count: 60 },
+    { width: 720, spacing: 90_000, mixed: true, count: 60 },
+    { width: 1320, spacing: 90_000, mixed: true, count: 60 },
+    { width: 800, spacing: 15_000, mixed: false, count: 360 },
+  ])(
+    'keeps distributed mixed or dense runs local at $width px',
+    ({ width, spacing, mixed, count }) => {
+      const events = Array.from({ length: count }, (_, i) => {
+        const at = 5_000 + i * spacing;
+        return [
+          event(at, 'run-' + i),
+          ...(mixed && i % 2 === 0 ? [event(at, 'note-' + i, 'note')] : []),
+        ];
+      }).flat();
+      for (const span of [false, true]) {
+        const groups = markerGroups(events, 0, 5_400_000, width, span);
+        expect(groups.length).toBeGreaterThanOrEqual(3);
+        expect(groups.flatMap((group) => group.items)).toEqual(events);
+        expect(groups.reduce((sum, group) => sum + group.runs, 0)).toBe(count);
+        expect(groups.reduce((sum, group) => sum + group.notes, 0)).toBe(
+          mixed ? count / 2 : 0,
+        );
+        for (let i = 0; i < groups.length; i++) {
+          const group = groups[i];
+          expect(group.last - group.first).toBeLessThan(5_400_000 / 2);
+          expect(group.center - group.width / 2).toBeGreaterThanOrEqual(-1e-6);
+          expect(group.center + group.width / 2).toBeLessThanOrEqual(
+            width + 1e-6,
+          );
+          if (span) {
+            expect(group.width + 1e-6).toBeGreaterThanOrEqual(
+              (0.96 * width * (group.last - group.first)) / 5_400_000 - 4,
+            );
+          }
+          if (i > 0) {
+            const previous = groups[i - 1];
+            expect(
+              group.center - group.width / 2 + 1e-6,
+            ).toBeGreaterThanOrEqual(previous.center + previous.width / 2 + 4);
+          }
+        }
+      }
+    },
+  );
+
   it('fits counts, preserves the midpoint and insets an interval frame', () => {
     const events = Array.from({ length: 11 }, (_, i) =>
       event(200 + i * 2, String(i)),
