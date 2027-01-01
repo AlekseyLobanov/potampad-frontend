@@ -186,7 +186,7 @@ def test_history(browser, base):
                 second.get_by_role("button", name="History", exact=True).click()
             second_timeline = second.get_by_role("region", name="History timeline")
             expect(second_timeline).to_be_visible()
-            axis = ".axis > time:not(.internal)"
+            axis = ".axis > button:not(.internal) > time"
             original = timeline.locator(axis).all_text_contents()
             localized = second_timeline.locator(axis).all_text_contents()
             assert localized != original, (original, localized)

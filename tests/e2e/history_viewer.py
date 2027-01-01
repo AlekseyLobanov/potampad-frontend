@@ -425,10 +425,15 @@ def exercise_groups(context, url):
         expect(popup.locator("img")).to_have_count(0)
         page.locator(".axis button").first.click()
         expect(popup).to_be_visible()
+        expect(page.locator(".axis button").first).to_have_text("00:01")
+        expect(popup.locator(".event time").first).to_have_text("00:03")
         page.locator(".axis button").first.click()
         expect(popup).to_be_visible()
         row.click()
         expect(page.get_by_label("Historical code")).to_have_text("A😀!")
+        popup.get_by_role("button", name="Run ·", exact=False).click()
+        expect(page.get_by_label("Standard output")).to_have_text("<script>alert(1)</script>")
+        expect(popup).to_be_visible()
         page.keyboard.press("Escape")
         expect(popup).not_to_be_visible()
         page.get_by_role("button", name="Separate run and note tracks").click()
@@ -462,17 +467,18 @@ def main():
     with sync_playwright() as playwright:
         browser = getattr(playwright, args.engine).launch(**launch)
         context_options = {"viewport": {"width": 1366, "height": 860}, "locale": "en-GB", "timezone_id": "Europe/Moscow"}
+        # The temporal exercise pauses the context clock; run real-time hover checks first.
         if args.base_url:
             with browser.new_context(**context_options) as context:
                 exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
-                exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
                 exercise_groups(context, args.base_url.rstrip("/") + "/history")
+                exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
             print(f"{args.engine}: served history viewer PASS", flush=True)
         if args.offline_file:
             with browser.new_context(offline=True, **context_options) as context:
                 exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
-                exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
                 exercise_groups(context, args.offline_file.resolve().as_uri())
+                exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
             print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
         browser.close()
 

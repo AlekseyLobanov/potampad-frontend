@@ -735,7 +735,7 @@ class ReviewLive(unittest.TestCase):
         bars = chart.locator("g[tabindex]")
         tip = self.timeline.get_by_role("tooltip")
         add = self.timeline.get_by_role("button", name="Add note")
-        next_control = self.reviewer.get_by_role("button", name="Run", exact=True)
+        next_control = self.timeline.locator(".axis button").first
         expect(bars).to_have_count(3)
         expect(chart.locator('g[tabindex="0"]')).to_have_count(1)
         add.focus()
@@ -761,6 +761,11 @@ class ReviewLive(unittest.TestCase):
         expect(bars.nth(2)).to_be_focused()
         self.reviewer.keyboard.press("Tab")
         expect(next_control).to_be_focused()
+        expect(next_control).to_have_attribute("aria-pressed", "false")
+        next_control.press("Space")
+        expect(next_control).to_have_attribute("aria-pressed", "true")
+        next_control.press("Space")
+        expect(next_control).to_have_attribute("aria-pressed", "false")
         self.reviewer.keyboard.press("Shift+Tab")
         expect(bars.nth(2)).to_be_focused()
 
