@@ -82,12 +82,12 @@ export function timelineAxisTicks(
   first: number,
   last: number,
   width: number,
+  minimumGap = 60,
 ): TimelineTick[] {
   const span = last - first;
   if (span <= 0 || !Number.isFinite(span) || width <= 0) return [];
   const candidates = ticks.filter((tick) => tick.bold);
   const plotWidth = width * 0.96;
-  const minimumGap = 60;
   const spacing =
     candidates.length > 1
       ? ((candidates[1].at - candidates[0].at) / span) * plotWidth

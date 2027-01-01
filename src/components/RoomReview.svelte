@@ -241,6 +241,7 @@
         {runs}
         intervals={context?.intervals ?? []}
         notes={context?.notes ?? []}
+        changes={context?.note_changes ?? []}
         select={choose}
         selectRun={(run) => choose(run.revision, run.start_seq)}
         selectContext={(interval) =>

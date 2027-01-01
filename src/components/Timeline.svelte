@@ -1,5 +1,10 @@
 <script lang="ts">
   import HistoryIcon from './HistoryIcon.svelte';
+  import TimelineMarkers from './TimelineMarkers.svelte';
+  import {
+    elapsedLabel,
+    type TimelineEvent,
+  } from '../lib/history/marker-groups';
   import { onDestroy, onMount, tick } from 'svelte';
   import { runStatusLabels } from '../lib/execution/model';
   import {
@@ -28,6 +33,7 @@
   let {
     data,
     createdAt,
+    timeOrigin,
     runs = [],
     notes = [],
     changes = [],
@@ -46,6 +52,7 @@
   }: {
     data?: TimelineData;
     createdAt?: string;
+    timeOrigin?: number;
     runs?: readonly HistoryRun[];
     notes?: readonly ReviewNote[];
     changes?: readonly ReviewNote[];
@@ -64,6 +71,11 @@
   } = $props();
 
   let metric = $state<TimelineMetric>('edits');
+  let separate = $state(false);
+  let span = $state(false);
+  let relative = $state(false);
+  let previewAt = $state<number>();
+  const cursorAt = $derived(previewAt ?? selectedAt);
   const modes = [
     { value: 'edits', label: 'Edit activity' },
     { value: 'size', label: 'Code size' },
@@ -148,7 +160,8 @@
         if (row === -1) row = rows.length;
         rows[row] = left + half;
         return { bucket, total, left, row };
-      });
+      })
+      .filter((peak) => peak.row < 2);
   });
   const laterChanges = $derived(
     changes.filter(
@@ -196,54 +209,77 @@
   const durationLabel = $derived(formatInterviewElapsed(clock, clockTick));
 
   const x = (at: number) => 2 + 96 * (duration ? (at - first) / duration : 0.5);
-  const markerWidth = 19;
-  let railWidth = $state(0);
-  const markerRows = $derived.by(() => {
-    const markers = [
-      ...runs.map((run) => ({
-        key: `run-${run.run_id}`,
-        at: Date.parse(run.started_at),
-        symbol: 'run',
-        label: `Run · ${run.author_display_name ?? 'Participant'} · ${(run.status ?? run.result?.status) ? runStatusLabels[(run.status ?? run.result?.status)!] : 'Running'}`,
-        select: () => selectRun(run),
-      })),
+  // Compact analytics may only contain bucket bounds. Retain the first
+  // available boundary if an authoritative journal origin is unavailable.
+  let fallbackOrigin = $state<number>();
+  $effect(() => {
+    if (fallbackOrigin === undefined && Number.isFinite(first))
+      fallbackOrigin = first;
+  });
+  const origin = $derived(
+    Number.isFinite(timeOrigin)
+      ? timeOrigin!
+      : createdAt && Number.isFinite(Date.parse(createdAt))
+        ? Date.parse(createdAt)
+        : (fallbackOrigin ?? first),
+  );
+  function formatTime(at: number, axis = false) {
+    if (!Number.isFinite(at)) return '';
+    return relative
+      ? elapsedLabel(at - origin, last - origin >= 3600000)
+      : (axis ? axisTime : tooltipTime).format(at);
+  }
+  const events = $derived<TimelineEvent[]>(
+    [
+      ...runs.map((run) => {
+        const status = run.status ?? run.result?.status;
+        return {
+          key: `run-${run.run_id}`,
+          at: Date.parse(run.started_at),
+          symbol: 'run' as const,
+          label:
+            'Run · ' +
+            (run.author_display_name ?? 'Participant') +
+            ' · ' +
+            (status ? runStatusLabels[status] : 'Running'),
+          detail: `r${run.revision} · ${run.language}${run.result?.duration_ms != null ? ' · ' + run.result.duration_ms + ' ms' : ''}`,
+          displayLabel: 'Run · ' + (run.author_display_name ?? 'Participant'),
+          status: status ? runStatusLabels[status] : 'Running',
+          error: status === 'error',
+          select: () => selectRun(run),
+        };
+      }),
       ...(compact
         ? (data?.edits ?? [])
             .filter((bucket) => bucket.runs)
             .map((bucket) => ({
               key: `run-bucket-${bucket.started_at}`,
               at: Date.parse(bucket.started_at),
-              symbol: 'run',
-              label: `${bucket.runs} run${bucket.runs === 1 ? '' : 's'} in bucket`,
+              end: Date.parse(bucket.ended_at),
+              count: bucket.runs,
+              symbol: 'run' as const,
+              label: `${bucket.runs} runs in bucket`,
               select: () => select(0),
             }))
         : []),
       ...notes.map((note) => ({
         key: `note-${note.id}`,
         at: timelineNoteAt(note, data?.range_start_at ?? null, createdAt),
-        symbol: 'note',
+        symbol: 'note' as const,
         label: `Review note · ${note.text}`,
+        detail: `r${note.revision} · ${note.author_name}`,
         select: () => select(note.revision, note.event_seq),
       })),
       ...changes.map((note) => ({
         key: `change-${note.review_seq}`,
         at: Date.parse(note.recorded_at),
-        symbol: 'edit-note',
+        symbol: 'edit-note' as const,
         label: `Note edited · ${note.editor_name} · ${note.before} → ${note.text}`,
+        detail: `r${note.revision}`,
         select: () => select(note.revision, note.event_seq),
       })),
-    ]
-      .filter(({ at }) => at >= first && at <= last)
-      .sort((a, b) => a.at - b.at);
-    const rows: (typeof markers)[] = [];
-    const gap = ((markerWidth + 1) * 100) / Math.max(railWidth, 1);
-    for (const marker of markers) {
-      const row = rows.find((row) => x(marker.at) - x(row.at(-1)!.at) >= gap);
-      if (row) row.push(marker);
-      else rows.push([marker]);
-    }
-    return rows;
-  });
+    ].filter((event) => event.at >= first && event.at <= last),
+  );
   const y = (value: number) => 40 - (36 * value) / maximum;
   const ticks = $derived.by(() => {
     if (!data) return [];
@@ -258,7 +294,15 @@
     }
     return result;
   });
-  const axisTicks = $derived(timelineAxisTicks(ticks, first, last, graphWidth));
+  const axisTicks = $derived(
+    timelineAxisTicks(
+      ticks,
+      first,
+      last,
+      graphWidth,
+      Math.max(60, formatTime(first, true).length * 6 + 8),
+    ),
+  );
   const sizePath = $derived(
     data?.size
       .map((point, index) => {
@@ -509,6 +553,22 @@
       {/if}
     </div>
     <span class="spacer"></span>
+    {#if events.length}
+      <button
+        type="button"
+        aria-label="Separate run and note tracks"
+        title="Separate run and note tracks"
+        aria-pressed={separate}
+        onclick={() => (separate = !separate)}>≡</button
+      >
+      <button
+        type="button"
+        aria-label="Group interval frame"
+        title="Group interval frame"
+        aria-pressed={span}
+        onclick={() => (span = !span)}>↔</button
+      >
+    {/if}
     {#if addNote}
       <button
         type="button"
@@ -647,9 +707,9 @@
               {/if}
             {/each}
           {/if}
-          {#if selectedAt !== undefined && selectedAt >= first && selectedAt <= last}
+          {#if cursorAt !== undefined && cursorAt >= first && cursorAt <= last}
             <path
-              d={`M${x(selectedAt)} 0V44`}
+              d={`M${x(cursorAt)} 0V44`}
               stroke="var(--text)"
               stroke-width="1.5"
               vector-effect="non-scaling-stroke"
@@ -722,46 +782,35 @@
         </div>
       </div>
     </div>
-    {#if markerRows.length}
-      <div class="marker-track">
-        <div class="marker-grid" aria-hidden="true">
-          {#each ticks as tick (tick.at)}
-            <span class:bold={tick.bold} style:left={`${x(tick.at)}%`}></span>
-          {/each}
-        </div>
-        <div
-          class="marker-scroll"
-          style:--marker-width={`${markerWidth}px`}
-          bind:clientWidth={railWidth}
-          role="group"
-          aria-label="Runs and notes"
-        >
-          {#each markerRows as row}
-            <div class="marker-rail">
-              {#each row as marker (marker.key)}
-                <button
-                  type="button"
-                  class="ghost"
-                  style:left={`${x(marker.at)}%`}
-                  title={`${tooltipTime.format(new Date(marker.at))} · ${marker.label}`}
-                  aria-label={marker.label}
-                  onclick={marker.select}
-                  ><HistoryIcon kind={marker.symbol} /></button
-                >
-              {/each}
-            </div>
-          {/each}
-        </div>
-      </div>
+    {#if events.length}
+      <TimelineMarkers
+        {events}
+        {first}
+        {last}
+        {separate}
+        {span}
+        format={(at) => formatTime(at)}
+        preview={(at) => (previewAt = at)}
+      />
     {/if}
     <div class="axis">
-      <time>{axisTime.format(first)}</time>
-      {#each axisTicks as tick (tick.at)}
-        <time class="internal" style:left={`${x(tick.at)}%`}
-          >{axisTime.format(tick.at)}</time
+      {#each [first, ...axisTicks.map((tick) => tick.at), ...(duration ? [last] : [])] as at, index (at)}
+        <button
+          type="button"
+          class="timeline-time"
+          class:internal={index > 0 && at !== last}
+          style:left={index > 0 && at !== last ? x(at) + '%' : undefined}
+          aria-pressed={relative}
+          title={relative
+            ? 'Show absolute time'
+            : 'Show time since first record'}
+          aria-label={formatTime(at, true) +
+            ' · ' +
+            (relative ? 'Show absolute time' : 'Show time since first record')}
+          onclick={() => (relative = !relative)}
+          ><time>{formatTime(at, true)}</time></button
         >
       {/each}
-      {#if duration}<time>{axisTime.format(last)}</time>{/if}
     </div>
     {#if showSeek && data.size.length}
       <input
@@ -806,8 +855,12 @@
 <style>
   .later-notes {
     font-size: 11px;
+    max-height: 42px;
+    overflow: auto;
   }
   .timeline {
+    display: flex;
+    flex-direction: column;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     padding: 5px 12px;
@@ -878,7 +931,7 @@
     height: 18px;
     flex: none;
   }
-  .metric[aria-pressed='true'] {
+  .timeline-head button[aria-pressed='true'] {
     color: var(--accent);
     border-color: var(--accent);
   }
@@ -916,8 +969,6 @@
     margin-left: 5px;
   }
   .plot,
-  .marker-track,
-  .marker-rail,
   .axis {
     position: relative;
   }
@@ -986,7 +1037,18 @@
   .timeline-tooltip.above {
     transform: translateY(-100%);
   }
+  .graph {
+    display: flex;
+    flex-direction: column;
+    min-height: 36px;
+    flex: 1;
+  }
+  .peak-labels {
+    flex: none;
+  }
   .plot {
+    flex: 1;
+    min-height: 30px;
     height: var(
       --timeline-plot-height,
       clamp(66px, calc(18px + 15px * var(--context-rows)), 108px)
@@ -1039,42 +1101,23 @@
   .context.uncertain {
     border-inline-style: dotted;
   }
-  .marker-grid {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-  }
-  .marker-grid span {
-    position: absolute;
-    height: 100%;
-    border-left: 1px dashed var(--muted);
-    opacity: 0.32;
-  }
-  .marker-grid .bold {
-    opacity: 0.55;
-  }
-  .marker-scroll {
-    max-height: 57px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-  }
-  .marker-rail {
-    min-height: 19px;
-  }
-  .marker-rail button {
-    position: absolute;
-    top: 0;
-    min-height: 0;
-    width: var(--marker-width);
-    padding: 0;
-    transform: translateX(-50%);
-    font-size: 11px;
-  }
   .axis {
     display: flex;
     justify-content: space-between;
     font: 10px var(--mono);
     color: var(--muted);
+  }
+  .timeline-time {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    min-height: 0;
+    padding: 1px 2px;
+    background: transparent;
+  }
+  .timeline-time:hover {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   }
   .internal {
     position: absolute;
@@ -1090,10 +1133,5 @@
     color: var(--muted);
     font-size: 11px;
     margin: 3px 0;
-  }
-  @media (max-width: 550px) {
-    .marker-scroll {
-      max-height: 38px;
-    }
   }
 </style>

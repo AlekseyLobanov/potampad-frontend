@@ -397,6 +397,55 @@ def exercise_temporal(context, url, *, screenshot_dir=None):
     page.close()
 
 
+def exercise_groups(context, url):
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    page.wait_for_load_state("networkidle")
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
+    archive = json.loads(fixture())
+    note = archive["review"]["notes"][0]
+    note.update(revision=2, event_seq=4, anchor_at=timestamp(3), text="<img src=x onerror=alert(1)>")
+    choose(page, json.dumps(archive).encode())
+    slider = page.get_by_role("slider", name="Playback time")
+    expect(slider).to_be_visible()
+    for width in (390, 800, 1400):
+        page.set_viewport_size({"width": width, "height": 1000})
+        group = page.get_by_role("button", name="1 run · 1 note", exact=True)
+        expect(group).to_be_visible()
+        group.hover()
+        popup = page.get_by_role("dialog", name="Timeline events")
+        expect(popup).to_be_visible()
+        group.click()
+        row = popup.get_by_role("button", name="Review note ·", exact=False)
+        row.hover()
+        expect(slider).to_have_value("0")
+        expect(popup.locator("img")).to_have_count(0)
+        page.locator(".axis button").first.click()
+        expect(popup).to_be_visible()
+        page.locator(".axis button").first.click()
+        expect(popup).to_be_visible()
+        row.click()
+        expect(page.get_by_label("Historical code")).to_have_text("A😀!")
+        page.keyboard.press("Escape")
+        expect(popup).not_to_be_visible()
+        page.get_by_role("button", name="Separate run and note tracks").click()
+        expect(page.locator(".marker-rail")).to_have_count(2)
+        page.get_by_role("button", name="Group interval frame").click()
+        slider.click(position={"x": 15, "y": 7})
+        page.get_by_role("button", name="Final", exact=True).click()
+        expect(page.get_by_label("Historical code")).to_have_text(FINAL)
+        slider.press("Home")
+        expect(slider).to_have_value("0")
+        page.get_by_role("button", name="Separate run and note tracks").click()
+        page.get_by_role("button", name="Group interval frame").click()
+    assert not errors, errors
+    assert not requests, requests
+    page.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default=os.environ.get("BASE_URL"))
@@ -417,11 +466,13 @@ def main():
             with browser.new_context(**context_options) as context:
                 exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
+                exercise_groups(context, args.base_url.rstrip("/") + "/history")
             print(f"{args.engine}: served history viewer PASS", flush=True)
         if args.offline_file:
             with browser.new_context(offline=True, **context_options) as context:
                 exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
+                exercise_groups(context, args.offline_file.resolve().as_uri())
             print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
         browser.close()
 

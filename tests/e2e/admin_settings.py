@@ -172,7 +172,7 @@ with sync_playwright() as pw:
         reviewer.get_by_role('button',name='History',exact=True).click()
     timeline = reviewer.get_by_role('region',name='History timeline')
     expect(timeline).to_have_attribute('data-last-revision','1',timeout=15000)
-    expect(timeline.locator('.axis time.internal').last).to_have_text('13:56')
+    expect(timeline.locator('.axis button.internal time').last).to_have_text('13:56')
     if os.environ.get('SCREENSHOT_DIR'):
         timeline.screenshot(path=os.environ['SCREENSHOT_DIR']+'/axis-174min-fixed.png')
     for width in (600, 360):

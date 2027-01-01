@@ -843,10 +843,11 @@
         <section
           class="card timeline-card"
           aria-label="Playback"
-          style:--timeline-plot-height={`${Math.max(66, timelineHeight - 155)}px`}
+          style:--timeline-plot-height="0px"
         >
           <Timeline
             data={history.timeline}
+            timeOrigin={history.points[0].atMs}
             createdAt={history.room.created_at ??
               new Date(history.points[0].atMs).toISOString()}
             runs={history.runs}
@@ -1376,9 +1377,13 @@
   }
   .timeline-card {
     height: var(--timeline-height);
+    min-height: 215px;
     flex: none;
     display: flex;
     flex-direction: column;
+  }
+  .timeline-card:has(:global(.marker-rail + .marker-rail)) {
+    min-height: 240px;
   }
   .timeline-card :global(.timeline) {
     flex: 1;

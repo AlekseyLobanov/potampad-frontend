@@ -161,6 +161,9 @@
               ><td>{show(r, 'Status')}</td><td class="mini"
                 ><Timeline
                   data={miniTimeline(r)}
+                  timeOrigin={r.first_join_at
+                    ? Date.parse(r.first_join_at)
+                    : undefined}
                   compact={true}
                   select={() => open(r)}
                   selectRun={() => open(r)}
@@ -199,6 +202,9 @@
           <div class="mini">
             <Timeline
               data={miniTimeline(r)}
+              timeOrigin={r.first_join_at
+                ? Date.parse(r.first_join_at)
+                : undefined}
               compact={true}
               select={() => open(r)}
               selectRun={() => open(r)}
