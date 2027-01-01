@@ -10,6 +10,7 @@ from uuid import uuid4
 from playwright.sync_api import Error, expect, sync_playwright
 
 from authors import finish_run, start_run
+from timeline_geometry import assert_timeline_geometry
 from history_run import open_room, release_history_response
 
 
@@ -703,6 +704,14 @@ class ReviewLive(unittest.TestCase):
         chart = self.timeline.get_by_role("group", name="Characters edited by time")
         peak = chart.get_by_role("group", name=re.compile("Total: 300 · Added: 200 · Removed: 100"))
         expect(self.timeline.locator(".peak-labels")).to_have_text("↑300")
+        original_viewport = self.reviewer.viewport_size
+        for width, height in ((1360, 900), (1920, 800), (2560, 900)):
+            self.reviewer.set_viewport_size({"width": width, "height": height})
+            assert_timeline_geometry(self.timeline)
+            self.assertLessEqual(self.timeline.locator(".plot").bounding_box()["height"], 108)
+            self.assertGreater(self.reviewer.locator(".cm-editor").first.bounding_box()["height"], 150)
+        self.reviewer.set_viewport_size(original_viewport)
+
         heights = peak.locator("rect").evaluate_all("(rects) => rects.map(rect => Number(rect.getAttribute('height')))")
         self.assertAlmostEqual(sum(heights), 36)
         self.assertAlmostEqual(heights[0] / heights[1], 2)
@@ -712,6 +721,39 @@ class ReviewLive(unittest.TestCase):
         expect(self.timeline.get_by_role("tooltip")).to_have_count(0)
         self.timeline.get_by_role("button", name="Code size", exact=True).click()
         expect(self.timeline.locator(".peak-labels")).to_have_count(0)
+
+    def test_group_popup_uses_available_space(self):
+        now = datetime.now(timezone.utc)
+
+        def analytics(route):
+            response = route.fetch()
+            data = response.json()
+            data["range_start_at"] = (now - timedelta(minutes=45)).isoformat()
+            data["range_end_at"] = (now + timedelta(minutes=45)).isoformat()
+            route.fulfill(response=response, json=data)
+
+        self.reviewer.route("**/history/analytics?*", analytics)
+        self.first_edit()
+        for i in range(3):
+            run = start_run(self.participant, self.endpoint, self.headers, 1)
+            finish_run(self.participant, self.endpoint, self.headers, run, str(i))
+            if i < 2:
+                time.sleep(1.05)
+        note = self.reviewer.request.post(self.endpoint + "/history/notes",
+                                          headers=self.headers,
+                                          data={"text": "Long synthetic note " * 25, "live": True})
+        self.assertTrue(note.ok)
+        self.button("Refresh").click()
+        group = self.timeline.get_by_role("button", name="3 runs · 1 note", exact=True)
+        expect(group).to_be_visible(timeout=15000)
+        group.click()
+        popup = self.reviewer.get_by_role("dialog", name="Timeline events")
+        expect(popup).to_be_visible()
+        anchor, box = group.bounding_box(), popup.bounding_box()
+        self.assertGreaterEqual(box["y"], anchor["y"] + anchor["height"] - 0.5)
+        self.assertLessEqual(box["y"] + box["height"], self.reviewer.viewport_size["height"])
+        self.reviewer.keyboard.press("Escape")
+        expect(popup).not_to_be_visible()
 
     def test_edit_activity_roving_focus(self):
         start = datetime.now(timezone.utc) - timedelta(minutes=5)

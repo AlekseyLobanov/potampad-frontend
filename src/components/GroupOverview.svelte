@@ -375,9 +375,6 @@
     padding: 0;
     border: 0;
   }
-  .mini :global(.graph) {
-    max-height: 42px;
-  }
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));

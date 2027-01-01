@@ -47,6 +47,7 @@
     addNote,
     live = false,
     compact = false,
+    fill = false,
     selectedAt,
     showDuration = true,
   }: {
@@ -66,6 +67,7 @@
     addNote?: () => void;
     live?: boolean;
     compact?: boolean;
+    fill?: boolean;
     selectedAt?: number;
     showDuration?: boolean;
   } = $props();
@@ -161,7 +163,7 @@
         rows[row] = left + half;
         return { bucket, total, left, row };
       })
-      .filter((peak) => peak.row < 2);
+      .filter((peak) => peak.row < (compact ? 1 : 2));
   });
   const laterChanges = $derived(
     changes.filter(
@@ -201,6 +203,7 @@
     selectedAt !== undefined && duration < 60_000 ? tooltipTime : time,
   );
   let graphWidth = $state(0);
+  let plotHeight = $state(0);
   onMount(() => {
     if (compact) return;
     const interval = setInterval(() => (clockTick = performance.now()), 250);
@@ -456,6 +459,8 @@
 
 <section
   class="timeline"
+  class:fill
+  class:compact
   aria-label="History timeline"
   data-last-revision={data?.size.at(-1)?.revision}
 >
@@ -604,7 +609,7 @@
           {/each}
         </div>
       {/if}
-      <div class="plot">
+      <div class="plot" bind:clientHeight={plotHeight}>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (An empty edit chart retains the single keyboard stop while its data updates.) -->
         <svg
           bind:this={chart}
@@ -719,7 +724,8 @@
         </svg>
         <div
           class="context-overlay"
-          class:scrollable={contextTracks.length > 6}
+          class:scrollable={(contextTracks.length + compactTracks.length) * 15 >
+            plotHeight * 0.85}
           role="group"
           aria-label="Participant context"
           onscroll={() => {
@@ -1040,24 +1046,35 @@
   .graph {
     display: flex;
     flex-direction: column;
-    min-height: 36px;
-    flex: 1;
+  }
+  .fill .graph {
+    flex: 1 1 0;
+    min-height: min-content;
   }
   .peak-labels {
     flex: none;
   }
   .plot {
-    flex: 1;
+    flex: none;
     min-height: 30px;
-    height: var(
-      --timeline-plot-height,
-      clamp(66px, calc(18px + 15px * var(--context-rows)), 108px)
-    );
+    height: clamp(66px, calc(18px + 15px * var(--context-rows)), 108px);
   }
-  svg {
+  .fill .plot {
+    flex: 1 1 30px;
+    height: 30px;
+  }
+  .compact .plot {
+    height: max(30px, calc(18px + 15px * var(--context-rows)));
+  }
+  .plot > svg {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
     height: 100%;
+  }
+  .fill > :not(.graph) {
+    flex: none;
   }
   .context-overlay {
     position: absolute;

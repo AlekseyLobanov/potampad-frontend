@@ -34,24 +34,59 @@ describe('timeline marker grouping', () => {
     ).toEqual(['a', 'c', 'd']);
   });
 
+  it('preserves distributed activity with adjacent gaps below 44px', () => {
+    const events = Array.from({ length: 60 }, (_, i) =>
+      event(5_000 + i * 90_000, String(i)),
+    );
+    for (const span of [false, true]) {
+      const groups = markerGroups(events, 0, 5_400_000, 1320, span);
+      expect(groups.length).toBeGreaterThan(10);
+      expect(groups.flatMap((group) => group.items)).toEqual(events);
+      expect(groups.every((group) => group.last - group.first < 300_000)).toBe(
+        true,
+      );
+      for (let i = 1; i < groups.length; i++) {
+        const previous = groups[i - 1];
+        const current = groups[i];
+        expect(current.center - current.width / 2).toBeGreaterThanOrEqual(
+          previous.center + previous.width / 2 + 4,
+        );
+      }
+    }
+  });
+
   it('fits counts, preserves the midpoint and insets an interval frame', () => {
     const events = Array.from({ length: 11 }, (_, i) =>
-      event(200 + i * 20, String(i)),
+      event(200 + i * 2, String(i)),
     );
-    const [group] = markerGroups(events, 0, 1000, 1000, true);
-    expect(group.center).toBeCloseTo(308);
-    expect(group.width).toBeCloseTo(188);
-    expect(group.runs).toBe(11);
+    const groups = markerGroups(events, 0, 1000, 1000, true);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ runs: 11, width: 45 });
+    expect(groups[0].center).toBeCloseTo(221.6);
     const aggregate = markerGroups(
-      [{ ...event(0, 'bucket', 'run', 120), end: 100 }],
+      [{ ...event(200, 'bucket', 'run', 120), end: 400 }],
       0,
       1000,
-      500,
+      1000,
       true,
     )[0];
     expect(aggregate.runs).toBe(120);
-    expect(aggregate.center - aggregate.width / 2).toBeGreaterThanOrEqual(0);
-    expect(aggregate.width).toBeGreaterThan(19);
+    expect(aggregate.center).toBeCloseTo(308);
+    expect(aggregate.width).toBeCloseTo(188);
+  });
+
+  it('keeps the minimum gap at the exact boundary and merges colliding mixed counters', () => {
+    const width = 1000 / 0.96;
+    expect(
+      markerGroups([event(100, 'a'), event(144, 'b')], 0, 1000, width, false),
+    ).toHaveLength(2);
+    const mixed = [
+      event(100, 'a'),
+      event(101, 'b', 'note'),
+      event(150, 'c'),
+      event(151, 'd', 'note'),
+    ];
+    expect(markerGroups(mixed, 0, 1000, width, false)).toHaveLength(1);
   });
 
   it('handles invalid and zero-duration ranges without overlapping markers', () => {

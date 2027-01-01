@@ -63,6 +63,7 @@
     mobile ? 'mobileTimelineHeight' : 'timelineHeight',
   );
   const timelineHeight = $derived(sizes[timelineKind]);
+  let renderedTimelineHeight = $state(0);
 
   let fileInput: HTMLInputElement;
   let history = $state.raw<LocalHistory>();
@@ -455,7 +456,10 @@
     drag = {
       kind,
       origin: kind === 'historyWidth' ? event.clientX : event.clientY,
-      size: sizes[kind],
+      size:
+        kind === timelineKind
+          ? Math.max(renderedTimelineHeight, sizes[kind])
+          : sizes[kind],
       pointer: event.pointerId,
     };
   }
@@ -488,7 +492,11 @@
       event.preventDefault();
       resize(
         kind,
-        event.key === 'Home' ? defaultViewerLayout[kind] : sizes[kind] + delta,
+        event.key === 'Home'
+          ? defaultViewerLayout[kind]
+          : (kind === timelineKind
+              ? Math.max(renderedTimelineHeight, sizes[kind])
+              : sizes[kind]) + delta,
       );
     }
   }
@@ -828,9 +836,12 @@
           tabindex="0"
           aria-label="Resize timeline"
           aria-orientation="horizontal"
-          aria-valuenow={timelineHeight}
+          aria-valuenow={Math.max(timelineHeight, renderedTimelineHeight)}
           aria-valuemin={limits[timelineKind].min}
-          aria-valuemax={limits[timelineKind].max}
+          aria-valuemax={Math.max(
+            limits[timelineKind].max,
+            renderedTimelineHeight,
+          )}
           onpointerdown={(event) => startResize(event, timelineKind)}
           onpointermove={moveResize}
           onpointerup={stopResize}
@@ -843,10 +854,11 @@
         <section
           class="card timeline-card"
           aria-label="Playback"
-          style:--timeline-plot-height="0px"
+          bind:offsetHeight={renderedTimelineHeight}
         >
           <Timeline
             data={history.timeline}
+            fill={true}
             timeOrigin={history.points[0].atMs}
             createdAt={history.room.created_at ??
               new Date(history.points[0].atMs).toISOString()}
@@ -1377,19 +1389,16 @@
   }
   .timeline-card {
     height: var(--timeline-height);
-    min-height: 215px;
+    min-height: min-content;
     flex: none;
     display: flex;
     flex-direction: column;
-  }
-  .timeline-card:has(:global(.marker-rail + .marker-rail)) {
-    min-height: 240px;
   }
   .timeline-card :global(.timeline) {
     flex: 1;
     border-radius: 12px 12px 0 0;
     border: none;
-    min-height: 0;
+    min-height: min-content;
   }
   .player {
     padding: 0 15px 6px;

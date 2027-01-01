@@ -44,20 +44,29 @@
   let pinned = $state(false);
   let anchor = $state<HTMLButtonElement>();
   let popup = $state<HTMLDivElement>();
-  let filter = $state('All');
+  type Filter = 'All' | 'Runs' | 'Notes' | 'Errors';
+  let filter = $state<Filter>('All');
   let over = false;
   let openTimer: ReturnType<typeof setTimeout>;
   let closeTimer: ReturnType<typeof setTimeout>;
-  const filters = $derived(
+  const filters = $derived<Filter[]>(
     active && showMarkerFilters(active.runs, active.notes)
       ? [
           'All',
           'Runs',
           'Notes',
-          ...(active.items.some((item) => item.error) ? ['Errors'] : []),
+          ...(active.items.some((item) => item.error)
+            ? ['Errors' as const]
+            : []),
         ]
       : ['All'],
   );
+  const counts = $derived({
+    All: (active?.runs ?? 0) + (active?.notes ?? 0),
+    Runs: active?.runs ?? 0,
+    Notes: active?.notes ?? 0,
+    Errors: active?.items.filter((item) => item.error).length ?? 0,
+  });
   const visible = $derived(
     active?.items.filter(
       (item) =>
@@ -85,9 +94,15 @@
       close();
       return;
     }
-    const above = rect.top >= 100 || rect.top > innerHeight - rect.bottom;
-    const available = above ? rect.top - 14 : innerHeight - rect.bottom - 14;
-    popup.style.maxHeight = Math.max(60, available) + 'px';
+    const before = Math.max(0, rect.top - 14);
+    const after = Math.max(0, innerHeight - rect.bottom - 14);
+    // Measure the natural height before constraining the scrollable list.
+    const list = popup.querySelector('.event-list');
+    const scrollTop = list?.scrollTop ?? 0;
+    popup.style.maxHeight = 'none';
+    const desired = popup.getBoundingClientRect().height;
+    const above = before >= desired || before >= after;
+    popup.style.maxHeight = Math.max(0, above ? before : after) + 'px';
     const box = popup.getBoundingClientRect();
     const left = Math.max(
       8,
@@ -101,6 +116,7 @@
       : rect.bottom + 6;
     popup.style.left = left + 'px';
     popup.style.top = top + 'px';
+    if (list) list.scrollTop = scrollTop;
   }
 
   async function open(
@@ -164,20 +180,29 @@
     )
       close();
     if (!filters.includes(filter)) filter = 'All';
-    if (active) void tick().then(position);
+    if (active) {
+      // Changing the time format can change the wrapped content height.
+      format(active.first);
+      format(active.last);
+      void tick().then(position);
+    }
   });
   $effect(() => {
     if (!active) return;
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape') close(true);
     }
+    function scroll(event: Event) {
+      if (event.target instanceof Node && popup?.contains(event.target)) return;
+      position();
+    }
     window.addEventListener('resize', position);
-    window.addEventListener('scroll', position, true);
+    window.addEventListener('scroll', scroll, true);
     window.addEventListener('pointerdown', outside);
     window.addEventListener('keydown', keyboard);
     return () => {
       window.removeEventListener('resize', position);
-      window.removeEventListener('scroll', position, true);
+      window.removeEventListener('scroll', scroll, true);
       window.removeEventListener('pointerdown', outside);
       window.removeEventListener('keydown', keyboard);
     };
@@ -257,7 +282,15 @@
     onfocusout={leave}
   >
     <header>
-      <strong>{active.runs} runs · {active.notes} notes</strong>
+      <strong
+        >{[
+          active.runs && active.runs + (active.runs === 1 ? ' run' : ' runs'),
+          active.notes &&
+            active.notes + (active.notes === 1 ? ' note' : ' notes'),
+        ]
+          .filter(Boolean)
+          .join(' · ')}</strong
+      >
       <button
         type="button"
         aria-label="Close event group"
@@ -277,8 +310,9 @@
             aria-pressed={filter === option}
             onclick={() => {
               filter = option;
+              popup?.querySelector('.event-list')?.scrollTo(0, 0);
               preview();
-            }}>{option}</button
+            }}>{option} {counts[option]}</button
           >
         {/each}
       </div>
@@ -317,6 +351,9 @@
 {/if}
 
 <style>
+  .marker-rows {
+    flex: none;
+  }
   .marker-rail {
     position: relative;
     height: 23px;
@@ -358,6 +395,7 @@
     width: min(380px, calc(100vw - 16px));
     max-height: calc(100dvh - 16px);
     overflow: auto;
+    flex-direction: column;
     padding: 8px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -365,6 +403,9 @@
     color: var(--text);
     box-shadow: var(--shadow);
     font-size: 12px;
+  }
+  .group-popover:popover-open {
+    display: flex;
   }
   header {
     display: flex;
@@ -394,7 +435,11 @@
     color: var(--accent);
     border-color: var(--accent);
   }
+  .group-popover > :not(.event-list) {
+    flex: none;
+  }
   .event-list {
+    min-height: 0;
     max-height: 180px;
     overflow: auto;
     margin-top: 6px;

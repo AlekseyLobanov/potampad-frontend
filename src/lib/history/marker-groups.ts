@@ -60,9 +60,16 @@ export function markerGroups(
       (item) => Number.isFinite(item.at) && item.at >= first && item.at <= last,
     )
     .sort((a, b) => a.at - b.at);
-  const groups: MarkerGroup[] = [];
+  function merge(previous: MarkerGroup, current: MarkerGroup) {
+    for (const event of current.items) previous.items.push(event);
+    previous.runs += current.runs;
+    previous.notes += current.notes;
+    previous.last = Math.max(previous.last, current.last);
+    geometry(previous);
+  }
+  const initial: MarkerGroup[] = [];
   for (const item of sorted) {
-    let current: MarkerGroup = {
+    const current: MarkerGroup = {
       key: item.key,
       items: [item],
       runs: item.symbol === 'run' ? (item.count ?? 1) : 0,
@@ -75,20 +82,27 @@ export function markerGroups(
       width: 0,
     };
     geometry(current);
+    const previous = initial.at(-1);
+    // Bound the initial cluster by its first event, so a series of small
+    // adjacent gaps cannot erase the distribution of activity over time.
+    if (
+      previous &&
+      project(current.first) - project(previous.first) < 44 - 1e-6
+    )
+      merge(previous, current);
+    else initial.push(current);
+  }
+  const groups: MarkerGroup[] = [];
+  for (let current of initial) {
     while (groups.length) {
       const previous = groups[groups.length - 1];
       if (
-        project(current.first) - project(previous.last) >= 44 &&
-        current.center - previous.center >=
-          Math.max(44, (current.width + previous.width) / 2 + 4)
+        current.center - previous.center + 1e-6 >=
+        Math.max(44, (current.width + previous.width) / 2 + 4)
       )
         break;
       groups.pop();
-      for (const event of current.items) previous.items.push(event);
-      previous.runs += current.runs;
-      previous.notes += current.notes;
-      previous.last = Math.max(previous.last, current.last);
-      geometry(previous);
+      merge(previous, current);
       current = previous;
     }
     groups.push(current);

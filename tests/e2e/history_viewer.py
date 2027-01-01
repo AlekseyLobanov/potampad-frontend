@@ -9,8 +9,10 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 
 from playwright.sync_api import expect, sync_playwright
+from timeline_geometry import assert_timeline_geometry
 
 
 ALIAS = "viewer-fixture"
@@ -426,6 +428,10 @@ def exercise_groups(context, url):
         page.locator(".axis button").first.click()
         expect(popup).to_be_visible()
         expect(page.locator(".axis button").first).to_have_text("00:01")
+        box = popup.bounding_box()
+        assert 0 <= box["x"] <= width - box["width"] + 0.5
+        assert 0 <= box["y"] <= 1000 - box["height"] + 0.5
+
         expect(popup.locator(".event time").first).to_have_text("00:03")
         page.locator(".axis button").first.click()
         expect(popup).to_be_visible()
@@ -451,6 +457,110 @@ def exercise_groups(context, url):
     page.close()
 
 
+def dense_layout_fixture():
+    archive = json.loads(fixture())
+    templates = archive["events"]
+    origin = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    def stamp(second):
+        return (origin + timedelta(seconds=second)).isoformat()
+
+    events = [templates[0]]
+    groups = []
+    code = INITIAL
+    archive["policy"]["analytics"]["edits_bucket_seconds"] = 60
+    for i in range(24):
+        at = 60 * i + 1
+        insert = "x" * (800 if i < 2 else 1)
+        event = dict(templates[1], seq=len(events) + 1, recorded_at=stamp(at), updates=[{
+            "revision": i + 1, "changes": [{"from": len(code), "to": len(code), "insert": insert}],
+            "input_kind": "paste", "input_kind_source": "client",
+        }])
+        events.append(event)
+        groups.append(dict(sealed_group(i + 1, i + 1, 1, len(insert), "operation"),
+                           started_at=stamp(at), ended_at=stamp(at)))
+        code += insert
+    notes = []
+    for i in range(30):
+        at = 2400 + 5 * i
+        run_id = str(UUID(int=UUID(RUN).int + i + 1))
+        start = dict(templates[3], seq=len(events) + 1, recorded_at=stamp(at),
+                     payload=dict(templates[3]["payload"], run_id=run_id, revision=24, language="plaintext", deadline=stamp(at + 20)))
+        events.append(start)
+        if i < 8:
+            notes.append(dict(archive["review"]["notes"][0],
+                              id=str(UUID(int=UUID(NOTE).int + 100 + i)), review_seq=i + 1,
+                              revision=24, event_seq=start["seq"], anchor_at=stamp(at),
+                              recorded_at=stamp(at), text="Synthetic note"))
+        events.append(dict(templates[5], seq=len(events) + 1, recorded_at=stamp(at + 1),
+                           payload=dict(templates[5]["payload"], run_id=run_id,
+                                        status="error" if i % 5 == 0 else "completed")))
+    events.append(dict(templates[-1], seq=len(events) + 1, recorded_at=stamp(5400)))
+    changed = dict(notes[0], version=2, review_seq=9, recorded_at=stamp(5401),
+                   before=notes[0]["text"], text="Late note " * 40)
+    notes[0] = changed
+    archive.update(events=events, groups=groups, exported_at=stamp(5402),
+                   final_document={"revision": 24, "text": code, "language": "plaintext"},
+                   cut=dict(archive["cut"], through_event_seq=len(events), through_revision=24))
+    archive["review"].update(through_event_seq=len(events), through_review_seq=9,
+                             notes=notes, note_changes=[changed])
+    return json.dumps(archive).encode()
+
+
+def exercise_dense_layout(context, url):
+    page = context.new_page()
+    page.goto(url)
+    choose(page, dense_layout_fixture())
+    timeline = page.get_by_role("region", name="History timeline")
+    slider = page.get_by_role("slider", name="Playback time")
+    expect(slider).to_be_visible()
+    for width in (320, 390, 1400):
+        page.set_viewport_size({"width": width, "height": 1000})
+        expect(timeline.locator(".peak-labels")).to_be_visible()
+        for separate in (False, True):
+            if separate:
+                timeline.get_by_role("button", name="Separate run and note tracks").click()
+            expect(timeline.locator(".marker-rail")).to_have_count(2 if separate else 1)
+            assert_timeline_geometry(timeline)
+            timeline.locator(".later-notes summary").click()
+            assert_timeline_geometry(timeline)
+            if width == 320 and separate:
+                resize = page.get_by_role("separator", name="Resize timeline")
+                resize.press("Home")
+                height = round(page.locator(".timeline-card").bounding_box()["height"])
+                expect(resize).to_have_attribute("aria-valuenow", str(height))
+                resize.press("ArrowUp")
+                expect(resize).to_have_attribute("aria-valuenow", str(height + 16))
+                assert_timeline_geometry(timeline)
+                resize.press("Home")
+            timeline.locator(".later-notes summary").click()
+            if not separate:
+                group = timeline.get_by_role("button", name="30 runs · 8 notes", exact=True)
+                group.click()
+                popup = page.get_by_role("dialog", name="Timeline events")
+                expect(popup.get_by_role("button", name="All 38", exact=True)).to_be_visible()
+                expect(popup.get_by_role("button", name="Errors 6", exact=True)).to_be_visible()
+                anchor_box, popup_box = group.bounding_box(), popup.bounding_box()
+                assert popup_box["y"] + popup_box["height"] <= anchor_box["y"] + 0.5
+                if width == 390:
+                    page.keyboard.press("Escape")
+                    page.set_viewport_size({"width": width, "height": 350})
+                    group.scroll_into_view_if_needed()
+                    group.click()
+                    expect(popup).to_be_visible()
+                    listing = popup.locator(".event-list")
+                    listing.evaluate("element => element.scrollTop = element.scrollHeight")
+                    expect(popup.locator(".event").last).to_be_in_viewport()
+                    page.keyboard.press("Escape")
+                    page.set_viewport_size({"width": width, "height": 1000})
+                    group.click()
+                popup.get_by_role("button", name="Notes 8", exact=True).click()
+                expect(popup.locator(".event")).to_have_count(8)
+                page.keyboard.press("Escape")
+        timeline.get_by_role("button", name="Separate run and note tracks").click()
+    page.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default=os.environ.get("BASE_URL"))
@@ -472,12 +582,14 @@ def main():
             with browser.new_context(**context_options) as context:
                 exercise(context, args.base_url.rstrip("/"), home=True, screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_groups(context, args.base_url.rstrip("/") + "/history")
+                exercise_dense_layout(context, args.base_url.rstrip("/") + "/history")
                 exercise_temporal(context, args.base_url.rstrip("/") + "/history", screenshot_dir=args.screenshots)
             print(f"{args.engine}: served history viewer PASS", flush=True)
         if args.offline_file:
             with browser.new_context(offline=True, **context_options) as context:
                 exercise(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots, touch=args.engine == "chromium")
                 exercise_groups(context, args.offline_file.resolve().as_uri())
+                exercise_dense_layout(context, args.offline_file.resolve().as_uri())
                 exercise_temporal(context, args.offline_file.resolve().as_uri(), screenshot_dir=args.screenshots)
             print(f"{args.engine}: standalone offline history viewer PASS", flush=True)
         browser.close()

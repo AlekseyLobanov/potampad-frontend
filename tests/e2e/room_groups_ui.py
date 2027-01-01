@@ -5,11 +5,13 @@ Room Groups and managed reviewer links. This test creates synthetic rooms.
 """
 
 import os
+from datetime import datetime, timedelta, timezone
 import time
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+from timeline_geometry import assert_timeline_geometry
 
 BASE = os.environ['BASE_URL'].rstrip('/')
 TOKEN = os.environ['POTAMPAD_E2E_ADMIN_TOKEN']
@@ -201,6 +203,58 @@ def assert_reviewer_card(browser, url):
     page.context.close()
 
 
+def assert_compact_timeline(context):
+    group = create(context, 'groups', {'title': 'Synthetic compact timeline'})
+    create(context, 'rooms', {'group_id': group['id'], 'title': 'Dense overview'})
+    page = context.new_page()
+
+    def overview(route):
+        response = route.fetch()
+        data = response.json()
+        start = datetime.now(timezone.utc) - timedelta(minutes=90)
+        stamp = lambda minutes: (start + timedelta(minutes=minutes)).isoformat()
+        data['rows'][0].update(first_join_at=stamp(0), run_count_window=40,
+                               revision_count_window=24, edits=[
+            {'started_at': stamp(i * 3), 'ended_at': stamp(i * 3 + 1),
+             'added': 900 if i < 2 else 1, 'deleted': 0, 'runs': 2 if i < 20 else 0,
+             'hidden': i == 3, 'unfocused': i == 6, 'disconnected': i == 9}
+            for i in range(24)
+        ])
+        route.fulfill(response=response, json=data)
+
+    page.route('**/overview?*', overview)
+    page.goto(f"{BASE}/admin/groups/{group['id']}/review")
+    timeline = page.locator('.mini .timeline').first
+    marker = timeline.locator('.marker.group').first
+    expect(marker).to_be_visible(timeout=20000)
+    assert_timeline_geometry(timeline)
+    expect(timeline.locator('.context-row')).to_have_count(3)
+    assert timeline.locator('.context-overlay').evaluate('e => e.scrollHeight <= e.clientHeight')
+    assert sum(map(int, timeline.locator('.marker').all_text_contents())) == 40
+    marker.click()
+    popup = page.get_by_role('dialog', name='Timeline events')
+    expect(popup).to_be_visible()
+    assert 'notes' not in popup.locator('header strong').inner_text()
+    expect(popup.locator('.event').first).to_contain_text('2 runs in bucket')
+
+    def analytics(route):
+        response = route.fetch()
+        data = response.json()
+        now = datetime.now(timezone.utc)
+        data.update(range_start_at=(now - timedelta(minutes=5)).isoformat(),
+                    range_end_at=now.isoformat())
+        route.fulfill(response=response, json=data)
+
+    page.route('**/history/analytics?*', analytics)
+    popup.locator('.event').first.click()
+    detail = page.get_by_role('region', name='History timeline')
+    expect(detail.locator('.plot')).to_be_visible(timeout=20000)
+    page.set_viewport_size({'width': 1920, 'height': 800})
+    assert_timeline_geometry(detail)
+    assert detail.locator('.plot').bounding_box()['height'] <= 108
+    page.close()
+
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch()
     context = browser.new_context(viewport={'width': 1280, 'height': 800})
@@ -239,5 +293,6 @@ with sync_playwright() as pw:
         button(actions, 'Apply group action').click()
     assert accepted.value.ok
     expect(actions.get_by_role('status')).to_contain_text('completed', timeout=15000)
+    assert_compact_timeline(context)
     browser.close()
     print('Room Group sort, invite, group action and reviewer card regressions passed')
