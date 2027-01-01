@@ -12,18 +12,39 @@ export function timelineTooltipPosition(
   };
 }
 
+type TimelineNote = Pick<ReviewNote, 'anchor_at'> &
+  Partial<Pick<ReviewNote, 'event_seq' | 'recorded_at'>>;
+
+// A historical note on the initial snapshot belongs to the initial document
+// state. Its creation-time anchor would otherwise restore the provisioning gap.
+export function timelineNoteAt(
+  note: TimelineNote,
+  start: string | null,
+  createdAt?: string,
+): number {
+  const anchor = Date.parse(note.anchor_at);
+  if (note.event_seq !== 1 || !createdAt || anchor !== Date.parse(createdAt))
+    return anchor;
+  const baseline = start
+    ? Date.parse(start)
+    : Date.parse(note.recorded_at ?? '');
+  return Number.isFinite(baseline) ? Math.max(anchor, baseline) : anchor;
+}
+
 export function timelineBounds(
   start: string | null,
   end: string | null,
-  notes: readonly Pick<ReviewNote, 'anchor_at'>[],
+  notes: readonly TimelineNote[],
   intervals: readonly ContextInterval[] = [],
   liveNow?: number,
   closedAt?: string,
+  interviewStartedAt?: string,
+  createdAt?: string,
 ): { first: number; last: number } {
   let first = start ? Date.parse(start) : Infinity;
   let last = end ? Date.parse(end) : -Infinity;
   for (const note of notes) {
-    const at = Date.parse(note.anchor_at);
+    const at = timelineNoteAt(note, start, createdAt);
     if (!Number.isFinite(at)) continue;
     first = Math.min(first, at);
     last = Math.max(last, at);
@@ -36,6 +57,15 @@ export function timelineBounds(
     last = Math.max(last, start, end);
     if (!interval.finished && liveNow !== undefined && Number.isFinite(liveNow))
       last = Math.max(last, liveNow);
+  }
+  if (interviewStartedAt) {
+    const started = Date.parse(interviewStartedAt);
+    if (Number.isFinite(started)) {
+      first = Math.min(first, started);
+      last = Math.max(last, started);
+      if (liveNow !== undefined && Number.isFinite(liveNow))
+        last = Math.max(last, liveNow);
+    }
   }
   if (closedAt && Number.isFinite(first))
     last = Math.max(last, Date.parse(closedAt));

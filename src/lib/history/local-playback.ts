@@ -11,7 +11,7 @@ const pauseCapMs = 3000;
 /** Playback clock for the portable journal, independent of UI and rendering. */
 export class LocalPlayback {
   readonly duration: number;
-  private readonly origin: number;
+  readonly origin: number;
   private readonly lookup: ReturnType<typeof pointIndex>;
   private elapsed = 0;
   private index = 0;
@@ -22,10 +22,13 @@ export class LocalPlayback {
     private readonly points: readonly IndexedHistoryPoint[],
     private speed = 1,
     private skipPauses = false,
+    range?: { first: number; last: number },
   ) {
     if (!points.length) throw new RangeError('Playback needs an initial point');
-    this.origin = points[0].atMs;
-    this.duration = points[points.length - 1].atMs - this.origin;
+    this.origin = range?.first ?? points[0].atMs;
+    this.duration =
+      Math.max(range?.last ?? this.origin, points[points.length - 1].atMs) -
+      this.origin;
     this.lookup = pointIndex(points);
   }
 
@@ -51,7 +54,8 @@ export class LocalPlayback {
 
   play(now: number): LocalPlaybackState {
     if (this.playing || this.points.length < 2) return this.state;
-    if (this.index === this.points.length - 1) this.choose(0);
+    if (this.index === this.points.length - 1 && this.elapsed >= this.duration)
+      this.choose(0);
     this.playing = true;
     this.lastClock = now;
     // All updates at the starting instant are due immediately, in journal order.
@@ -94,11 +98,14 @@ export class LocalPlayback {
       this.elapsed = next;
       this.index++;
     }
-    this.playing = false;
+    const tail = this.duration - this.offset(this.points.length - 1);
+    const rate = this.skipPauses ? Math.max(1, tail / pauseCapMs) : 1;
+    this.elapsed = Math.min(this.duration, this.elapsed + budget * rate);
+    this.playing = this.elapsed < this.duration;
     return this.state;
   }
 
   private offset(index: number): number {
-    return this.points[index].atMs - this.origin;
+    return Math.max(0, this.points[index].atMs - this.origin);
   }
 }

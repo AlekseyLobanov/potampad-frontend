@@ -118,6 +118,7 @@ def temporal_fixture(*, zero_duration=False):
     archive["groups"] = [sealed_group(1, 1, edit_at, 1, "room_closed")]
     archive["review"].update(through_event_seq=3, through_review_seq=0, notes=[])
     archive["exported_at"] = timestamp(close_at)
+    archive["room"]["started_at"] = timestamp(0)
     return json.dumps(archive, ensure_ascii=False).encode("utf-8")
 
 

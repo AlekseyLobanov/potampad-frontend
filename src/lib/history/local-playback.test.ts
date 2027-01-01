@@ -142,3 +142,18 @@ describe('portable history playback clock', () => {
     expect(playback.play(10_100)).toEqual(state(0, 1, true));
   });
 });
+
+it('skips room provisioning while keeping the candidate wait and export tail', () => {
+  const points = [point(0, 0, 0), point(0, 1, 0), point(15_000, 2, 1)];
+  const playback = new LocalPlayback(points, 1, false, {
+    first: origin + 5_000,
+    last: origin + 25_000,
+  });
+  expect(playback.duration).toBe(20_000);
+  expect(playback.choose(0)).toEqual(state(0, 0, false));
+  expect(playback.play(100)).toEqual(state(0, 1, true));
+  expect(playback.advance(10_100)).toEqual(state(10_000, 2, true));
+  expect(playback.advance(15_100)).toEqual(state(15_000, 2, true));
+  expect(playback.advance(20_100)).toEqual(state(20_000, 2, false));
+  expect(playback.seek(5_000)).toEqual(state(5_000, 1, false));
+});

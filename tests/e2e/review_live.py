@@ -5,6 +5,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 from playwright.sync_api import Error, expect, sync_playwright
 
@@ -632,7 +633,10 @@ class ReviewLive(unittest.TestCase):
         expect(self.reviewer.get_by_label("Standard output")).to_have_text("hello")
 
     def test_hovered_edit_bucket_refreshes(self):
-        # Keep the bucket identity and chart range stable across actual Live cuts.
+        # Keep the chart range stable even as the live candidate clock advances.
+        # This isolates a keyed bucket's value refresh from changes in geometry.
+        start = datetime.now(timezone.utc) - timedelta(minutes=1)
+        stamp = lambda minutes: (start + timedelta(minutes=minutes)).isoformat()
         fixture = None
         counts = (8, 2)
 
@@ -642,8 +646,11 @@ class ReviewLive(unittest.TestCase):
             self.assertTrue(response.ok)
             data = response.json()
             if fixture is None and data["edits"]:
-                fixture = {key: data[key] for key in ("range_start_at", "range_end_at")}
-                fixture["bucket"] = data["edits"][0]
+                fixture = {
+                    "range_start_at": stamp(0),
+                    "range_end_at": stamp(2),
+                    "bucket": dict(data["edits"][0], started_at=stamp(0), ended_at=stamp(1)),
+                }
             if fixture:
                 data.update({key: fixture[key] for key in ("range_start_at", "range_end_at")})
                 data["edits"] = [] if counts is None else [dict(fixture["bucket"], added=counts[0], deleted=counts[1])]
@@ -989,6 +996,66 @@ class ReviewLive(unittest.TestCase):
 
     def test_selected_run_updates_when_chart_times_out(self):
         self.exercise_selected_run_without_chart(timeout=True)
+
+
+class CandidateArrival(unittest.TestCase):
+    def test_arrival_while_historical_refreshes_timeline_on_live_return(self):
+        base = os.environ["BASE_URL"].rstrip("/")
+        alias = "arrival-" + uuid4().hex[:15]
+        endpoint = f"{base}/api/v1/rooms/{alias}"
+        headers = {"Origin": base, "X-PotamPad-CSRF": "1"}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            reviewer = browser.new_context().new_page()
+            reviewer.clock.install()
+            participant = browser.new_context().new_page()
+            try:
+                response = reviewer.request.post(
+                    f"{base}/api/v1/rooms",
+                    data={"alias": alias, "display_name": "Reviewer"},
+                    headers=headers,
+                )
+                self.assertEqual(response.status, 201)
+                reviewer.goto(f"{base}/r/{alias}")
+                expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
+                interval = reviewer.request.get(endpoint + "/settings").json()["history"]["refresh_interval_ms"]
+                reviewer.get_by_label("Code editor").fill("prepared")
+                expect(reviewer.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
+                panel = reviewer.get_by_role("complementary", name="Room history")
+                if not panel.is_visible():
+                    reviewer.get_by_role("button", name="History", exact=True).click()
+                timeline = reviewer.get_by_role("region", name="History timeline")
+                reviewer.clock.fast_forward(interval)
+                expect(timeline).to_have_attribute("data-last-revision", "1", timeout=15000)
+                panel.get_by_label("History detail").press("End")
+                panel.locator("[data-history-key]").first.click()
+                expect(reviewer.get_by_label("Historical code")).to_have_text("prepared")
+                before = reviewer.request.get(endpoint + "/history/analytics").json()
+                participant.goto(f"{base}/r/{alias}")
+                participant.get_by_label("Display name").fill("Candidate")
+                participant.get_by_role("button", name="Join room", exact=True).click()
+                expect(participant.get_by_text("Synced", exact=True)).to_be_visible(timeout=15000)
+                with reviewer.expect_response(
+                    lambda reply: reply.url == endpoint + "/session" and reply.ok,
+                    timeout=15000,
+                ) as status:
+                    reviewer.clock.fast_forward(interval)
+                started = status.value.json()["review_status"]["interview_started_at"]
+                self.assertIsNotNone(started)
+                expect(reviewer.get_by_label("Historical code")).to_be_visible()
+                with reviewer.expect_response(
+                    lambda reply: reply.url.startswith(endpoint + "/history/analytics?") and reply.ok,
+                    timeout=15000,
+                ) as analytics:
+                    panel.get_by_role("button", name="Live", exact=True).click()
+                after = analytics.value.json()
+                self.assertEqual(after["through_event_seq"], before["through_event_seq"])
+                self.assertEqual(after["range_start_at"], before["range_start_at"])
+                # This browser test verifies the same-cut reload, including on
+                # the public CI backend pin. Storage tests verify the new end.
+                self.assertIsNotNone(after["range_end_at"])
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":

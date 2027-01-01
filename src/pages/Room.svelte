@@ -1403,6 +1403,7 @@
         {#if reviewOpen && mountedTimeline}
           <Timeline
             data={reviewTimeline}
+            createdAt={room.room.created_at}
             clock={reviewClock}
             live={review.kind === 'live' && room.room.status === 'open'}
             addNote={role === 'reviewer' &&

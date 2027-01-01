@@ -6,6 +6,7 @@ import {
   formatInterviewElapsed,
   hasNewReviewCut,
   timelineBounds,
+  timelineNoteAt,
   timelineContextTracks,
   timelineTooltipPosition,
   type InterviewClock,
@@ -353,4 +354,40 @@ it('limits only exceptional peaks after ten active intervals', () => {
     total: 140,
     added: (140 * 200) / 300,
   });
+});
+
+it('shows candidate waiting time in live charts with no edits or context', () => {
+  const started = '2026-12-22T13:00:00Z';
+  const now = Date.parse('2026-12-22T13:10:00Z');
+  expect(timelineBounds(null, null, [], [], now, undefined, started)).toEqual({
+    first: Date.parse(started),
+    last: now,
+  });
+  expect(timelineBounds(null, null, [], [], now)).toEqual({
+    first: Infinity,
+    last: -Infinity,
+  });
+});
+
+it('places initial snapshot notes at the activity baseline but keeps live notes at their own time', () => {
+  const created = '2026-12-21T13:00:00Z';
+  const start = '2026-12-22T13:00:00Z';
+  const recorded = '2026-12-22T13:05:00Z';
+  const note = { event_seq: 1, anchor_at: created, recorded_at: recorded };
+  expect(timelineNoteAt(note, start, created)).toBe(Date.parse(start));
+  expect(timelineNoteAt(note, null, created)).toBe(Date.parse(recorded));
+  const live = { ...note, anchor_at: '2026-12-22T12:55:00Z' };
+  expect(timelineNoteAt(live, start, created)).toBe(Date.parse(live.anchor_at));
+  expect(
+    timelineBounds(
+      start,
+      recorded,
+      [note],
+      [],
+      undefined,
+      undefined,
+      undefined,
+      created,
+    ).first,
+  ).toBe(Date.parse(start));
 });

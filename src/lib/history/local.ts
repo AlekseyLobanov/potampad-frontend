@@ -238,8 +238,7 @@ export async function openHistory(
   let closed = false;
   let closureStamp: string | undefined;
   let activeRun: LocalRun | undefined;
-  let last = first,
-    pasteCount = 0,
+  let pasteCount = 0,
     completed = 0,
     priorTime = first;
   points.push({
@@ -266,7 +265,6 @@ export async function openHistory(
       'Room event after closure',
     );
     priorTime = Math.max(priorTime, atMs);
-    last = Math.max(last, atMs);
     languageBySeq.push(language);
     revisionBySeq.push(revision);
     const id =
@@ -791,14 +789,19 @@ export async function openHistory(
   const timeline = timelineFor(
     facts,
     object(archive.policy),
-    first,
-    last,
     initialSize,
     maxSeq,
-    room.created_at ??
-      (events.length ? date(object(events[0]).recorded_at) : exportedAt),
+    room.started_at,
+    runs,
+    priorTime,
+    exportedAt,
     closureStamp,
   );
+  if (
+    timeline.range_end_at === null &&
+    (notes.length > 0 || intervals.length > 0)
+  )
+    timeline.range_end_at = new Date(priorTime).toISOString();
   const verification = await verifyHistory(raw, archive, keys, bytes);
   // Random access uses sparse checkpoints; each update is replayed in UTF-16.
   const documentAt = (requested: number, eventSeq?: number): LocalDocument => {

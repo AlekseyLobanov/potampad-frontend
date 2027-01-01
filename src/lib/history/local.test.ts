@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openHistory } from './local';
+import { timelineFor } from './local-timeline';
 import type { ReviewNote } from './model';
 
 const time = (seconds: number) =>
@@ -105,7 +106,7 @@ describe('portable history reader', () => {
       author: 'Alex',
     });
     expect(history.timeline.edits).toEqual([
-      { started_at: time(0), ended_at: time(10), added: 2, deleted: 1 },
+      { started_at: time(10), ended_at: time(10), added: 2, deleted: 1 },
     ]);
     expect(history.timeline.size.at(-1)?.char_count).toBe(4);
     expect(history.summary).toMatchObject({
@@ -255,6 +256,7 @@ it('opens an empty initial document without any edits and does not invent an int
 it('keeps edits on the backend bucket grid across sub-millisecond timestamps', async () => {
   const value = sample();
   value.events[0].recorded_at = '2026-01-01T00:00:00.000900Z';
+  Object.assign(value.room, { started_at: value.events[0].recorded_at });
   value.events[1].recorded_at = '2026-01-01T00:00:10.000100Z';
   const history = await open(value);
   expect(history.timeline.edits[0].started_at).toBe(time(0));
@@ -641,6 +643,8 @@ it('clips analytics at the raw closure timestamp despite skewed edit clocks', as
   const h = sample();
   h.events[1].recorded_at = time(25); // replica clock ahead of subsequent room closure
   const opened = await open(h);
+  expect(opened.timeline.range_start_at).toBe(time(20));
+  expect(opened.timeline.range_end_at).toBe(time(25));
   expect(opened.timeline.edits).toEqual([]);
   expect(opened.timeline.size.at(-1)).toEqual({
     revision: 0,
@@ -650,4 +654,62 @@ it('clips analytics at the raw closure timestamp despite skewed edit clocks', as
   expect(opened.points.at(-1)?.atMs).toBe(Date.parse(time(25)));
   expect(opened.documentAt(2, 5).text).toBe(h.final_document.text);
   expect(opened.summary.event_span_ms).toBe(20000);
+});
+
+it('omits waiting before an old seeded room is used and retains candidate idle time', async () => {
+  const value = sample();
+  value.events[0].recorded_at = '2025-12-31T09:00:00.000Z';
+  const reviewerOnly = await open(value);
+  expect(reviewerOnly.timeline.range_start_at).toBe(time(10));
+  expect(reviewerOnly.timeline.size[0]).toEqual({
+    at: time(10),
+    revision: 0,
+    char_count: 3,
+  });
+  Object.assign(value.room, { started_at: time(2) });
+  const candidate = await open(value);
+  expect(candidate.timeline.range_start_at).toBe(time(2));
+  expect(candidate.timeline.range_end_at).toBe(time(20));
+  expect(candidate.timeline.size[0].at).toBe(time(2));
+  expect(candidate.timeline.edits[0].started_at).toBe(time(2));
+});
+
+it('keeps a seeded room empty until candidate arrival even without edits', async () => {
+  const value = sample();
+  value.events = value.events.slice(0, 1);
+  value.cut.through_event_seq = 1;
+  value.cut.through_revision = 0;
+  value.cut.room_status_at_cut = 'open';
+  value.final_document = { ...value.initial_document };
+  value.participants[0].display_name_at_cut = 'Alex';
+  const waiting = await open(value);
+  expect(waiting.timeline.range_start_at).toBeNull();
+  expect(waiting.timeline.size).toEqual([]);
+  Object.assign(value.room, { started_at: time(10) });
+  const started = await open(value);
+  expect(started.timeline.range_start_at).toBe(time(10));
+  expect(started.timeline.range_end_at).toBe(time(25));
+  expect(started.timeline.size).toEqual([
+    { at: time(10), revision: 0, char_count: 3 },
+  ]);
+});
+
+it('keeps the run completion and later journal events in a reviewer-only chart', () => {
+  const timeline = timelineFor(
+    [],
+    {},
+    3,
+    5,
+    null,
+    [{ started_at: time(10), finished_at: time(15) }],
+    Date.parse(time(20)),
+    time(25),
+  );
+  expect(timeline.range_start_at).toBe(time(10));
+  expect(timeline.range_end_at).toBe(time(20));
+  expect(timeline.size.at(-1)).toEqual({
+    at: time(15),
+    revision: 0,
+    char_count: 3,
+  });
 });

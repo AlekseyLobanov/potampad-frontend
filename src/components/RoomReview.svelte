@@ -17,7 +17,7 @@
     type HistoryRun,
     type ReviewData,
   } from '../lib/history/model';
-  import type { TimelineData } from '../lib/history/timeline';
+  import type { InterviewClock, TimelineData } from '../lib/history/timeline';
   import type { RoomDocument } from '../lib/contracts';
   import {
     reviewDuration as duration,
@@ -57,6 +57,8 @@
     context = $state<ReviewData>(),
     code = $state<RoomDocument>(),
     runs = $state<HistoryRun[]>([]);
+  let clock = $state.raw<InterviewClock>();
+  let chartStartedAt: string | null | undefined;
   let pinned = $state(false),
     historyBusy = $state(false);
   let historyRequest: AbortController | undefined;
@@ -75,7 +77,18 @@
     detail = d;
     onDetail(d.room);
     if (pinned || historyBusy) return;
+    clock = {
+      status: {
+        interview_started_at: d.room.summary.first_join_at,
+        closed_at: d.room.summary.closed_at,
+        server_now: d.server_now ?? d.as_of ?? asOf,
+        through_event_seq: d.document.event_seq,
+        through_review_seq: d.through_review_seq,
+      },
+      receivedAt: performance.now(),
+    };
     const changed =
+      chartStartedAt !== d.room.summary.first_join_at ||
       chart?.through_event_seq !== d.document.event_seq ||
       context?.through_event_seq !== d.document.event_seq ||
       context?.through_review_seq !== d.through_review_seq;
@@ -96,6 +109,7 @@
       !historyBusy
     ) {
       chart = a;
+      chartStartedAt = d.room.summary.first_join_at;
       context = b;
       runs = runData;
       code = d.document;
@@ -220,6 +234,10 @@
       </header>
       <Timeline
         data={chart}
+        createdAt={detail?.room.created_at}
+        {clock}
+        live={clock?.status.closed_at === null}
+        showDuration={false}
         {runs}
         intervals={context?.intervals ?? []}
         notes={context?.notes ?? []}

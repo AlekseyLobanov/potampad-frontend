@@ -206,6 +206,8 @@
   });
 
   let polling = false;
+  let observedStart: string | null | undefined;
+  let arrivalRefreshPending = false;
   async function pollStatus() {
     if (polling || lifetime.signal.aborted) return;
     polling = true;
@@ -216,8 +218,16 @@
       );
       if (!current || lifetime.signal.aborted) return;
       showClock(current);
+      if (
+        current.interview_started_at &&
+        current.interview_started_at !== observedStart
+      )
+        arrivalRefreshPending = true;
+      observedStart = current.interview_started_at;
       if (isLive && hasNewReviewCut(current, page)) {
         await load('auto');
+      } else if (isLive && arrivalRefreshPending && page) {
+        pinDetails(page);
       }
     } catch {
       // Keep the last complete view while the room is reconnecting.
@@ -263,6 +273,13 @@
   }
 
   function pinDetails(cut: ReviewCut) {
+    // Candidate arrival changes analytics without advancing either journal.
+    // Keep an existing historical selection pinned until the reviewer returns live.
+    if (isLive && arrivalRefreshPending) {
+      arrivalRefreshPending = false;
+      settledDetails = undefined;
+      detailsQueue.cancel();
+    }
     extrasTask = detailsQueue.pin(cut, settledDetails);
     if (!extrasTask) loadingExtras = false;
   }
@@ -475,6 +492,7 @@
   }
 
   async function loadExtras(cut: ReviewCut, operation: AbortSignal) {
+    if (isLive) arrivalRefreshPending = false;
     const signal = AbortSignal.any([
       lifetime.signal,
       operation,

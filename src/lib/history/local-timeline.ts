@@ -7,6 +7,7 @@ import {
   type ObjectValue,
 } from './local-validation';
 import type { TimelineData } from './timeline';
+import type { HistoryRun } from './model';
 
 export type Fact = {
   at: number;
@@ -19,11 +20,12 @@ export type Fact = {
 export function timelineFor(
   facts: Fact[],
   policy: ObjectValue,
-  first: number,
-  last: number,
   initialSize: number,
   seq: number,
-  creationStamp: string,
+  startedAt: string | null | undefined,
+  runs: readonly Pick<HistoryRun, 'started_at' | 'finished_at'>[],
+  lastEventAt: number,
+  exportedAt: string,
   closureStamp?: string,
 ): TimelineData {
   const analytics = object(policy.analytics ?? {});
@@ -41,33 +43,42 @@ export function timelineFor(
   const step = thresholds.edits_bucket_seconds * 1000;
   const iso = (value: number) => new Date(value).toISOString();
   const edits = new Map<number, TimelineData['edits'][number]>();
-  // Backend analytics uses the creation time for nonempty initial documents,
-  // otherwise the first substantive edit. Its last edit defines the grid end.
-  const gridStamp =
-    seq === 0
-      ? undefined
-      : initialSize > 0
-        ? creationStamp
-        : facts.find((fact) => fact.added + fact.deleted > 0)?.stamp;
+  // The initial document supplies the baseline size. Activity determines the
+  // grid origin, including candidate arrival and runs without any edits.
+  let gridStamp = facts.find((fact) => fact.added + fact.deleted > 0)?.stamp;
+  if (startedAt && (!gridStamp || compareDates(startedAt, gridStamp) < 0))
+    gridStamp = startedAt;
+  for (const run of runs)
+    if (!gridStamp || compareDates(run.started_at, gridStamp) < 0)
+      gridStamp = run.started_at;
+  if (seq === 0) gridStamp = undefined;
+  let gridEndStamp = gridStamp ?? exportedAt;
+  for (const fact of facts)
+    if (compareDates(fact.stamp, gridEndStamp) > 0) gridEndStamp = fact.stamp;
+  for (const run of runs) {
+    if (compareDates(run.started_at, gridEndStamp) > 0)
+      gridEndStamp = run.started_at;
+    if (run.finished_at && compareDates(run.finished_at, gridEndStamp) > 0)
+      gridEndStamp = run.finished_at;
+  }
+  if (startedAt && compareDates(startedAt, gridEndStamp) > 0)
+    gridEndStamp = startedAt;
+  // Match the server's clipping when recorded edit clocks run ahead of closure.
+  if (closureStamp && compareDates(closureStamp, gridEndStamp) < 0) {
+    gridEndStamp = closureStamp;
+    if (gridStamp && compareDates(gridStamp, closureStamp) > 0)
+      gridStamp = closureStamp;
+  }
   const gridFirst = gridStamp === undefined ? undefined : Date.parse(gridStamp);
   const gridFraction =
     gridStamp === undefined ? 0 : fractionalMillisecond(gridStamp);
-  let gridEnd = facts.reduce(
-    (latest, fact) =>
-      compareDates(fact.stamp, latest.stamp) > 0
-        ? { at: fact.at, stamp: fact.stamp }
-        : latest,
-    { at: gridFirst ?? first, stamp: gridStamp ?? creationStamp },
-  );
-  // Backend analytics clips its edit window at a recorded room closure even
-  // when another replica's edit clock ran ahead. Playback still uses the full
-  // event sequence and its monotonic projection.
-  if (closureStamp && compareDates(closureStamp, gridEnd.stamp) < 0)
-    gridEnd = { at: Date.parse(closureStamp), stamp: closureStamp };
-  const gridLast = gridEnd.at;
+  const gridLast = Date.parse(gridEndStamp);
+  let displayEnd = Math.max(gridLast, lastEventAt);
+  if (closureStamp) displayEnd = Math.max(displayEnd, Date.parse(closureStamp));
+  else if (startedAt) displayEnd = Math.max(displayEnd, Date.parse(exportedAt));
   const size: TimelineData['size'] = [];
   let lastRevision = 0;
-  if (gridStamp !== undefined && compareDates(gridStamp, gridEnd.stamp) <= 0) {
+  if (gridStamp !== undefined) {
     // Match the server's contiguous revision window and preceding size, even
     // when the recorded timestamps of consecutive revisions regress.
     let firstRevision = 0,
@@ -75,7 +86,7 @@ export function timelineFor(
       preceding = 0;
     for (const fact of facts) {
       if (compareDates(fact.stamp, gridStamp) < 0) preceding = fact.revision;
-      else if (compareDates(fact.stamp, gridEnd.stamp) <= 0) {
+      else if (compareDates(fact.stamp, gridEndStamp) <= 0) {
         if (firstRevision === 0) firstRevision = fact.revision;
         through = fact.revision;
       }
@@ -97,7 +108,7 @@ export function timelineFor(
       const fact = facts[r - 1];
       if (
         compareDates(fact.stamp, gridStamp) < 0 ||
-        compareDates(fact.stamp, gridEnd.stamp) > 0
+        compareDates(fact.stamp, gridEndStamp) > 0
       )
         continue;
       lastRevision = r;
@@ -108,7 +119,7 @@ export function timelineFor(
       const atGridEnd =
         fact.at === gridLast &&
         fractionalMillisecond(fact.stamp) ===
-          fractionalMillisecond(gridEnd.stamp);
+          fractionalMillisecond(gridEndStamp);
       const index =
         Math.floor(wholeOffset / step) -
         (atGridEnd && offset > 0 && offset % step === 0 && remainder === 0
@@ -146,8 +157,8 @@ export function timelineFor(
         ? analytics.version
         : 'heuristics.v1',
     time_basis: 'recorded_at',
-    range_start_at: seq > 0 ? iso(first) : null,
-    range_end_at: seq > 0 ? iso(last) : null,
+    range_start_at: gridStamp !== undefined ? iso(gridFirst!) : null,
+    range_end_at: gridStamp !== undefined ? iso(displayEnd) : null,
     thresholds,
     edits: [...edits.values()],
     size,

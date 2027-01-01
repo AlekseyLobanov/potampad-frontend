@@ -20,6 +20,7 @@
     type LocalRun,
   } from '../lib/history/local';
   import { type ReviewNote, type ContextInterval } from '../lib/history/model';
+  import { timelineBounds } from '../lib/history/timeline';
   import {
     LocalPlayback,
     type LocalPlaybackState,
@@ -111,11 +112,9 @@
         ? history.documentAt(selectedRun.revision, selectedRun.start_seq)
         : current && history.documentAt(current.revision, current.event_seq)),
   );
-  let first = $derived(history?.points[0]);
   let last = $derived(history?.points.at(-1));
-  let duration = $derived(
-    first && last ? Math.max(0, last.atMs - first.atMs) : 0,
-  );
+  let playbackOrigin = $state(0);
+  let duration = $state(0);
   let currentRun = $derived(
     selectedRun ??
       (current &&
@@ -307,9 +306,9 @@
   }
 
   function selectContext(interval: ContextInterval) {
-    if (!playback || !first) return;
+    if (!playback) return;
     const time = Date.parse(interval.started_at ?? interval.observed_at);
-    applyPlayback(playback.seek(time - first.atMs), true);
+    applyPlayback(playback.seek(time - playbackOrigin), true);
   }
 
   function selectItem(item: LocalHistory['items'][number]) {
@@ -378,7 +377,29 @@
       filename = file.name;
       history = opened;
       tab = 'History';
-      playback = new LocalPlayback(opened.points, speed, skipPauses);
+      const bounds = timelineBounds(
+        opened.timeline.range_start_at,
+        opened.timeline.range_end_at,
+        opened.notes,
+        opened.intervals,
+        undefined,
+        undefined,
+        undefined,
+        opened.room.created_at ?? new Date(opened.points[0].atMs).toISOString(),
+      );
+      playback = new LocalPlayback(
+        opened.points,
+        speed,
+        skipPauses,
+        Number.isFinite(bounds.first + bounds.last)
+          ? bounds
+          : {
+              first: opened.points.at(-1)!.atMs,
+              last: opened.points.at(-1)!.atMs,
+            },
+      );
+      playbackOrigin = playback.origin;
+      duration = playback.duration;
       applyPlayback(playback.state, true);
     } catch (problem) {
       if (operation !== generation) return;
@@ -565,11 +586,10 @@
           {#if history.room.started_at}<p title="Interview dates">
               {showRange(history.room.started_at, history.room.closed_at)}
             </p>
-          {:else if history.timeline.range_start_at && history.timeline.range_end_at}<p
-            >
+          {:else if history.summary.event_count && last}<p>
               Events · {showRange(
-                history.timeline.range_start_at,
-                history.timeline.range_end_at,
+                new Date(history.points[0].atMs).toISOString(),
+                new Date(last.atMs).toISOString(),
               )}
             </p>
           {:else}<p>Unknown event dates</p>{/if}
@@ -827,6 +847,8 @@
         >
           <Timeline
             data={history.timeline}
+            createdAt={history.room.created_at ??
+              new Date(history.points[0].atMs).toISOString()}
             runs={history.runs}
             notes={history.notes}
             changes={history.changes}
@@ -836,7 +858,7 @@
             select={selectRevision}
             revision={frame.revision}
             showSeek={false}
-            selectedAt={first ? first.atMs + elapsed : undefined}
+            selectedAt={playbackOrigin + elapsed}
             showDuration={false}
           />
           <div class="player">

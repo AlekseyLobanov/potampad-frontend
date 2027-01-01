@@ -9,6 +9,7 @@
     compactContextBands,
     timelineContextTracks,
     timelineBounds,
+    timelineNoteAt,
     timelineAxisTicks,
     timelineTooltipPosition,
     type InterviewClock,
@@ -26,6 +27,7 @@
 
   let {
     data,
+    createdAt,
     runs = [],
     notes = [],
     changes = [],
@@ -43,6 +45,7 @@
     showDuration = true,
   }: {
     data?: TimelineData;
+    createdAt?: string;
     runs?: readonly HistoryRun[];
     notes?: readonly ReviewNote[];
     changes?: readonly ReviewNote[];
@@ -93,21 +96,24 @@
   let timer: ReturnType<typeof setTimeout>;
   let clockTick = $state(0);
   // Current room status must not extend an earlier, pinned review cut.
-  const closedAt = $derived(
+  const currentClock = $derived(
     data && clock && data.through_event_seq >= clock.status.through_event_seq
-      ? (clock.status.closed_at ?? undefined)
+      ? clock.status
       : undefined,
   );
+  const closedAt = $derived(currentClock?.closed_at ?? undefined);
   const bounds = $derived(
     timelineBounds(
       data?.range_start_at ?? null,
       data?.range_end_at ?? null,
       notes,
       intervals,
-      live && clock
-        ? Date.parse(clock.status.closed_at ?? clock.status.server_now)
+      live && currentClock
+        ? Date.parse(currentClock.closed_at ?? currentClock.server_now)
         : undefined,
       closedAt,
+      live ? (currentClock?.interview_started_at ?? undefined) : undefined,
+      createdAt,
     ),
   );
   const first = $derived(bounds.first);
@@ -214,7 +220,7 @@
         : []),
       ...notes.map((note) => ({
         key: `note-${note.id}`,
-        at: Date.parse(note.anchor_at),
+        at: timelineNoteAt(note, data?.range_start_at ?? null, createdAt),
         symbol: 'note',
         label: `Review note · ${note.text}`,
         select: () => select(note.revision, note.event_seq),
